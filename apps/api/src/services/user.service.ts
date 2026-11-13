@@ -307,6 +307,9 @@ export const userService = {
         passwordUpdatedAt: null,
         mustChangePassword: true,
         tokenVersion: sql`${users.tokenVersion} + 1`,
+        // lock reset: otherwise the user logs in with the fresh temp password and immediately hits the brute-force lock
+        failedLoginAttempts: 0,
+        lockedUntil: null,
         updatedAt: new Date(),
       })
       .where(eq(users.id, userId));

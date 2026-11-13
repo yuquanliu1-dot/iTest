@@ -5,6 +5,7 @@
   "unauthorized": "Session expired, please sign in again",
   "invalid_token": "Link expired, please sign in again",
   "invalid_credentials": "Incorrect username or password",
+  "account_locked": "Too many failed attempts; account temporarily locked. Try again later",
   "weak_password": "Password does not meet strength requirements",
   "forbidden": "Manager or higher permission required",
   "not_found": "Resource not found or no access",

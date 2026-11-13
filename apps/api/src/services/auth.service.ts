@@ -1,12 +1,13 @@
 import bcrypt from 'bcryptjs';
 import jwt from 'jsonwebtoken';
-import { eq } from 'drizzle-orm';
+import { eq, sql } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import { users } from '../db/schema.js';
 import { membershipsOf } from './orgTree.js';
 import { isPathInSubtree } from './org-path.js';
 import { wrap } from '../lib/cache.js';
 import { meKey } from '../lib/cache-keys.js';
+import { HttpError } from '../middleware/errorHandler.js';
 
 const JWT_SECRET: string = process.env.AUTH_JWT_SECRET ?? ((): string => {
   if (process.env.NODE_ENV === 'production') {
@@ -17,6 +18,12 @@ const JWT_SECRET: string = process.env.AUTH_JWT_SECRET ?? ((): string => {
 })();
 const JWT_EXPIRES_IN = '8h';
 const SALT_ROUNDS = 10;
+
+// Brute-force guard: after MAX_FAILED_ATTEMPTS consecutive failures the account is locked for LOCK_MINUTES.
+// Counters live in PG (users columns), not memory — prod228 runs 3 api replicas behind nginx, and redis-backed
+// counting would fail open when redis is down.
+const MAX_FAILED_ATTEMPTS = 5;
+const LOCK_MINUTES = 15;
 
 // Short-lived token for forced password change on first login: separate scope, valid for 5 minutes
 const PASSWORD_CHANGE_TOKEN_TTL = '5m';
@@ -179,7 +186,27 @@ export async function login(username: string, password: string): Promise<LoginRe
     await bcrypt.compare('dummy', '$2b$10$0000000000000000000000000000000000000000000000000000');
     return null;
   }
-  if (!(await verifyPassword(password, user.passwordHash))) return null;
+  // Lock gate BEFORE password verification: a locked account must not stay usable as a password oracle.
+  // After the lock expires the counter stays >= threshold, so the next failure re-locks immediately
+  // (one guess per window); only a success (or password change) resets.
+  if (user.lockedUntil && user.lockedUntil.getTime() > Date.now()) {
+    const mins = Math.max(1, Math.ceil((user.lockedUntil.getTime() - Date.now()) / 60000));
+    throw new HttpError(429, 'account_locked', `账号已临时锁定，请约 ${mins} 分钟后再试`);
+  }
+  if (!(await verifyPassword(password, user.passwordHash))) {
+    // Atomic in-place increment; SET right-hand sides evaluate against the old row, so the CASE reads
+    // the pre-update count and locks exactly on the Nth failure (single statement, no read-modify-write race).
+    await db.update(users).set({
+      failedLoginAttempts: sql`${users.failedLoginAttempts} + 1`,
+      lockedUntil: sql`CASE WHEN ${users.failedLoginAttempts} + 1 >= ${MAX_FAILED_ATTEMPTS}
+        THEN now() + (${LOCK_MINUTES} * interval '1 minute') ELSE ${users.lockedUntil} END`,
+    }).where(eq(users.id, user.id));
+    return null;
+  }
+  // Success clears the counter; skipped when already clean so a normal login costs no extra write.
+  if (user.failedLoginAttempts > 0 || user.lockedUntil !== null) {
+    await db.update(users).set({ failedLoginAttempts: 0, lockedUntil: null }).where(eq(users.id, user.id));
+  }
 
   // First login (never changed password) or flagged must-change → enter the password-change flow
   const mustReset = user.mustChangePassword || user.passwordUpdatedAt === null;
@@ -277,7 +304,9 @@ export async function changePassword(userId: string, newPassword: string, opts: 
   const passwordHash = await hashPassword(newPassword);
   await db
     .update(users)
-    .set({ passwordHash, passwordUpdatedAt: new Date(), mustChangePassword: false, tokenVersion: user.tokenVersion + 1, updatedAt: new Date() })
+    // failedLoginAttempts/lockedUntil reset too: a locked user completing a (token-backed) password change
+    // must not hit the lock again in the forced-change auto-login right after
+    .set({ passwordHash, passwordUpdatedAt: new Date(), mustChangePassword: false, tokenVersion: user.tokenVersion + 1, failedLoginAttempts: 0, lockedUntil: null, updatedAt: new Date() })
     .where(eq(users.id, userId));
 }
 

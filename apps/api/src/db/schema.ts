@@ -357,6 +357,10 @@ export const users = pgTable('users', {
   // Soft-delete timestamp: non-null means the account is deactivated — login forbidden and excluded from the user directory.
   // Hard delete would be rejected by the NOT NULL created_by FKs of automations/sprints/pipeline*.
   disabledAt: timestamp('disabled_at'),
+  // Brute-force guard: consecutive failed logins since the last success; at MAX_FAILED_ATTEMPTS the account is locked
+  // until locked_until (see auth.service login). Reset on successful login / password change / admin password reset.
+  failedLoginAttempts: integer('failed_login_attempts').notNull().default(0),
+  lockedUntil: timestamp('locked_until'),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (t) => ({
