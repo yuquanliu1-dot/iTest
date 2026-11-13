@@ -226,6 +226,10 @@ export default function LoginPage() {
                 autoComplete="username"
                 name="username"
                 autoFocus
+                // users.username is varchar(50) (routes/auth.ts LoginBody) — cap at the DOM level so an overlong paste
+                // can never reach the API's generic 400; the hint fires exactly when the cap is hit (paste truncation included).
+                maxLength={50}
+                error={username.length >= 50 ? t('auth:usernameMaxLength') : undefined}
               />
               <Input
                 aria-label={t('auth:password')}
