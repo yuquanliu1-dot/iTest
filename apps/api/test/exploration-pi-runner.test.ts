@@ -10,6 +10,8 @@
  *  ⑥ Turn budget exhausted → session.abort() called, terminal completed + "budget exhausted" note (teardown waits for the last beat to settle);
  *  ⑦ Model call hangs (no events for a long time) → idle watchdog aborts, terminal completed + "no response for a long time" noted (not failed);
  *  ⑧ Terminal summary carries a coverage digest (pages/interactions/subgoal completion) — depth evidence beyond turn count.
+ *  ⑨ Model stops early without finish (pi's natural stop condition) → bounded nudge re-prompts (≤2): finish on the
+ *     nudge round wins the summary; cap exhausted → the old fallback summary stands. Every nudge round counts as a turn.
  *
  * pi session/model probes are all stubbed — this test only verifies "the platform's own orchestration semantics", no real model calls.
  */
@@ -280,8 +282,13 @@ describe('探索 runner pi 链路', () => {
   it('工具事件增量落库 + 终态留痕完整 + 轮次/用量/总结入账 + 只读工具集形状', async () => {
     const sessionId = await insertSession();
     let midRunLen = 0;
+    // promptCalls accumulates across tests (hoisted array, never reset) — derive guards/assertions from the baseline.
+    const kickoffLen = promptCalls.length;
 
     promptDriver.fn = async () => {
+      // Kickoff round only: on early-stop nudge rounds the runner re-prompts — replaying here would
+      // double-count turns/usage and duplicate trail entries (this test pins exactly one round's accounting).
+      if (promptCalls.length > kickoffLen + 1) return;
       emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'navigate', args: { url: BASE } });
       emit({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'navigate', isError: false });
       emit({ type: 'tool_execution_start', toolCallId: 't2', toolName: 'observe', args: {} });
@@ -419,6 +426,62 @@ describe('探索 runner pi 链路', () => {
     expect((row.rows[0]!.usage as Record<string, unknown>).calls).toBe(2);
   }, 30000);
 
+  it('模型不调工具提前停止（未 finish）→ nudge 补一轮；补轮里 finish → 总结取 finish 提交', async () => {
+    const sessionId = await insertSession();
+    // promptCalls accumulates across tests (hoisted array, never reset) — derive all counts from the baseline.
+    const kickoffLen = promptCalls.length;
+    promptDriver.fn = async (text: string) => {
+      if (promptCalls.length === kickoffLen + 1) {
+        // Kickoff round: do one action then stop without finish (the prod228 2026-11-13 early-stop shape).
+        emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'navigate', args: { url: BASE } });
+        emit({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'navigate', isError: false });
+        emit({
+          type: 'message_end',
+          message: { role: 'assistant', content: [{ type: 'text', text: '（中途发言）' }], usage: { input: 1, output: 1 } },
+        });
+        return;
+      }
+      // Nudge round: the model complies and submits finish.
+      expect(text).toContain('finish');
+      const finish = sessionArgs.at(-1)!.tools.find((t) => (t as { name: string }).name === 'finish') as {
+        execute: (id: string, p: unknown) => Promise<unknown>;
+      };
+      emit({ type: 'tool_execution_start', toolCallId: 'f1', toolName: 'finish', args: {} });
+      await finish.execute('f1', { summary: '补轮提交的正式总结。' });
+      emit({ type: 'tool_execution_end', toolCallId: 'f1', toolName: 'finish', isError: false });
+    };
+
+    await runExplorationSession({ sessionId });
+
+    // Kickoff + exactly one nudge: finish was submitted, so no further nudge fires.
+    expect(promptCalls).toHaveLength(kickoffLen + 2);
+    const row = await pool.query(`SELECT status, summary FROM exploration_sessions WHERE id=$1`, [sessionId]);
+    expect(row.rows[0]!.status).toBe('completed');
+    expect(String(row.rows[0]!.summary)).toContain('补轮提交的正式总结。');
+    expect(String(row.rows[0]!.summary)).not.toContain('模型未提交正式总结');
+  }, 30000);
+
+  it('模型连续早停（始终不 finish）→ nudge 封顶后照常收尾（fallback 总结，轮次照常入账）', async () => {
+    const sessionId = await insertSession();
+    const kickoffLen = promptCalls.length;
+    promptDriver.fn = async () => {
+      emit({
+        type: 'message_end',
+        message: { role: 'assistant', content: [{ type: 'text', text: '（又一次只说话不干活）' }], usage: { input: 1, output: 1 } },
+      });
+    };
+
+    await runExplorationSession({ sessionId });
+
+    // Kickoff + 2 nudges (MAX_STOP_NUDGES=2), then the loop accepts the stop.
+    expect(promptCalls).toHaveLength(kickoffLen + 3);
+    const row = await pool.query(`SELECT status, summary, turns_used FROM exploration_sessions WHERE id=$1`, [sessionId]);
+    expect(row.rows[0]!.status).toBe('completed');
+    expect(String(row.rows[0]!.summary)).toContain('模型未提交正式总结');
+    // Nudge rounds are real turns: 3 assistant message_end = 3 turns.
+    expect(Number(row.rows[0]!.turns_used)).toBe(3);
+  }, 30000);
+
   it('模型调用挂死（长时间无事件）→ 空闲看门狗中止会话，终态注明原因（不是 failed）', async () => {
     const sessionId = await insertSession();
     // The model never returns this turn (prompt held, waiting for abort to release).
@@ -437,7 +500,10 @@ describe('探索 runner pi 链路', () => {
   it('终态总结带覆盖摘要——盖住了多少、还差什么（轮次之外的深度证据）', async () => {
     decomposeCfg.goals = [{ id: 'g1', text: '打开新增对话框' }];
     const sessionId = await insertSession();
+    const kickoffLen = promptCalls.length;
     promptDriver.fn = async () => {
+      // Kickoff round only: on nudge rounds replaying the navigate would push 交互 2 次 into the coverage digest.
+      if (promptCalls.length > kickoffLen + 1) return;
       emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'navigate', args: { url: BASE } });
       emit({ type: 'tool_execution_end', toolCallId: 't1', toolName: 'navigate', isError: false });
       emit({

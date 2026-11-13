@@ -49,6 +49,14 @@ import { fallbackFailureReason, readToolSummary } from './trail.js';
 /** Interaction action kinds counted by the coverage ledger (observation/verdict actions are not interactions — the ledger answers "where did it act"). */
 const INTERACTION_KINDS = new Set(['click', 'fill', 'press', 'select', 'scroll', 'back', 'navigate']);
 
+/** Early-stop nudge bound: max re-prompts when the model stopped without calling finish (pi's natural stop condition
+ *  is "assistant message without tool calls"; legacy JSON protocol could not express stopping early, so this failure
+ *  surface is pi-specific — prod228 2026-11-13: 48/60 turns, goals 0/10, model narrated its observe digest and quit). */
+const MAX_STOP_NUDGES = 2;
+
+/** Early-stop nudge text (LLM-facing). */
+const EXPLORATION_NUDGE_PROMPT = '你还没有调用 finish 就停止了。继续按章程探索；确实无法继续就立即调用 finish 提交总结。';
+
 /**
  * Exploratory testing session runner (pi chain) entry point: dispatched here by execute/exploration.ts when EXPLORATION_RUNTIME=pi.
  */
@@ -438,25 +446,31 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
 
       // Kickoff instruction + wall-clock hard gate: the event-driven maybeAbort covers normal rotation; this catches the
       // "LLM call hung with no events" path — aborting at the deadline lets the prompt settle, and wrap-up semantics run as usual (trail fully preserved).
+      // One timer spans the kickoff and every nudge round (the deadline is absolute); early-stop nudges (MAX_STOP_NUDGES)
+      // re-prompt when the model quit without finish and no stop flag is set — each nudge round counts as a turn and the
+      // budget/wall-clock keep capping the whole chain.
       const remainingMs = deadline - Date.now();
       if (remainingMs <= 0) budgetExceeded = true;
       if (!budgetExceeded && !userCancelled) {
-        await new Promise<void>((resolve, reject) => {
-          const timer = setTimeout(() => {
+        let wallClockTimer: NodeJS.Timeout | undefined;
+        try {
+          wallClockTimer = setTimeout(() => {
             budgetExceeded = true;
             piSession.abort();
           }, remainingMs);
-          piSession
-            .prompt(`开始探索。先 navigate 到起点 ${startUrl}，再 observe 获取页面状态，之后按章程行动。`)
-            .then(() => {
-              clearTimeout(timer);
-              resolve();
-            })
-            .catch((e) => {
-              clearTimeout(timer);
-              reject(e);
-            });
-        });
+          await piSession.prompt(`开始探索。先 navigate 到起点 ${startUrl}，再 observe 获取页面状态，之后按章程行动。`);
+          for (let nudge = 1; nudge <= MAX_STOP_NUDGES; nudge += 1) {
+            // The abort-check chain is async (a heartbeat SQL may be in flight when prompt resolves): settle the
+            // last boundary's verdict before reading the flags, or a budget/cancel abort from the round that just
+            // finished would be misread as a fresh early stop (race caught by the budget-exhausted regression test).
+            await abortCheckChain;
+            if (finishSummary !== null || userCancelled || budgetExceeded || idleTimedOut || fatalErr) break;
+            logger.warn({ sessionId, nudge }, 'exploration model stopped without finish; nudging to continue');
+            await piSession.prompt(EXPLORATION_NUDGE_PROMPT);
+          }
+        } finally {
+          if (wallClockTimer) clearTimeout(wallClockTimer);
+        }
       }
       // The cancel/budget check is an event-driven async chain (while a heartbeat SQL on the chain is in flight, the prompt may already have resolved) —
       // wait for the last tick to settle before reading the flags at wrap-up, otherwise the final-state classification
