@@ -80,7 +80,7 @@ export function createClickTool(deps: ToolDeps) {
   return defineTool({
     name: 'click',
     label: 'click',
-    description: '点击页面元素。target 用元素清单里给出的 selector（不要自造 XPath/位置链，会被拒收）。',
+    description: '点击页面元素。target 用元素清单里的 selector，或最近一次 observe 语义树里的 ref（写成 aria-ref=e12）。不要自造 XPath/位置链，会被拒收。',
     promptGuidelines: [
       '点击前确认目标在最近一次 observe 的元素清单里；点击后必先 observe 确认页面变化再决策',
       '被平台判为破坏性/不可逆的入口会被拒收——不要重试或改写措辞绕过，改为 report_finding 描述该入口的风险',
@@ -141,7 +141,7 @@ export function createFillTool(deps: ToolDeps) {
     description: '向输入框填入文本。登录凭据必须用平台给定的占位符字面量（平台替换为真实值），绝不要猜测或输出真实凭据。',
     promptGuidelines: ['填写后先确认返回的实际值与目标一致再继续；远程搜索下拉（已展开的过滤框）平台会自动跳过失焦'],
     parameters: Type.Object({
-      target: Type.String({ description: '目标输入框 CSS selector（取自元素清单）' }),
+      target: Type.String({ description: '目标输入框 CSS selector（取自元素清单）或 aria-ref=eN（取自最近一次 observe 语义树）' }),
       value: Type.String({ description: '要填入的文本（凭据用占位符字面量）' }),
     }),
     executionMode: 'sequential',
@@ -236,7 +236,7 @@ export function createSelectTool(deps: ToolDeps) {
     label: 'select',
     description: '在原生 <select> 下拉框中按可见文本或 value 选中一项。组件库自绘下拉（Element UI/Ant Design）不支持本工具——用 click 展开后再 click 选项。',
     parameters: Type.Object({
-      target: Type.String({ description: '<select> 元素 CSS selector（取自元素清单）' }),
+      target: Type.String({ description: '<select> 元素 CSS selector（取自元素清单）或 aria-ref=eN（取自最近一次 observe 语义树）' }),
       value: Type.String({ description: '要选中的选项文本或 value' }),
     }),
     executionMode: 'sequential',
@@ -336,7 +336,7 @@ export function createWaitTool(deps: ToolDeps) {
     description: '等待：传 ms 睡指定时长（≤5000ms）；传 selector 等该元素可见（≤5000ms）。页面加载中/骨架屏时先等待再 observe。',
     parameters: Type.Object({
       ms: Type.Optional(Type.Number({ description: '等待毫秒数（100~5000）' })),
-      selector: Type.Optional(Type.String({ description: '等该元素变为可见（取自元素清单）' })),
+      selector: Type.Optional(Type.String({ description: '等该元素变为可见（取自元素清单，或 aria-ref=eN 取自最近一次 observe 语义树）' })),
     }),
     executionMode: 'sequential',
     execute: async (_toolCallId, params) => {

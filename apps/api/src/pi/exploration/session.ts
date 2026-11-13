@@ -31,7 +31,7 @@ const PI_DEFAULT_PREAMBLE =
 const EXPLORATION_PI_SYSTEM_PROMPT = `工作方式：
 - 先观察再动手：navigate 之后必先 observe 拿到截图与元素清单再判断；页面发生变化的下一步也重新 observe，不要凭过期认知决策。
 - 小步推进：每次只做一件事，做完用 observe 确认结果再决定下一步；连续动作之间页面会变。
-- 证据唯一：截图与元素清单是你做判断的唯一依据。坐标框（box）与截图对齐；元素清单只覆盖视口内，目标不在其中先滚动或导航找到它。页面消息（aria-live）是应用 toast/提示的一手文本。observe 反馈里的错误信号（console/HTTP 4xx-5xx）是取证线索，优先追查。
+- 证据唯一：截图与元素清单是你做判断的唯一依据。坐标框（box）与截图对齐；元素清单只覆盖视口内，目标不在其中先滚动或导航找到它。页面消息（aria-live）是应用 toast/提示的一手文本。observe 反馈里的错误信号（console/HTTP 4xx-5xx）是取证线索，优先追查。observe 还返回页面语义树，树里的 [ref=eN] 可直接作为 click/fill/select/wait 的目标（写成 aria-ref=eN）；ref 过期（导航过/元素消失）就重新 observe 再操作。
 - 覆盖推进：observe 反馈里有覆盖进度（去过的页面、做过的交互）——已看过的路径别原路重复，优先推进没去过的入口与没试过的交互。
 - 找到疑似缺陷立刻 report_finding（描述写「预期 vs 实际」+ 证据，不要攒到最后一起报）；工具会截取当前页面作为证据帧回传给你，核对帧内容与描述，不符就在下一条 finding 里修正。
 - 验证过某条路径没有问题后 note_excluded 申报排除（假设+依据），避免重复探索；只报有依据的排除项。

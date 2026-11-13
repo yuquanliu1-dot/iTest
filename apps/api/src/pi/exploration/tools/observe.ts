@@ -45,12 +45,22 @@ function renderElements(elements: ElementInfo[]): string {
   return `可交互元素（box=[x1,y1,x2,y2] 为视口归一化 0-1000 坐标框，与截图对齐）：${JSON.stringify(elements)}`;
 }
 
+/** A11y semantic tree cap: bounded worst-case token cost for the observe round (the tree is supplementary context). */
+const A11Y_TREE_MAX_CHARS = 6000;
+
+/** A11y tree → model text: refs from the latest snapshot are directly actionable via the aria-ref selector engine
+ *  (playwright replaces the ref map wholesale on every snapshot — only the most recent observe's refs resolve). */
+function renderA11yTree(tree: string): string {
+  const body = tree.length > A11Y_TREE_MAX_CHARS ? tree.slice(0, A11Y_TREE_MAX_CHARS) + '\n…（语义树超长已截断）' : tree;
+  return `页面语义树（[ref=eN] 可直接作操作目标：click/fill/select/wait 的 target 传 aria-ref=eN；仅最近一次 observe 的 ref 有效，导航后需重新 observe）：\n${body || '（不可用）'}`;
+}
+
 /** observe: wait for render settle → viewport screenshot + element list (image + text dual content). */
 export function createObserveTool(deps: ToolDeps) {
   return defineTool({
     name: 'observe',
     label: 'observe',
-    description: '观察当前页面：等待渲染稳定后返回视口截图 + 可交互元素清单。每次导航/动作后、下一步判断前必先调用。',
+    description: '观察当前页面：等待渲染稳定后返回视口截图 + 可交互元素清单 + 页面语义树（[ref=eN] 元素引用）。每次导航/动作后、下一步判断前必先调用。',
     promptGuidelines: ['页面状态判断只能基于最近一次 observe 的截图与元素清单；凭记忆决策是探索事故的头号来源'],
     parameters: Type.Object({}),
     executionMode: 'sequential',
@@ -67,11 +77,23 @@ export function createObserveTool(deps: ToolDeps) {
       } catch (e) {
         logger.warn({ err: e }, 'exploration observe dumpElements failed');
       }
+      // A11y semantic tree (ai mode: [ref=eN] refs, iframes inlined). Best-effort like dumpElements —
+      // on failure the section is omitted and the round still succeeds on the element list.
+      let a11yTree = '';
+      try {
+        a11yTree = ((await deps.page.ariaSnapshot({ mode: 'ai', timeout: 5000 })) ?? '').trim();
+      } catch (e) {
+        logger.warn({ err: e }, 'exploration observe ariaSnapshot failed');
+      }
       // Feed-back blocks: coverage ledger (covered paths not repeated) + error-signal delta (console/pageerror/HTTP 4xx-5xx).
       // Error signals go first — "the page errored" outranks "what the page looks like".
       const signals = deps.errorSignals?.() ?? { text: '', count: 0 };
       const blocks = [signals.text, deps.coverageSummary?.() ?? ''].filter(Boolean);
-      const text = [...blocks, `当前 URL：${deps.page.url()}`, `视口：${vp.width}x${vp.height}`, renderElements(elements)].join('\n');
+      const sections = [...blocks, `当前 URL：${deps.page.url()}`, `视口：${vp.width}x${vp.height}`, renderElements(elements)];
+      if (a11yTree) {
+        sections.push(renderA11yTree(a11yTree));
+      }
+      const text = sections.join('\n');
       // Result summary (trail body): what this step "saw" — URL, viewport, interactive element count, new error-signal count this round.
       const summary = [
         `URL ${deps.page.url()}`,

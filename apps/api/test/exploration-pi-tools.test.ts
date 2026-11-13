@@ -28,6 +28,10 @@ interface FakePageOpts {
   inputValue?: string;
   /** Return value of page.evaluate() (evaluate tool). */
   evaluateResult?: unknown;
+  /** Return value of page.ariaSnapshot() (observe semantic tree). Error instance = ariaSnapshot throws. */
+  ariaSnapshotResult?: string | Error;
+  /** locator().first().click() rejects with this (stale-ref / timeout path). */
+  clickError?: Error;
 }
 
 function makeFakePage(opts: FakePageOpts = {}) {
@@ -41,6 +45,7 @@ function makeFakePage(opts: FakePageOpts = {}) {
     const loc = {
       evaluate: async () => opts.locatorEvaluateResult ?? false,
       click: async () => {
+        if (opts.clickError) throw opts.clickError;
         calls.clicks.push(sel);
       },
       fill: async () => undefined,
@@ -62,6 +67,10 @@ function makeFakePage(opts: FakePageOpts = {}) {
     evaluate: async () => {
       calls.evaluated += 1;
       return opts.evaluateResult;
+    },
+    ariaSnapshot: async () => {
+      if (opts.ariaSnapshotResult instanceof Error) throw opts.ariaSnapshotResult;
+      return opts.ariaSnapshotResult ?? '';
     },
     screenshot: async () => {
       throw new Error('本用例不截图');
@@ -509,5 +518,87 @@ describe('pi 探索工具层', () => {
       ok: true,
     });
     expect(trailStepOf('click', { target: '#x' })).toEqual({ type: 'click', target: '#x', ok: true });
+  }, 20000);
+});
+
+describe('observe 语义树 + aria-ref 直点', () => {
+  it('observe 返回语义树段：含 [ref=eN] 与 aria-ref 用法提示', async () => {
+    const { createObserveTool } = await import('../src/pi/exploration/tools/observe.js');
+    const fake = makeFakePage({
+      evaluateResult: [],
+      ariaSnapshotResult: '- banner\n  - button "保存" [ref=e7]\n- main\n  - textbox "用户名" [ref=e5]',
+    });
+    const tool = createObserveTool({ page: fake.page, vision: false, scopeOrigins: ['http://sut.example.com'] });
+
+    const r = await tool.execute('o1', {});
+    expect(r.isError).toBeFalsy();
+    const text = JSON.stringify(r.content);
+    expect(text).toContain('页面语义树');
+    expect(text).toContain('[ref=e7]');
+    expect(text).toContain('aria-ref=eN');
+    expect(text).toContain('仅最近一次 observe 的 ref 有效');
+  }, 20000);
+
+  it('语义树超长 → 6000 字符截断 + 截断标记', async () => {
+    const { createObserveTool } = await import('../src/pi/exploration/tools/observe.js');
+    const fake = makeFakePage({ evaluateResult: [], ariaSnapshotResult: 'x'.repeat(7000) });
+    const tool = createObserveTool({ page: fake.page, vision: false, scopeOrigins: ['http://sut.example.com'] });
+
+    const r = await tool.execute('o1', {});
+    expect(r.isError).toBeFalsy();
+    const text = JSON.stringify(r.content);
+    expect(text).toContain('语义树超长已截断');
+    expect(text.length).toBeLessThan(7000 + 2000);
+  }, 20000);
+
+  it('ariaSnapshot 抛错 → 工具仍成功，无语义树段（镜像 dumpElements 降级）', async () => {
+    const { createObserveTool } = await import('../src/pi/exploration/tools/observe.js');
+    const fake = makeFakePage({ evaluateResult: [], ariaSnapshotResult: new Error('snapshot boom') });
+    const tool = createObserveTool({ page: fake.page, vision: false, scopeOrigins: ['http://sut.example.com'] });
+
+    const r = await tool.execute('o1', {});
+    expect(r.isError).toBeFalsy();
+    expect(JSON.stringify(r.content)).not.toContain('页面语义树');
+  }, 20000);
+
+  it('click target=aria-ref=e12 → 脆弱闸放行，selector 直通 page.locator', async () => {
+    const { createClickTool } = await import('../src/pi/exploration/tools/browser.js');
+    const fake = makeFakePage();
+    const tool = createClickTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+
+    const r = await tool.execute('c1', { target: 'aria-ref=e12' });
+    expect(r.isError).toBeFalsy();
+    expect(JSON.stringify(r.content)).not.toContain('脆弱');
+    expect(fake.calls.clicks).toEqual(['aria-ref=e12']);
+  }, 20000);
+
+  it('fill target=aria-ref=e5 → 全流程走通（占位符替换/回读不受影响）', async () => {
+    const { createFillTool } = await import('../src/pi/exploration/tools/browser.js');
+    const fake = makeFakePage({ inputValue: 'wy' });
+    const tool = createFillTool({
+      page: fake.page,
+      vision: true,
+      scopeOrigins: ['http://sut.example.com'],
+      valueSub: (v) => (v === '__ITEST_USERNAME__' ? 'wy' : v),
+    });
+
+    const r = await tool.execute('f1', { target: 'aria-ref=e5', value: '__ITEST_USERNAME__' });
+    expect(r.isError).toBeFalsy();
+    expect(fake.calls.typed).toEqual(['wy']);
+    expect(JSON.stringify(r.content)).toContain('占位符已替换');
+  }, 20000);
+
+  it('stale ref（点击超时）→ isError + 文案引导重新 observe', async () => {
+    const { createClickTool } = await import('../src/pi/exploration/tools/browser.js');
+    const fake = makeFakePage({
+      clickError: new Error('Timeout 5000ms exceeded waiting for locator("aria-ref=e99")'),
+    });
+    const tool = createClickTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+
+    const r = await tool.execute('c1', { target: 'aria-ref=e99' });
+    expect(r.isError).toBe(true);
+    const text = JSON.stringify(r.content);
+    expect(text).toContain('aria-ref=e99');
+    expect(text).toContain('先 observe');
   }, 20000);
 });
