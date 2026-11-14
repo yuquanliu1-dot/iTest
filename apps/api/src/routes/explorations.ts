@@ -411,6 +411,7 @@ function promoteStepsOf(finding: { reproSteps: unknown; actionsTrail: unknown })
  * Promote a confirmed finding into a case draft: steps prefer the platform action trail with a best-effort
  * mechanical mapping (click/fill/navigate → compiled DSL, replay doesn't go through AI); unmappable actions keep
  * instruction + compiled=null and are completed via the existing "compile-missing blocking + UI AI compile" flow.
+ * The case expectation (expectedOutcome) comes from the verification gate's structured expected.
  * The exploration side does no AI compilation (no real run, no acceptance) — the mechanical mapping is a zero-cost transformation, not compilation.
  */
 explorationsRoute.post('/:id/findings/:fid/promote', async (req, res) => {
@@ -432,12 +433,18 @@ explorationsRoute.post('/:id/findings/:fid/promote', async (req, res) => {
   if (steps.length === 0) {
     throw new HttpError(400, 'no_repro_steps', 'finding has no reproducible steps');
   }
+  // Case expectation = the verification gate's structured expected (the behavior that should hold once the
+  // defect is fixed — the replay-side case-level vision check judges against it, so the case stays red while
+  // the defect exists and turns green after the fix). Findings without a verification block (pre-gate
+  // sessions) leave it empty; the reviewer fills it in on the case detail page.
+  const expected = (finding.verification?.expected ?? '').trim();
   const created = await createCaseWithSteps({
     groupId: body.groupId,
     versionId: session.versionId,
     title: body.title?.trim() || finding.title,
     description: finding.description,
     priority: body.priority ?? finding.severity,
+    expectedOutcome: expected || null,
     steps,
   });
   await db

@@ -273,8 +273,8 @@ describe('GET /api/explorations - 列表与详情', () => {
 /** Creates one finding row (direct DB write). */
 async function insertFinding(sessionId: string, overrides: Record<string, unknown> = {}): Promise<string> {
   const r = await pool.query(
-    `INSERT INTO exploration_findings(session_id, "order", title, description, severity, repro_steps, actions_trail, status)
-     VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id`,
+    `INSERT INTO exploration_findings(session_id, "order", title, description, severity, repro_steps, actions_trail, status, verification)
+     VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING id`,
     [
       sessionId,
       (overrides.order as number) ?? 1,
@@ -284,6 +284,7 @@ async function insertFinding(sessionId: string, overrides: Record<string, unknow
       JSON.stringify(overrides.reproSteps ?? [{ action: '点击删除按钮' }]),
       JSON.stringify(overrides.actionsTrail ?? [{ type: 'click', target: '.del', ok: true }]),
       (overrides.status as string) ?? 'pending',
+      overrides.verification ? JSON.stringify(overrides.verification) : null,
     ],
   );
   return r.rows[0]!.id as string;
@@ -471,5 +472,30 @@ describe('升格为用例', () => {
     const second = await request(app).post(`/api/explorations/${sessionId}/findings/${fid}/promote`).send({ groupId });
     expect(second.status).toBe(409);
     expect(second.body.error).toBe('already_promoted');
+  });
+
+  it('用例预期：verification.expected → expectedOutcome；无验证块（老会话）→ 空', async () => {
+    const sessionId = await insertSession({ status: 'completed' });
+    const verified = await insertFinding(sessionId, {
+      status: 'confirmed',
+      verification: {
+        category: 'code',
+        expected: '空值提交被拒并提示必填',
+        actual: '空值直接入库',
+        evidence: ['保存成功 toast'],
+        confidence: 'high',
+        reproducedAt: new Date().toISOString(),
+      },
+    });
+    const r1 = await request(app).post(`/api/explorations/${sessionId}/findings/${verified}/promote`).send({ groupId });
+    expect(r1.status).toBe(201);
+    const c1 = (await pool.query(`SELECT expected_outcome FROM test_cases WHERE id=$1`, [r1.body.caseId])).rows[0]!;
+    expect(c1.expected_outcome).toBe('空值提交被拒并提示必填');
+
+    const legacy = await insertFinding(sessionId, { status: 'confirmed', order: 2 });
+    const r2 = await request(app).post(`/api/explorations/${sessionId}/findings/${legacy}/promote`).send({ groupId });
+    expect(r2.status).toBe(201);
+    const c2 = (await pool.query(`SELECT expected_outcome FROM test_cases WHERE id=$1`, [r2.body.caseId])).rows[0]!;
+    expect(c2.expected_outcome).toBeNull();
   });
 });
