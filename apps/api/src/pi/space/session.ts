@@ -30,7 +30,7 @@ import { HttpError } from '../../middleware/errorHandler.js';
 import { defineTool, sessionEntryToContextMessages, type CompactionEntry, type SessionEntry } from '@earendil-works/pi-coding-agent';
 import { Type } from '@earendil-works/pi-ai';
 import { checkoutRepoForVersion, LockTimeoutError, RepoUnavailableError, DATA_DIR, REPOS_ROOT, versionWorkspaceDir } from '../repo.js';
-import { emptyRepoState, type RepoState } from './tools/context.js';
+import { emptyRepoState, type RepoState, type SpaceToolsContext } from './tools/context.js';
 import { pendingConfirmPayloads } from './confirm.js';
 import { tryAcquireLock, type RedisLock } from '../../lib/redisLock.js';
 import {
@@ -704,7 +704,7 @@ export async function createSpaceSessionFactory(ctx: SpaceThreadContext): Promis
   const model = { ...base, ...(cfg.baseUrl ? { baseUrl: cfg.baseUrl } : {}) } as never;
   // Shared tools context (was an inline literal at the buildSpaceTools call site): buildSpaceNativeTools at the
   // createAgentSession call receives the same object so the two tool families never drift apart.
-  const toolsCtx = { ...ctx, workspaceDir, emit: (e) => emitThreadEvent(ctx.threadId, e), llmModel: model };
+  const toolsCtx: SpaceToolsContext = { ...ctx, workspaceDir, emit: (e) => emitThreadEvent(ctx.threadId, e), llmModel: model };
   const rawTools: ToolRaw[] = buildSpaceTools(toolsCtx) as ToolRaw[];
   // R3 prompt editability: snapshot DB overrides at thread cold build (no hot updates within the thread); on failure, fall back to code defaults.
   const promptOverrides = await loadPromptModuleOverridesSafe();
