@@ -459,18 +459,6 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ caseIds }),
       }),
-    /** Batch server-side solidification (all unsolidified cases NL→DSL + mechanical acceptance). All rejected → 422 {batchId:null, rejected};
-     *  partially rejected → 200 + rejected list (frontend toast). */
-    batchSolidify: (caseIds: string[]) =>
-      request<{ batchId: string | null; accepted: string[]; rejected: Array<{ caseId: string; reason: string }> }>(
-        '/cases/batch-solidify',
-        { method: 'POST', body: JSON.stringify({ caseIds }) },
-      ),
-    /** Batch solidification progress polling (row statuses + read-time derived batch summary). */
-    solidifyBatch: (id: string) => request<SolidifyBatchStatus>(`/cases/solidify-batches/${id}`),
-    /** In-flight batch list (data source for the top banner on the groups page and inline "solidifying" badges). */
-    solidifyBatches: (projectId?: string) =>
-      request<SolidifyBatchesOverview>(`/cases/solidify-batches${projectId ? `?projectId=${projectId}` : ''}`),
     updateStatusBatch: (caseIds: string[], status: CaseStatus) =>
       request<{ count: number }>('/cases/batch-status', {
         method: 'POST',
@@ -1457,32 +1445,6 @@ export interface TestCase {
   /** Step solidification progress (backfilled by the list API): total = step count, compiled = solidified step count. */
   stepsTotal?: number;
   stepsCompiled?: number;
-}
-/** Batch solidification progress (GET /cases/solidify-batches/:id). status is derived at read time:
- *  any running row = running; otherwise all passed = passed, all failed = failed, mixed = partial. */
-export interface SolidifyBatchStatus {
-  batchId: string;
-  status: 'running' | 'passed' | 'failed' | 'partial';
-  total: number;
-  passed: number;
-  failed: number;
-  running: number;
-  cases: Array<{ caseId: string; title: string; status: string; error: string | null }>;
-}
-/** In-flight batch solidification batches (GET /cases/solidify-batches): only batches that still have running rows are returned.
- *  Once a batch fully reaches terminal states it disappears from the list automatically (banner gone, badge back to n/N). */
-export interface SolidifyBatchesOverview {
-  batches: Array<{
-    batchId: string;
-    projectId: string;
-    createdAt: string;
-    status: 'running' | 'passed' | 'failed' | 'partial';
-    total: number;
-    passed: number;
-    failed: number;
-    running: number;
-    cases: Array<{ caseId: string; title: string; status: string; error: string | null }>;
-  }>;
 }
 export interface Scenario {
   id: string;

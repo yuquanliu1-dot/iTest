@@ -27,13 +27,11 @@ import {
 import Input from '../components/ui/Input';
 import Button from '../components/ui/Button';
 import Segmented from '../components/ui/Segmented';
-import StatusPill from '../components/ui/StatusPill';
 import TagChip from '../components/ui/Tag';
 import IconButton from '../components/ui/IconButton';
 import { EmptyCellValue } from '../components/ui/Table';
 import { DataTable, type DataTableColumn, type DataTableFacet, type DataTableTabs } from '../components/ui/DataTable';
 import { useTableSelection } from '../hooks/useTableSelection';
-import { batchProgressPercent, runningCaseIds } from '../lib/solidifyProgress';
 import { caseStatusLabel, shortDateTime } from '../lib/format';
 import { creatorName } from '../lib/creatorName';
 import { COVERAGE_TYPES, coveragePrompt } from '@itest/shared';
@@ -65,8 +63,6 @@ const caseParsers = {
 	tag: parseAsArrayOf(parseAsString).withDefault([]),
 	versions: parseAsArrayOf(parseAsString).withDefault([]),
 	solidified: parseAsArrayOf(parseAsString).withDefault([]),
-	// Batch id I triggered (survives leaving the page/refreshing, so the "this batch finished" notice can still reconnect)
-	solidifyBatchId: parseAsString.withDefault(''),
 	tab: parseAsStringEnum([...TAB_VALUES]).withDefault('all'),
 	// tab is already taken by status filtering, so the scope tab gets its own key
 	scope: parseAsStringEnum([...SCOPE_VALUES]).withDefault('version'),
@@ -114,7 +110,6 @@ export default function GroupsPage() {
 	const [planTarget, setPlanTarget] = useState('');
 	const [confirmDeleteCase, setConfirmDeleteCase] = useState<{ id: string; title: string } | null>(null);
 	const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
-	const [confirmBatchSolidify, setConfirmBatchSolidify] = useState(false);
 	const [aiForm, setAiForm] = useState<AiForm>(EMPTY_AI_FORM);
 	const [caseForm, setCaseForm] = useState<CaseForm>(EMPTY_CASE_FORM);
 
@@ -333,67 +328,6 @@ export default function GroupsPage() {
 		onError: (e: Error) => toast(localizeApiError(e), 'error'),
 	});
 
-	// Bulk backend solidify: after triggering, poll batch progress (2s); on completion show a summary toast and refresh the list.
-	// batchId is stored in the URL (nuqs): leaving the page/refreshing and coming back still reconnects the "my batch" completion notice.
-	const solidifyBatchId = raw.solidifyBatchId || null;
-	const batchSolidifyCases = useMutation({
-		mutationFn: (caseIds: string[]) => api.cases.batchSolidify(caseIds),
-		onSuccess: (r) => {
-			setConfirmBatchSolidify(false);
-			if (r.rejected.length > 0) {
-				// Partially/all rejected: show the first human-readable reason (enumerating every item on the frontend would flood the screen when there are many)
-				toast(t('groups:batchSolidifyRejected', { count: r.rejected.length, reason: r.rejected[0]!.reason }), 'error');
-			}
-			if (r.batchId) {
-				toast(t('groups:batchSolidifyStarted', { count: r.accepted.length }), 'success');
-				void setRaw({ solidifyBatchId: r.batchId });
-				selection.clear();
-			}
-		},
-		onError: (e: Error) => {
-			toast(localizeApiError(e), 'error');
-			setConfirmBatchSolidify(false);
-		},
-	});
-	// In-flight batch overview (data source for the top banner + the inline "solidifying" badge): covers all visible projects,
-	// including batches triggered by others; poll at 2s while any batch is in flight, stop once all are terminal.
-	const { data: solidifyOverview } = useQuery({
-		queryKey: ['solidify-batches', projectId],
-		queryFn: () => api.cases.solidifyBatches(projectId!),
-		enabled: !!projectId,
-		refetchInterval: (q) => (q.state.data?.batches.length ? 2000 : false),
-	});
-	const solidifyBatches = useMemo(() => solidifyOverview?.batches ?? [], [solidifyOverview]);
-	// Data source for the inline "solidifying" badge: case ids currently running in any in-flight batch (including batches triggered by others)
-	const solidifyRunningCaseIds = useMemo(() => runningCaseIds(solidifyBatches), [solidifyBatches]);
-	// The batch I triggered: after completion the batch disappears from the overview, so its terminal state comes from the single-batch endpoint (the overview only returns in-flight batches).
-	const { data: solidifyProgress } = useQuery({
-		queryKey: ['solidify-batch', solidifyBatchId],
-		queryFn: () => api.cases.solidifyBatch(solidifyBatchId!),
-		enabled: !!solidifyBatchId,
-		refetchInterval: (q) => (q.state.data?.status === 'running' ? 2000 : false),
-	});
-	// Batch reaches terminal state: summary toast (failures include the first reason) + refresh the case list (solidify column/stepsCompiled have changed)
-	useEffect(() => {
-		const b = solidifyProgress;
-		if (!b || b.status === 'running') return;
-		// No repeat announcement after leaving the page/refreshing back: batchIds already reported are recorded in sessionStorage (survives refresh).
-		const reportedKey = `itest:solidify-reported:${b.batchId}`;
-		if (sessionStorage.getItem(reportedKey)) {
-			void setRaw({ solidifyBatchId: null });
-			return;
-		}
-		sessionStorage.setItem(reportedKey, '1');
-		const firstFail = b.cases.find((x) => x.status.endsWith('_failed'));
-		toast(
-			t('groups:batchSolidifyDone', { passed: b.passed, failed: b.failed }) +
-				(firstFail?.error ? ` · ${firstFail.title}: ${firstFail.error}` : ''),
-			b.status === 'passed' ? 'success' : 'error',
-		);
-		qc.invalidateQueries({ queryKey: ['cases', projectId] });
-		void setRaw({ solidifyBatchId: null });
-	}, [solidifyProgress]);
-
 	// status / tag are filtered locally on the frontend (the cases API does not take them); tab and status mean the same thing, so dedupe the two and take the union.
 	const filteredCases = useMemo(() => {
 		let list = cases ?? [];
@@ -603,23 +537,15 @@ export default function GroupsPage() {
 					</span>
 				),
 			},
-			// Solidify progress column: n/n = solidified/total steps; 0/N highlighted as "unsolidified" (the bulk-solidify entry's standard)
+			// Solidify progress column: n/n = solidified/total steps; 0/N highlighted as "unsolidified"
 			{
 				id: 'solidify',
 				header: t('groups:solidifyColumn'),
-				// Fixed width (not %): the "solidifying" pulse pill is ~63px; a percentage column would be squeezed by the title column down to 58px and truncated
+				// Fixed width (not %): a percentage column would be squeezed by the title column and truncated
 				width: 'w-[92px]',
 				hideBelow: 'md',
 				cellClassName: 'text-xs text-muted-foreground',
 				cell: (c) => {
-					// In flight (this row is being solidified in the background) → pulsing "solidifying"; naturally mutually exclusive with "unsolidified" (batches only take fully-unsolidified cases)
-					if (solidifyRunningCaseIds.has(c.id)) {
-						return (
-							<StatusPill tone="accent" pulse>
-								<span title={t('groups:solidifyRunningTooltip')}>{t('groups:solidifyRunning')}</span>
-							</StatusPill>
-						);
-					}
 					const total = c.stepsTotal ?? 0;
 					const compiled = c.stepsCompiled ?? 0;
 					if (total === 0) return <EmptyCellValue />;
@@ -824,36 +750,7 @@ export default function GroupsPage() {
 				</PageShellActions>
 			</PageShellHeader>
 
-			<PageShellContent className={solidifyBatches.length > 0 ? 'gap-3' : undefined}>
-				{/* In-flight batch banner: one per in-flight batch (including ones triggered by others); auto-disappears once the batch reaches a terminal state */}
-				{solidifyBatches.map((b) => (
-					<div
-						key={b.batchId}
-						className="rounded-[var(--radius-sm)] px-3 py-2 flex items-center gap-2 text-[11px]"
-						style={{
-							border: '1px solid var(--border)',
-							color: 'var(--primary)',
-							background: 'var(--primary-soft)',
-						}}
-					>
-						<Icon name="loader" size={12} className="animate-spin" />
-						<span className="font-medium whitespace-nowrap">{t('groups:batchProgressTitle')}</span>
-						<span className="whitespace-nowrap">
-							{t('groups:batchProgressSummary', { done: b.passed + b.failed, total: b.total })}
-						</span>
-						{b.failed > 0 && (
-							<span className="whitespace-nowrap" style={{ color: 'var(--destructive)' }}>
-								{t('groups:batchProgressFailed', { failed: b.failed })}
-							</span>
-						)}
-						<div className="h-1 flex-1 min-w-[60px] rounded-full" style={{ background: 'var(--border)' }}>
-							<div
-								className="h-1 rounded-full"
-								style={{ width: `${batchProgressPercent(b)}%`, background: 'var(--primary)' }}
-							/>
-						</div>
-					</div>
-				))}
+			<PageShellContent>
 				<div className="flex flex-1 min-h-0">
 					{/* Left group tree */}
 					<div
@@ -985,10 +882,6 @@ export default function GroupsPage() {
 											<Icon name="play" size={12} />
 												{t('groups:addToPlan')}
 										</Button>
-										<Button size="sm" variant="ghost" onClick={() => setConfirmBatchSolidify(true)}>
-											<Icon name="sparkles" size={12} />
-												{t('groups:batchSolidify')}
-										</Button>
 										<select
 											aria-label={t('groups:batchStatusAria')}
 											className="h-7 rounded-md border border-border bg-background px-2 text-xs outline-none cursor-pointer"
@@ -1114,25 +1007,6 @@ export default function GroupsPage() {
 							onClick={() => batchDeleteCases.mutate(selection.ids)}
 						>
 							{batchDeleteCases.isPending ? t('groups:deleting') : t('groups:batchDeleteButton', { count: selection.count })}
-						</Button>
-					</DialogFooter>
-				</DialogContent>
-			</Dialog>
-
-			{/* Bulk solidify confirm: AI runs and solidifies case by case + mechanical acceptance, executed in the background */}
-			<Dialog open={confirmBatchSolidify} onOpenChange={(open) => { if (!open) setConfirmBatchSolidify(false); }}>
-				<DialogContent>
-					<DialogHeader><DialogTitle>{t('groups:batchSolidifyTitle')}</DialogTitle></DialogHeader>
-					<div className="px-5 py-4 text-[13px]" style={{ color: 'var(--muted-foreground)' }}>
-						{t('groups:batchSolidifyConfirm')} <span style={{ fontWeight: 600, color: 'var(--foreground)' }}>{selection.count}</span> {t('groups:batchSolidifySuffix')}
-					</div>
-					<DialogFooter>
-						<Button variant="ghost" onClick={() => setConfirmBatchSolidify(false)}>{t('common:cancel')}</Button>
-						<Button
-							disabled={batchSolidifyCases.isPending || selection.count === 0}
-							onClick={() => batchSolidifyCases.mutate(selection.ids)}
-						>
-							{batchSolidifyCases.isPending ? t('groups:batchSolidifyStarting') : t('groups:batchSolidifyButton', { count: selection.count })}
 						</Button>
 					</DialogFooter>
 				</DialogContent>
