@@ -61,6 +61,11 @@ describe('browser_live（助手实测浏览器通道）', () => {
     expect(store().browserLive).toEqual({ liveUrl: '/live/abc', result: 'ended', seq: 2 });
   });
 
+  it('冷存储直接 end → 不炸：liveUrl=null，result=ended（断线重连只补到 end 帧也成立）', () => {
+    store().ingest({ type: 'browser_live', phase: 'end', seq: 1 });
+    expect(store().browserLive).toEqual({ liveUrl: null, result: 'ended', seq: 1 });
+  });
+
   it('新一轮 start seq 更大 → 整卡覆盖（旧通道让位新通道）', () => {
     store().ingest({ type: 'browser_live', phase: 'start', liveUrl: '/live/old', seq: 1 });
     store().ingest({ type: 'browser_live', phase: 'start', liveUrl: '/live/new', seq: 2 });

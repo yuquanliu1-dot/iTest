@@ -157,10 +157,10 @@ export default function CaseDetail() {
     if (!caseDetail) return;
     const visuals = caseDetail.steps
       .filter(isUnsolidifiedStep)
-      .map((s) => `${s.order}. ${(s.instruction ?? '').trim().slice(0, 80)}`);
+      .map((s) => `${s.order}. ${JSON.stringify((s.instruction ?? '').trim().slice(0, 80))}`);
     if (visuals.length === 0) return;
     openAssistantWithMessage(
-      `请实测修复用例「${caseDetail.title}」(caseId=${id}, versionId=${versionId}) 的未固化步骤（${visuals.length} 个）:\n${visuals.join('\n')}\n` +
+      `请实测修复用例「${JSON.stringify(caseDetail.title)}」(caseId=${id}, versionId=${versionId}) 的未固化步骤（${visuals.length} 个）:\n${visuals.join('\n')}\n` +
         `先用 manage_cases get 读取该用例，然后在真实浏览器按各步 instruction 逐动作实测（navigate/observe/click/fill），调 collect_case_steps 取编译结果，经暂存（stage_case_op 的 update_step）补齐 compiled；无法稳定定位的步骤保持自然语言并说明原因。完成后引导我在暂存区勾选保存。`,
     );
   };
