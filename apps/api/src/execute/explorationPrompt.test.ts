@@ -452,6 +452,18 @@ describe('trailToCaseSteps - 留痕升格用例步骤', () => {
     for (const s of steps) expect(s.compiled).toBeNull();
   });
 
+  it('aria-ref 目标（探索 ref 直点）拒绝机械映射 → 回落 NL（回放浏览器无快照存储，ref 必死）', () => {
+    const steps = trailToCaseSteps([
+      { type: 'click', target: 'aria-ref=e42', ok: true },
+      { type: 'fill', target: 'aria-ref=f1e32', value: '普通文本', ok: true },
+    ]);
+    expect(steps).toHaveLength(2);
+    for (const s of steps) expect(s.compiled).toBeNull();
+    // instruction keeps the action record (the AI-compile flow re-derives a persistent selector from page context).
+    expect(steps[0]!.instruction).toBe('点击 aria-ref=e42');
+    expect(steps[1]!.instruction).toBe('在 aria-ref=f1e32 输入内容');
+  });
+
   it('press 回落 NL（页面级键盘无对应 DSL）；instruction 带真实键名', () => {
     const steps = trailToCaseSteps([{ type: 'press', target: 'Enter', key: 'Enter', ok: true }]);
     expect(steps).toEqual([{ instruction: '按键 Enter', compiled: null }]);

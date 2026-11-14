@@ -41,6 +41,20 @@ describe('mapAiActionsToCompiled :has-text 选择器', () => {
   });
 });
 
+describe('mapAiActionsToCompiled aria-ref 选择器（探索 ref 直点泄漏防线）', () => {
+  it('click/fill 带 aria-ref（ref 绑定探索页面实例的快照存储，回放环境永远解析不到）→ 按专有语法拒绝固化', () => {
+    for (const action of [
+      { type: 'click' as const, selector: 'aria-ref=e12' },
+      { type: 'click' as const, selector: 'aria-ref=f2e47' },
+      { type: 'fill' as const, selector: 'aria-ref=e32', value: '普通文本' },
+    ]) {
+      const r = mapAiActionsToCompiled([action]);
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.reason).toContain('Playwright 专有语法');
+    }
+  });
+});
+
 describe('mapAiActionsToCompiled 裸标签门（第二道防线）', () => {
   it('click/fill 纯裸标签（无 #.[: 特异性）→ 特异性不足拒绝固化', () => {
     const c = mapAiActionsToCompiled([{ type: 'click', selector: 'span' }]);

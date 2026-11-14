@@ -6,8 +6,13 @@
 import type { Locator, StepAction } from '@itest/shared';
 import { credentialPlaceholderKind, type AiAction } from './aiTask.js';
 
-/** Playwright-specific syntax (engine chains / pseudo-class extensions) the platform's css strategy doesn't understand → not mappable. */
-export const PLAYWRIGHT_ONLY_SELECTOR_RE = />>|:has-text|:has\(|:near\(|:above\(|:below\(|engine=|nth=/i;
+/**
+ * Playwright-specific syntax (engine chains / pseudo-class extensions) the platform's css strategy doesn't understand → not mappable.
+ * aria-ref= included: exploration ref targets are bound to the ariaSnapshot store of the page instance that took the
+ * snapshot — a replay browser never has that store (probe-verified: fresh page count()=0, iframe-prefixed refs like
+ * f2e47 throw "Invalid frame"), so freezing one into compiled DSL is a guaranteed-dead step. Steps fall back to NL.
+ */
+export const PLAYWRIGHT_ONLY_SELECTOR_RE = />>|:has-text|:has\(|:near\(|:above\(|:below\(|engine=|aria-ref=|nth=/i;
 
 /** Bare-tag selectors (no #.[: or any other specificity, e.g. "span"/"button") always hit ambiguously within a page; after solidification, mechanical replay
  *  would silently click the wrong first visible hit — second line of defense (the synthesis-side uniqueness gate intercepts upstream; this intercepts regressions / external feed-ins). */
