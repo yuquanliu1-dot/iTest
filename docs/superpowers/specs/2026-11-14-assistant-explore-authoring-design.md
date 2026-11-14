@@ -49,22 +49,26 @@
 
 ### 4.2 新增工具
 
-- `http_probe`：受控 HTTP 请求试发，复用 `execute/httpRequest` 的 node:http 实现 + 自签放行语义；返回状态/响应头/响应体供 agent 判定。
-- `sql_probe`：探索已有，挂进助手工具集（只读）。
+- `http_probe`：受控 HTTP 请求试发，复用 `execute/httpRequest` 的 node:http 实现 + 自签放行语义（`rawRequest` 改导出）；返回状态/响应头/响应体截断供 agent 判定，并回传可直接入暂存的 `compiledStep`（断言值必须取自真实响应）。
+- `sql_probe`：探索已有（forensics.ts 抽共享），挂进助手工具集（只读，envCtx.dbs 非空才挂载）。
+- `collect_case_steps`：把本线程浏览器实测轨迹零 LLM 机械编译为 `{instruction, compiled}` 列表（复用 `trailToCaseSteps`），agent 按场景挑选后经 `stage_case` 暂存——compiled 由系统编译而非模型手写，杜绝 DSL 形状错误。
+- `authorize_destructive`：破坏性动作授权位（对话内用户同意后调用），对应探索的 allowDestructive 闸。
 
-### 4.3 stage_case 扩展
+### 4.3 stage_case：形状已存在，零 schema 改动
 
-- 接受带执行证明的步骤形状 `steps: [{instruction, compiled}]`；浏览器步的 compiled 来自执行轨迹机械映射（`mapAiActionsToCompiled` / validatedRoleLocator 直配），http/sql 步来自探针试发参数。
+`stage_case` 参数本就支持 `steps: [{action, assertion?, compiled?}]`（stage-tools.ts:577-593，compiled 经 normalizeCompiledStep 归一），保存路径也已把 `compiled` 写入 test_steps（stageRoute.ts:160-164，升格链路同源）。本设计在暂存侧**无代码扩展**——质量来自 guide 纪律 + collect_case_steps/探针回传的 compiledStep，而非新字段。
 
 ### 4.4 浏览器生命周期
 
-- 助手线程首次实测时惰性起浏览器，复用探索的环境绑定 + login preflight（perform_login 是唯一登录路径）；线程结束/超时释放。单线程单浏览器实例，多场景串行。
+- 助手线程首次实测时惰性起浏览器，复用探索的环境绑定 + 登录态缓存（冷缓存时调 login.ts 抽出的共享登录例程一次；perform_login 工具行为不变）；线程结束/超时释放（10min 空闲 TTL）。单线程单浏览器实例，多场景串行。
+- live view：复用 `registerLiveView`，经新 SSE 事件 `browser_live`（phase/liveUrl/seq）供前端 live view 取流——替代旧 verify_progress 携带 liveUrl 的通道。
 
 ## 5. 删除 / 保留 / 改造清单
 
 | 处置 | 对象 |
 |---|---|
-| 删 | `verify_case`、`solidify_case` 工具（`pi/space/tools/verifyCase.ts`、`solidifyCase.ts`）及 `buildSpaceTools` 注册；verify/solidify 实时进度卡（SSE 事件 + `spaceEventsStore` 切片 + `SpaceThreadPane` 卡片）；`step_action_cache` 写入路径（`execute/cdp.ts` 读路径留给存量用例回放，写入自然废弃） |
+| 删 | `verify_case`、`solidify_case` 工具（`pi/space/tools/verifyCase.ts`、`solidifyCase.ts`）及 `buildSpaceTools` 注册；verify/solidify 实时进度卡（SSE 事件 + `spaceEventsStore` 切片 + `SpaceThreadPane` 卡片）；孤立模块（核实零消费方后删）：verifyTrace、browserSessions 等；**批量固化功能整体下线**（`execute/batchSolidify.ts` 内部直接调被删工具 :163/:190，连带 solidifyRoute/solidifyService、routes/cases.ts 的 solidify-batches 端点、GroupsPage 入口、`lib/solidifyProgress.ts`——旧 compile-missing 用例由运行时 aiTask 兜底 + 对话内单条实测补齐覆盖；`solidify_batches` 表保留不做破坏性迁移） |
+| 保留（原设计误判，研究后更正） | `step_action_cache`/aiTaskCache **原样保留**——其写入发生在计划执行回放期（存量 aiTask 用例回放自愈），与 verify_case 工具无耦合，删除会破坏存量用例的自愈闭环 |
 | 改写 | CASE_AUTHORING_FLOW_ZH/EN guide → 新循环；REQ_DESIGN_METHOD 保留；CAPABILITY_BOUNDARY 同步删能力 |
 | 保留 | stage_case / 暂存面板（交付 UX）/ manage_cases / 轨迹库检索 / aiTask 执行器（存量用例回放）/ step_locator_cache 自愈 / aiActionMap |
 | 改造 | CaseDetail「去固化」按钮 → 「去 AI 实测补齐」（引导 agent 加载该用例实测后经 stage_case_op 补 compiled）；R2 轨迹库成功判据从「verify_case 通过 + 落库」改为「stage_case 调用（步骤带执行证明）+ 对应用例确认落库」（trajectory-worker 证据解析换锚点：JSONL 找 stage_case 调用，localId→caseId 溯源机制不变）；failure-lessons / session-signals 的 verify_case 信号锚点同步换新流程信号；README（中英）特性表述；`toolMeta.ts` 保留 verify/solidify 两行（历史线程渲染需要）；nginx.conf 注释顺带更新 |
