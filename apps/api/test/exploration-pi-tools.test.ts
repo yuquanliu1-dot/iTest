@@ -427,6 +427,43 @@ describe('pi 探索工具层', () => {
     expect(report).not.toHaveBeenCalled();
   }, 20000);
 
+  it('验证闸：category=misoperation（reproduced=true）→ 自动记排除账本 + 拒收不落库', async () => {
+    const { createReportFindingTool } = await import('../src/pi/exploration/tools/finding.js');
+    const fake = makeFakePage();
+    const report = vi.fn(async () => ({ ok: true, order: 1, message: 'ok' }));
+    const noteExcluded = vi.fn(() => 1);
+    const tool = createReportFindingTool({
+      page: fake.page,
+      vision: true,
+      scopeOrigins: ['http://sut.example.com'],
+      findings: { report, savedCount: 0, modelReported: 0 },
+      noteExcluded,
+      onFinish: () => undefined,
+    });
+
+    const r = await tool.execute('c3', {
+      title: '搜索框无反应',
+      description: '疑似事件未绑定',
+      verification: {
+        reproduced: true,
+        category: 'misoperation',
+        expected: '在搜索框输入关键字后回车',
+        actual: '输在了用户名框，搜索未触发',
+        evidence: ['页面行为正常，目标元素选错'],
+        confidence: 'high',
+      },
+    } as never);
+    expect(r.isError).toBe(true);
+    expect(JSON.stringify(r)).toContain('误操作');
+    // Ledger entry carries the misoperation prefix + expected/actual root cause; the candidate never lands in findings.
+    expect(noteExcluded).toHaveBeenCalledTimes(1);
+    const ledger = (noteExcluded.mock.calls[0]![0] as Array<{ claim: string; evidence: string }>)[0]!;
+    expect(ledger.claim).toContain('误操作候选：');
+    expect(ledger.claim).toContain('搜索框无反应');
+    expect(ledger.evidence).toContain('根因：测试误操作');
+    expect(report).not.toHaveBeenCalled();
+  }, 20000);
+
   it('验证闸：验证通过 → 落库带 verification 元数据（环境配置类同样落库；词表外类别/置信度降级不丢条）', async () => {
     const { createReportFindingTool } = await import('../src/pi/exploration/tools/finding.js');
     const sessionId = await insertSession();

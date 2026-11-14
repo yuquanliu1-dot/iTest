@@ -36,9 +36,10 @@ export interface FindingReportOutcome {
 
 /** In-session verification record (report_finding mechanical gate). The tool layer validates it before
  *  calling report(); only verified candidates get here (reproduced is always true — failed-reproduction
- *  candidates are rejected and auto-recorded into the excluded ledger, never persisted). */
+ *  and tester-misoperation candidates are rejected and auto-recorded into the excluded ledger, never
+ *  persisted). */
 export interface FindingVerification {
-  category: 'code' | 'environment' | 'data' | 'ux' | 'other';
+  category: 'code' | 'environment' | 'data' | 'ux' | 'misoperation' | 'other';
   expected: string;
   actual: string;
   evidence: string[];

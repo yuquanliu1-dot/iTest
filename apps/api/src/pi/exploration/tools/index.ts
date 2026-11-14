@@ -8,8 +8,8 @@
  *
  * Assembly list (15 resident): navigate/observe/screenshot/read_text/click/fill/press/select/
  * scroll/back/wait/evaluate/report_finding/note_excluded/finish + conditionally mounted
- * sql_probe (with databases) / repo_read (with code scope) / inject_fault (with the
- * fault-injection authorization bit).
+ * sql_probe (with databases) / repo_read (with a version repo on disk — scope resolved or
+ * ensured) / inject_fault (with the fault-injection authorization bit).
  */
 import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
 import type { ExplorationStep } from '../../../execute/explorationPrompt.js';
@@ -47,7 +47,7 @@ export interface ExplorationDeps extends ToolDeps {
   onFinish(summary: string, goals?: Array<{ id: string; done: boolean }>): void;
   /** sql_probe is mounted only when dbRefs is non-empty. */
   sql?: { env: SqlProbeEnv; dbRefs: Array<{ label: string; dialect: string }> };
-  /** repo_read is mounted only when a code commit scope exists. */
+  /** repo_read is mounted when the version repo is on disk (scope resolved OR repo ensured). */
   repo?: { channel: (req: RepoReadRequest) => Promise<RepoReadResult>; hasDiff: boolean };
   /**
    * Fault-injection controller (D2): **mounted only when the session carries the explicit

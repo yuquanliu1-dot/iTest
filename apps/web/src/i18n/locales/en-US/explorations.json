@@ -38,6 +38,7 @@
     "environment": "Environment config",
     "data": "Data issue",
     "ux": "Usability",
+    "misoperation": "Tester misoperation",
     "other": "Other"
   },
   "verificationConfidence": {

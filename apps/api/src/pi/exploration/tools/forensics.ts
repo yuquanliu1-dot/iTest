@@ -112,7 +112,7 @@ export function createRepoReadTool(deps: {
   return defineTool({
     name: 'repo_read',
     label: 'repo_read',
-    description: `只读查看被测系统的源码（read/grep/ls/diff），本会话上限 ${EXPLORATION_MAX_REPO_READS} 次。读码是取证手段不是探索主路径——源码结论仍要回页面验证。`,
+    description: `只读查看被测系统的源码（read/grep/ls/diff），本会话上限 ${EXPLORATION_MAX_REPO_READS} 次。读码是取证手段不是探索主路径——源码结论仍要回页面验证。未解析提交范围时 diff 不可用（read/grep/ls 始终可用）。`,
     promptGuidelines: ['先 grep 定位再 read 片段，不要按目录乱翻；源码里的密钥/凭据/内部地址不要写进 finding'],
     parameters: Type.Object({
       op: Type.Union([Type.Literal('read'), Type.Literal('grep'), Type.Literal('ls'), Type.Literal('diff')], { description: '操作' }),

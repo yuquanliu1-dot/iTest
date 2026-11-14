@@ -1289,11 +1289,12 @@ export const explorationFindings = pgTable('exploration_findings', {
    * In-session verification record (report_finding mechanical gate): the model must re-trigger the anomaly and
    * classify it before reporting; failed/missing verification never reaches this column (rejected candidates go to
    * the excluded ledger instead). category taxonomy: code (code defect) / environment (environment configuration
-   * problem) / data (test data problem) / ux (usability issue) / other — ALL categories are real defects and all are
-   * recommended to the user; the gate only filters unverified candidates, never whole categories.
+   * problem) / data (test data problem) / ux (usability issue) / other — all real defects, all recommended to the
+   * user; misoperation (tester misoperation) is NOT a defect — the gate auto-routes it to the excluded ledger;
+   * the gate filters unverified and non-defect candidates, never whole defect categories.
    */
   verification: jsonb('verification').$type<{
-    category: 'code' | 'environment' | 'data' | 'ux' | 'other';
+    category: 'code' | 'environment' | 'data' | 'ux' | 'misoperation' | 'other';
     expected: string;
     actual: string;
     evidence: string[];

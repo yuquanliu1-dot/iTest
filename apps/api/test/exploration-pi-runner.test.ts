@@ -16,6 +16,8 @@
  * pi session/model probes are all stubbed — this test only verifies "the platform's own orchestration semantics", no real model calls.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import { promises as fs } from 'node:fs';
+import * as path from 'node:path';
 import { Pool } from 'pg';
 import { createTestDatabase } from './helpers/pg.js';
 import { SCHEMA_SQL, seedProject } from './helpers/db.js';
@@ -687,5 +689,39 @@ describe('探索 runner pi 链路', () => {
     const toolNames = (sessionArgs.at(-1)!.tools as Array<{ name: string }>).map((t) => t.name);
     expect(toolNames).toContain('sql_probe');
     expect(toolNames).not.toContain('repo_read');
+  }, 30000);
+
+  it('无提交范围但版本仓库在盘 → repo_read 挂载（ensure 命中 .git 短路）', async () => {
+    // Fixture: a bare .git in the version worktree = ensure's cheap short-circuit hits (no clone, no lock).
+    // finally-restore the no-repo state so other assertions (15-tool / repo_read absent) stay deterministic.
+    const { versionWorkspaceDir } = await import('../src/pi/repo.js');
+    const ws = versionWorkspaceDir(versionId);
+    await fs.mkdir(path.join(ws, '.git'), { recursive: true });
+    try {
+      const sessionId = await insertSession();
+      await runExplorationSession({ sessionId });
+      const toolNames = (sessionArgs.at(-1)!.tools as Array<{ name: string }>).map((t) => t.name);
+      expect(toolNames).toContain('repo_read');
+    } finally {
+      await fs.rm(ws, { recursive: true, force: true });
+    }
+  }, 30000);
+
+  it('有提交范围 → repo_read 挂载（scope 驱动的挂载路径，无需盘上仓库）', async () => {
+    scopeCfg.scope = {
+      kind: 'commit_range',
+      label: '最近 3 天提交',
+      fromSha: 'aaa1111',
+      toSha: 'bbb2222',
+      commits: [{ sha: 'bbb2222', subject: 'fix: page validation', date: new Date().toISOString() }],
+      files: [],
+      hintUrls: [],
+      confidence: 0.8,
+      reason: 'test fixture',
+    };
+    const sessionId = await insertSession();
+    await runExplorationSession({ sessionId });
+    const toolNames = (sessionArgs.at(-1)!.tools as Array<{ name: string }>).map((t) => t.name);
+    expect(toolNames).toContain('repo_read');
   }, 30000);
 });

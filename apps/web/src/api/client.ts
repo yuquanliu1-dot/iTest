@@ -1313,7 +1313,7 @@ export interface ExplorationFinding {
   } | null;
   /** In-session verification record (report_finding gate): reproduced+classified before reporting. Annotation only. */
   verification?: {
-    category: 'code' | 'environment' | 'data' | 'ux' | 'other';
+    category: 'code' | 'environment' | 'data' | 'ux' | 'misoperation' | 'other';
     expected: string;
     actual: string;
     evidence: string[];

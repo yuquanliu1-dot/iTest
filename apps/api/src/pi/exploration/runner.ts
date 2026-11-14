@@ -32,7 +32,7 @@ import { createRepoReadChannel } from '../../execute/repoRead.js';
 import { originOf } from '../../execute/gates.js';
 import { registerLiveView } from '../../execute/liveView.js';
 import { newAiUsage } from '../../execute/aiUsage.js';
-import { versionWorkspaceDir } from '../repo.js';
+import { ensureVersionRepoReady, versionWorkspaceDir } from '../repo.js';
 import { loginStateKey, getLoginState, saveLoginState } from '../space/tools/loginStateCache.js';
 import { logger } from '../../logger.js';
 import { resolveExplorationModel, toolCallingProbeFailure, visionProbeFailure } from './model.js';
@@ -202,6 +202,19 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
       return;
     }
 
+    // —— Repo ensure (scope-less sessions still get repo_read when the version repo can be checked out;
+    // best-effort, any failure silently skips mounting. heartbeat before/after: the watchdog must not
+    // falsely kill during a cold clone) ——
+    await heartbeat(sessionId);
+    const repoReady = codeScope ? true : await ensureVersionRepoReady(sessionRow.versionId);
+    if (!repoReady) {
+      logger.info({ sessionId }, 'exploration repo not ready; repo_read skipped');
+    }
+    if (await heartbeat(sessionId)) {
+      await finishSession(sessionId, { status: 'cancelled', turnsUsed: 0, usage: usage.stat }).catch(() => undefined);
+      return;
+    }
+
     // —— Model resolution + tool-calling probe (before the browser starts: a bad channel fails immediately, no burning the turn budget) ——
     const { model, channelName } = await resolveExplorationModel();
     await heartbeat(sessionId);
@@ -283,12 +296,13 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
 
       // DB forensics channel (only when the environment has a db object configured; the SqlProbeEnv structural subset is satisfied by envCtx directly).
       const dbRefs = envCtx.dbs.map((d) => ({ label: d.label, dialect: d.dialect }));
-      // Repo-reading channel (mounted only with a code commit scope; the diff op needs a from→to baseline).
-      const repoChannel = codeScope
+      // Repo-reading channel (mounted when the version repo is on disk — scope resolved or ensured;
+      // the diff op additionally needs the scope's from→to baseline).
+      const repoChannel = repoReady
         ? createRepoReadChannel({
             repoDir: versionWorkspaceDir(sessionRow.versionId),
-            fromSha: codeScope.fromSha ?? null,
-            toSha: codeScope.toSha ?? null,
+            fromSha: codeScope?.fromSha ?? null,
+            toSha: codeScope?.toSha ?? null,
             maxCalls: EXPLORATION_MAX_REPO_READS,
           })
         : undefined;

@@ -647,3 +647,30 @@ export async function deepenVersionRepo(versionId: string, bounds: ShallowBounds
     return (await runGitIn(target, ['rev-parse', 'HEAD'])).trim();
   }, { lockWaitMs: DEEPEN_LOCK_WAIT_MS });
 }
+
+/**
+ * Ensures the version worktree has a usable checkout so repo_read can be mounted on exploration
+ * sessions without a resolved code scope. Best-effort, never throws:
+ *  - true: the worktree already exists (cheap `.git` stat — no lock, no git), or a bounded
+ *    ensure (deepenVersionRepo at depth 1, cold path = shallow clone) succeeds in time;
+ *  - false: project has no repoUrl / lock busy / clone failed / timeout — the caller skips mounting.
+ * A race-timeout clone keeps running under the lock: benign, the lock serializes and the next
+ * session's `.git` short-circuit hits the finished worktree.
+ */
+export async function ensureVersionRepoReady(versionId: string, timeoutMs = 20_000): Promise<boolean> {
+  if (await dirExists(path.join(versionWorkspaceDir(versionId), '.git'))) return true;
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    await Promise.race([
+      deepenVersionRepo(versionId, { depth: 1 }),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error(`repo ensure timeout after ${timeoutMs}ms`)), timeoutMs);
+      }),
+    ]);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
+}

@@ -21,10 +21,12 @@ export function createReportFindingTool(deps: ExplorationDeps) {
     name: 'report_finding',
     label: 'report_finding',
     description:
-      '报告一条**已验证**的缺陷（页面行为异常/校验缺失/状态错乱/环境配置问题）。工具会立即截取当前页面作为证据帧并落库，截图回传供你核对。每次只报一条。验证记录为必填：先重新触发确认可复现、判定归属类别、写清预期 vs 实际与证据，才能上报；未验证或复现失败的候选不会被落库推荐。',
+      '报告一条**已验证**的缺陷（页面行为异常/校验缺失/状态错乱/环境配置问题）。工具会立即截取当前页面作为证据帧并落库，截图回传供你核对。每次只报一条。验证记录为必填：先重新触发确认可复现、做根因分析并判定归属类别（必要时用 repo_read 读码定位）、写清预期 vs 实际与证据，才能上报；未验证、复现失败或判定为测试误操作的候选不会被落库推荐。',
     promptGuidelines: [
       '上报前先验证：重新触发同样的操作/再次观察，确认异常再次出现（reproduced=true）才算验证通过',
-      '类别判定：页面行为与产品预期不符=code；环境配置缺失/错误、服务不可达、登录态异常=environment；测试数据缺失/脏数据=data；功能正常但难用/误导/文案错误=ux；难以归类=other。所有类别都是真缺陷，都必须上报——环境/数据问题不是「不算缺陷」，模型不要自行过滤',
+      '根因分析：code 类候选优先用 repo_read 读码定位根因（grep 定位文件再 read 片段），evidence 里给出源码 file:line 引用；环境类查配置、数据类查数据、读码是取证手段不是探索主路径——源码结论仍要回页面验证',
+      '类别判定：页面行为与产品预期不符=code；环境配置缺失/错误、服务不可达、登录态异常=environment；测试数据缺失/脏数据=data；功能正常但难用/误导/文案错误=ux；复核后确认异常由测试员自身误操作导致（操作路径走错、自造数据不当），非产品行为=misoperation；难以归类=other。除 misoperation 外所有类别都是真缺陷，都必须上报——环境/数据问题不是「不算缺陷」，模型不要自行过滤',
+      'misoperation 会被自动记入排除账本、不落库为缺陷：不要重报同一候选；若复核后确认是产品行为问题，改回真实类别并按完整 verification 块重新上报',
       '复核后发现是预期行为、或无法复现：不要调用本工具，改用 note_excluded 记入排除账本',
       '同一缺陷只报一次；报完核对回传的截图帧，与描述不符时在描述里修正后再继续探索',
     ],
@@ -39,10 +41,17 @@ export function createReportFindingTool(deps: ExplorationDeps) {
             description: '是否已复现复核：重新触发/再次观察后异常再次出现=true；无法复现=false（false 会被拒收并记入排除账本）',
           }),
           category: Type.Union(
-            [Type.Literal('code'), Type.Literal('environment'), Type.Literal('data'), Type.Literal('ux'), Type.Literal('other')],
+            [
+              Type.Literal('code'),
+              Type.Literal('environment'),
+              Type.Literal('data'),
+              Type.Literal('ux'),
+              Type.Literal('misoperation'),
+              Type.Literal('other'),
+            ],
             {
               description:
-                '缺陷归属：code=代码缺陷（功能/逻辑/权限/计算/状态流转与预期不符）；environment=环境配置问题（配置缺失或错误、服务不可达、登录态异常、依赖故障）；data=数据问题（测试数据缺失/脏数据/前置数据不成立）；ux=体验问题（功能正常但难用、误导性交互、文案错误）；other=其他或证据不足。所有类别都是真缺陷，都会推荐给用户',
+                '根因归属：code=代码缺陷（功能/逻辑/权限/计算/状态流转与预期不符）；environment=环境配置问题（配置缺失或错误、服务不可达、登录态异常、依赖故障）；data=数据问题（测试数据缺失/脏数据/前置数据不成立）；ux=体验问题（功能正常但难用、误导性交互、文案错误）；misoperation=测试误操作（测试员自身操作或自造数据导致，非产品缺陷，自动入排除账本）；other=其他或证据不足。除 misoperation 外都会作为缺陷推荐给用户',
             },
           ),
           expected: Type.String({ description: '预期行为（一句话）' }),
@@ -68,8 +77,8 @@ export function createReportFindingTool(deps: ExplorationDeps) {
       // Mechanical gate 1: no verification record → reject and return the checklist (unverified candidates never reach the user).
       if (!v || typeof v !== 'object') {
         return toolErr(
-          `候选「${title}」未落库：缺少验证记录。上报前必须先验证——重新触发确认可复现、判定归属类别（code/environment/data/ux/other）、写清预期 vs 实际与证据。`,
-          '补全 verification 块后再报：reproduced=true、category=code|environment|data|ux|other、expected、actual、evidence[]、confidence。若复核发现是预期行为或无法复现，不要上报，改用 note_excluded 记入排除账本。',
+          `候选「${title}」未落库：缺少验证记录。上报前必须先验证——重新触发确认可复现、做根因分析并判定归属类别（code/environment/data/ux/misoperation/other）、写清预期 vs 实际与证据。`,
+          '补全 verification 块后再报：reproduced=true、category=code|environment|data|ux|misoperation|other、expected、actual、evidence[]、confidence。若复核发现是预期行为或无法复现，不要上报，改用 note_excluded 记入排除账本。',
         );
       }
       // Mechanical gate 2: reproduction failed → not a confirmed defect; auto-record the exclusion so the candidate
@@ -86,6 +95,21 @@ export function createReportFindingTool(deps: ExplorationDeps) {
           '不要换措辞重报同一候选。若后来重新触发后异常稳定出现，可按完整 verification 块重新上报。',
         );
       }
+      // Mechanical gate 3: tester misoperation is not a product defect — auto-ledger + reject, never lands in findings.
+      if (v.category === 'misoperation') {
+        const ledgerEvidence = [
+          `根因：测试误操作（预期 ${String(v.expected ?? '').trim()}，实际 ${String(v.actual ?? '').trim()}）`,
+          ...(Array.isArray(v.evidence) ? v.evidence : []),
+        ]
+          .filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+          .join('；')
+          .slice(0, 500);
+        deps.noteExcluded([{ claim: `误操作候选：${title}`, evidence: ledgerEvidence }]);
+        return toolErr(
+          `候选「${title}」未落库（判定为测试误操作，非产品缺陷）。已自动记入排除账本。`,
+          '不要重报同一候选。若复核后确认是产品行为问题，改回真实类别并按完整 verification 块重新上报。',
+        );
+      }
       const raw = {
         title: params.title,
         description: params.description,
@@ -93,7 +117,7 @@ export function createReportFindingTool(deps: ExplorationDeps) {
         ...(steps.length > 0 ? { reproSteps: steps } : {}),
       };
       // Category whitelist-normalize: an out-of-vocabulary value degrades to 'other' rather than being dropped.
-      const CATEGORIES = ['code', 'environment', 'data', 'ux', 'other'] as const;
+      const CATEGORIES = ['code', 'environment', 'data', 'ux', 'misoperation', 'other'] as const;
       const r = await deps.findings.report(raw, {
         category: (CATEGORIES as readonly string[]).includes(v.category) ? v.category : 'other',
         expected: String(v.expected ?? '').trim().slice(0, 500),
