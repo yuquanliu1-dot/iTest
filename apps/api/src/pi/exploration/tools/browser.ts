@@ -46,6 +46,68 @@ const ROLE_ZH: Record<string, string> = {
   select: '下拉框',
 };
 
+/** Element info read inside the page (one evaluate roundtrip). Shared by the click destructive-gate read
+ * (gateText/value) and the friendly-label builder (text/ariaLabel/labelText/placeholder/inputType). */
+interface ElementInfo {
+  tag: string;
+  inputType?: string;
+  /** Gate judgment text: textContent (includes hidden text), 80 chars. */
+  gateText?: string;
+  /** Visible-ish text for the accessible-name approximation: innerText || textContent, 30 chars. */
+  text?: string;
+  ariaLabel?: string;
+  /** Associated <label for=id> / wrapping <label> text — the real accessible-name source for form controls. */
+  labelText?: string;
+  placeholder?: string;
+}
+
+function readElementInfo() {
+  return (el: Element) => {
+    const id = el.id ? CSS.escape(el.id) : '';
+    const labelEl = id ? el.ownerDocument.querySelector(`label[for="${id}"]`) : null;
+    return {
+      tag: el.tagName.toLowerCase(),
+      inputType: (el as HTMLInputElement).type ?? '',
+      gateText: (el.textContent ?? '').trim().slice(0, 80),
+      text: ((el as HTMLElement).innerText || el.textContent || '').trim().slice(0, 30),
+      ariaLabel: el.getAttribute('aria-label') ?? '',
+      labelText: ((labelEl as HTMLElement | null)?.innerText ?? (el.closest('label') as HTMLElement | null)?.innerText ?? '')
+        .trim()
+        .slice(0, 30),
+      placeholder: el.getAttribute('placeholder') ?? '',
+      value: (el as HTMLInputElement).value?.slice(0, 80) ?? '',
+    };
+  };
+}
+
+/** Role word: checkbox/radio read their implicit role from the input type; other tags use ROLE_ZH or the tag itself. */
+function roleWordOf(info: ElementInfo): string {
+  if (info.tag === 'input') {
+    if (info.inputType === 'checkbox') return '复选框';
+    if (info.inputType === 'radio') return '单选框';
+    return '输入框';
+  }
+  return ROLE_ZH[info.tag] ?? info.tag;
+}
+
+/** Accessible-name approximation: aria-label > <label> > text > placeholder. select and checkbox/radio never fall
+ * back to text (select.innerText is concatenated option noise; checkboxes have none) — a bare role word means
+ * "no trustworthy name", which keeps the promotion-side role-locator mapping from compiling a garbage name. */
+function accessibleNameOf(info: ElementInfo): string {
+  const base = info.ariaLabel || info.labelText || '';
+  if (info.tag === 'select') return base;
+  if (info.tag === 'input' && (info.inputType === 'checkbox' || info.inputType === 'radio')) return base;
+  if (info.tag === 'input' || info.tag === 'textarea') return base || info.placeholder || '';
+  return base || info.text || '';
+}
+
+/** 按钮「保存」 shape used by the trail display and (promotion-side) the role-locator mapping. */
+function labelFromElementInfo(info: ElementInfo): string {
+  const word = roleWordOf(info);
+  const name = accessibleNameOf(info);
+  return name ? `${word}「${name}」` : word;
+}
+
 /**
  * Friendly descriptor for an aria-ref target, read from the live element (e.g. 按钮「保存」).
  * A raw ref like aria-ref=f16e5 means nothing to a human reading the session trail; this label
@@ -56,18 +118,8 @@ const ROLE_ZH: Record<string, string> = {
 async function ariaRefLabel(page: ToolDeps['page'], target: string): Promise<string | undefined> {
   if (!/^aria-ref=/.test(target)) return undefined;
   try {
-    const info = await page
-      .locator(target)
-      .first()
-      .evaluate((el) => ({
-        tag: el.tagName.toLowerCase(),
-        text: ((el as HTMLElement).innerText || el.textContent || '').trim().slice(0, 30),
-        label: el.getAttribute('aria-label') ?? '',
-        placeholder: el.getAttribute('placeholder') ?? '',
-      }));
-    const role = ROLE_ZH[info.tag] ?? info.tag;
-    const name = info.label || info.placeholder || info.text;
-    return name ? `${role}「${name}」` : role;
+    const info = await page.locator(target).first().evaluate(readElementInfo());
+    return labelFromElementInfo(info);
   } catch {
     return undefined;
   }
@@ -135,21 +187,10 @@ export function createClickTool(deps: ToolDeps) {
       let targetText = '';
       let label: string | undefined;
       try {
-        const info = await deps.page
-          .locator(target)
-          .first()
-          .evaluate((el) => ({
-            tag: el.tagName.toLowerCase(),
-            text: (el.textContent ?? '').trim().slice(0, 80),
-            placeholder: el.getAttribute('placeholder') ?? '',
-            value: (el as HTMLInputElement).value?.slice(0, 80) ?? '',
-            ariaLabel: el.getAttribute('aria-label') ?? '',
-          }));
-        targetText = [info?.text, info?.placeholder, info?.value, target].filter(Boolean).join(' ');
+        const info = await deps.page.locator(target).first().evaluate(readElementInfo());
+        targetText = [info?.gateText ?? info?.text, info?.placeholder, info?.value, target].filter(Boolean).join(' ');
         if (/^aria-ref=/.test(target)) {
-          const role = ROLE_ZH[info.tag] ?? info.tag;
-          const name = info.ariaLabel || info.placeholder || info.text;
-          label = name ? `${role}「${name.slice(0, 30)}」` : role;
+          label = labelFromElementInfo(info);
         }
       } catch {
         targetText = target;
@@ -302,17 +343,8 @@ export function createSelectTool(deps: ToolDeps) {
       }
       const loc = deps.page.locator(target).first();
       try {
-        const info = await loc.evaluate((el) => ({
-          tag: el.tagName.toLowerCase(),
-          text: ((el as HTMLElement).innerText || el.textContent || '').trim().slice(0, 30),
-          ariaLabel: el.getAttribute('aria-label') ?? '',
-        }));
-        let label: string | undefined;
-        if (/^aria-ref=/.test(target)) {
-          const role = ROLE_ZH[info.tag] ?? info.tag;
-          const name = info.ariaLabel || info.text;
-          label = name ? `${role}「${name}」` : role;
-        }
+        const info = await loc.evaluate(readElementInfo());
+        const label: string | undefined = /^aria-ref=/.test(target) ? labelFromElementInfo(info) : undefined;
         if (info.tag !== 'select') {
           return toolErr(
             `目标不是原生 <select>（是 ${info.tag}）`,

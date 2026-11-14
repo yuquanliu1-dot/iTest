@@ -604,6 +604,55 @@ describe('aria-ref 友好标签（targetLabel → 留痕 label）', () => {
     expect(r2.isError).toBeFalsy();
     expect((r2.details as { targetLabel?: string }).targetLabel).toBeUndefined();
   }, 20000);
+
+  it('input type 决定角色词：checkbox → 复选框；关联 <label> 文本优先于 placeholder（升格 role 定位器拿真名）', async () => {
+    const { createClickTool, createFillTool } = await import('../src/pi/exploration/tools/browser.js');
+    const cb = makeFakePage({
+      locatorEvaluateResult: {
+        tag: 'input',
+        inputType: 'checkbox',
+        gateText: '',
+        text: '',
+        ariaLabel: '',
+        labelText: '同意条款',
+        placeholder: '',
+        value: 'on',
+      },
+    });
+    const click = createClickTool({ page: cb.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+    const r = await click.execute('c1', { target: 'aria-ref=e3' });
+    expect(r.isError).toBeFalsy();
+    expect((r.details as { targetLabel?: string }).targetLabel).toBe('复选框「同意条款」');
+
+    const lab = makeFakePage({
+      inputValue: 'wy',
+      locatorEvaluateResult: {
+        tag: 'input',
+        inputType: 'text',
+        gateText: '',
+        text: '',
+        ariaLabel: '',
+        labelText: '资产名称',
+        placeholder: '请输入名称',
+        value: '',
+      },
+    });
+    const fill = createFillTool({ page: lab.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+    const r2 = await fill.execute('f1', { target: 'aria-ref=e4', value: 'wy' });
+    expect(r2.isError).toBeFalsy();
+    expect((r2.details as { targetLabel?: string }).targetLabel).toBe('输入框「资产名称」');
+  }, 20000);
+
+  it('select 无 aria-label/关联 label → 裸 下拉框（不拿 option 文本拼接当名字，升格才编译不出垃圾 name）', async () => {
+    const { createSelectTool } = await import('../src/pi/exploration/tools/browser.js');
+    const fake = makeFakePage({
+      locatorEvaluateResult: { tag: 'select', text: '待审核 已驳回 已通过', ariaLabel: '' },
+    });
+    const tool = createSelectTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+    const r = await tool.execute('s1', { target: 'aria-ref=e9', value: '待审核' });
+    expect(r.isError).toBeFalsy();
+    expect((r.details as { targetLabel?: string }).targetLabel).toBe('下拉框');
+  }, 20000);
 });
 
 describe('observe 语义树 + aria-ref 直点', () => {

@@ -255,6 +255,32 @@ export interface ExplorationCaseStep {
 /** Coordinate-shaped target ("(320,180)") — a coordinate action not resolved back to a unique selector can't be mechanically mapped. */
 const COORD_TARGET_RE = /^\(\d+,\d+\)$/;
 
+/**
+ * aria-ref trail label (按钮「保存」) → replayable role locator. The ref string itself is dead in any fresh replay
+ * browser (the ref store is per-snapshot page-instance runtime state), but the role+name read from the live element
+ * at action time is durable semantics: the role strategy queries the live a11y tree — stateless, survives navigation,
+ * and the replay resolver already parses the name form (locator-resolver.ts role branch).
+ * Out-of-vocabulary word / unparseable label / name containing quotes or newlines → null (falls back to NL).
+ */
+const ARIA_LABEL_WORD_TO_ROLE: Record<string, string> = {
+  按钮: 'button',
+  链接: 'link',
+  输入框: 'textbox',
+  文本域: 'textbox',
+  下拉框: 'combobox',
+  复选框: 'checkbox',
+  单选框: 'radio',
+};
+const ARIA_LABEL_RE = /^(按钮|链接|输入框|文本域|下拉框|复选框|单选框)「([^」]+)」$/;
+
+function roleLocatorFromLabel(label: string): { role: string; name: string } | null {
+  const m = label.match(ARIA_LABEL_RE);
+  const role = m ? ARIA_LABEL_WORD_TO_ROLE[m[1]!] : undefined;
+  const name = m?.[2];
+  if (!role || !name || /["\n]/.test(name)) return null;
+  return { role, name };
+}
+
 /** Action types skipped when promoting a case (evidence and observe/verdict bookkeeping — evidence stays on the detail page; the repro path excludes them). */
 const SKIP_CASE_STEP_TYPES = new Set([
   'sql',
@@ -275,6 +301,8 @@ const SKIP_CASE_STEP_TYPES = new Set([
  *    a fallback when the whole trail is unavailable (route side).
  *  - click/fill/navigate are fed one by one to mapAiActionsToCompiled (single-action arrays), reusing every safeguard of the solidify pipeline
  *    (unique selector / active-state classes / bare tags / Playwright proprietary syntax / credential placeholders); any hit drops that step back to NL.
+ *  - click/fill on aria-ref targets with an action-time label (按钮「保存」) compile straight to a role locator instead —
+ *    the durable distillation of what the ref pointed at (role+name); out-of-vocabulary/unparseable labels keep the NL fallback.
  *  - wait folds into the previous step's compiled tail (waitFor with an empty locator = sleep the full duration, same shape as the solidify pipeline).
  *  - press falls back to NL (the platform's press DSL is an element-level action with a locator; exploration's press is page-level keyboard).
  *  - sql/repo evidence and screenshot observation actions don't enter the case (evidence stays on the finding detail page).
@@ -300,6 +328,19 @@ export function trailToCaseSteps(
     const label = typeof o.label === 'string' && o.label.trim() ? o.label.trim() : undefined;
     const text = trailToSteps([{ type, target, ...(detail ? { detail } : {}), ...(label ? { label } : {}) }])[0]?.action;
     if (!text) continue;
+    // aria-ref targets: the ref string is dead in a fresh replay browser, but the action-time label (按钮「保存」)
+    // compiles straight to a role locator. Unparseable label / fill without value → falls through to the gate path
+    // (aria-ref is Playwright-proprietary syntax) → NL fallback, same as before.
+    if (label && target.startsWith('aria-ref=') && (type === 'click' || type === 'fill')) {
+      const loc = roleLocatorFromLabel(label);
+      if (loc && (type === 'click' || typeof o.value === 'string')) {
+        const locator = [{ strategy: 'role' as const, value: `${loc.role}[name="${loc.name}"]` }];
+        const compiled: StepAction[] =
+          type === 'click' ? [{ kind: 'click', locator }] : [{ kind: 'fill', locator, value: o.value as string }];
+        out.push({ instruction: text, compiled });
+        continue;
+      }
+    }
     // Build single-action arrays one by one for the mechanical mapping; coordinate-shaped targets / fill missing value (legacy session data) aren't fed — fall back directly.
     let action: AiAction | null = null;
     if ((type === 'click' || type === 'fill') && target && target !== '-' && !COORD_TARGET_RE.test(target)) {
