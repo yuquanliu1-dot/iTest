@@ -4,11 +4,12 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { NuqsAdapter } from 'nuqs/adapters/react-router/v6';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
-// api mocks only the endpoints used by the list and the card inline actions (creating a session/matrix is out of scope for this suite).
-const { explorationList, explorationCancel, explorationRemove, explorationCreate } = vi.hoisted(() => ({
+// api mocks only the endpoints used by the list and the row inline actions (creating a session/matrix is out of scope for this suite).
+const { explorationList, explorationCancel, explorationRemove, explorationRemoveBatch, explorationCreate } = vi.hoisted(() => ({
   explorationList: vi.fn(),
   explorationCancel: vi.fn(),
   explorationRemove: vi.fn(),
+  explorationRemoveBatch: vi.fn(),
   explorationCreate: vi.fn(),
 }));
 vi.mock('../api/client', async (importOriginal) => {
@@ -22,6 +23,7 @@ vi.mock('../api/client', async (importOriginal) => {
         list: explorationList,
         cancel: explorationCancel,
         remove: explorationRemove,
+        removeBatch: explorationRemoveBatch,
         create: explorationCreate,
       },
     },
@@ -78,9 +80,11 @@ describe('探索会话列表（表格视图）', () => {
     explorationList.mockReset();
     explorationCancel.mockReset();
     explorationRemove.mockReset();
+    explorationRemoveBatch.mockReset();
     explorationCreate.mockReset();
     explorationCancel.mockResolvedValue({ ok: true });
     explorationRemove.mockResolvedValue({ ok: true });
+    explorationRemoveBatch.mockResolvedValue({ count: 2 });
     explorationCreate.mockResolvedValue({ ...base, id: 's-new' });
   });
 
@@ -125,9 +129,20 @@ describe('探索会话列表（表格视图）', () => {
     await waitFor(() => expect(explorationCancel).toHaveBeenCalledWith('s1'));
   });
 
-  it('点重跑 → 以同一章程建新会话（透传人格与授权位）', async () => {
+  it('点重跑 → 以同一章程建新会话（透传人格、授权位与轮次——全参数复用）', async () => {
     mockList([
-      { ...base, id: 's1', status: 'completed', findingsCount: 0, allowDestructive: true, allowFaultInjection: true },
+      {
+        ...base,
+        id: 's1',
+        status: 'completed',
+        findingsCount: 0,
+        allowDestructive: true,
+        allowFaultInjection: true,
+        budgetTurns: 120,
+        startUrl: 'http://localhost:4173/login',
+        windowWidth: 1440,
+        windowHeight: 900,
+      },
     ]);
     renderList();
     await waitFor(() => expect(screen.getByText('资产页探索')).toBeTruthy());
@@ -138,6 +153,35 @@ describe('探索会话列表（表格视图）', () => {
     expect(arg.persona).toBe('qa');
     expect(arg.allowDestructive).toBe(true);
     expect(arg.allowFaultInjection).toBe(true);
+    expect(arg.budgetTurns).toBe(120);
+    expect(arg.startUrl).toBe('http://localhost:4173/login');
+    expect(arg.windowWidth).toBe(1440);
+    expect(arg.windowHeight).toBe(900);
+  });
+
+  it('重跑：原会话 budgetTurns=null（后端默认）→ 不传该键', async () => {
+    mockList([{ ...base, id: 's1', status: 'completed', findingsCount: 0, budgetTurns: null }]);
+    renderList();
+    await waitFor(() => expect(screen.getByText('资产页探索')).toBeTruthy());
+    fireEvent.click(screen.getByLabelText('以此章程重跑'));
+    await waitFor(() => expect(explorationCreate).toHaveBeenCalled());
+    const arg = explorationCreate.mock.calls[0]![0] as Record<string, unknown>;
+    expect('budgetTurns' in arg).toBe(false);
+  });
+
+  it('批量删除：全选 → 工具条批量按钮 → 确认弹窗 → 调 removeBatch', async () => {
+    mockList([
+      { ...base, id: 's1', status: 'completed', findingsCount: 0 },
+      { ...base, id: 's2', status: 'cancelled', findingsCount: 0, title: '另一场探索' },
+    ]);
+    renderList();
+    await waitFor(() => expect(screen.getByText('资产页探索')).toBeTruthy());
+    fireEvent.click(screen.getByLabelText('select all rows on this page'));
+    fireEvent.click(screen.getByText('批量删除'));
+    await waitFor(() => expect(screen.getByText('删除会话会一并删除其缺陷候选与证据截图，且不可恢复。共 2 个会话将被删除。')).toBeTruthy());
+    expect(explorationRemoveBatch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: '删除 2 个' }));
+    await waitFor(() => expect(explorationRemoveBatch).toHaveBeenCalledWith(['s1', 's2']));
   });
 
   it('点删除 → 先弹确认，确认后才调 remove', async () => {

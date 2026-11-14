@@ -18,6 +18,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import Segmented from '../components/ui/Segmented';
 import { EmptyCellValue } from '../components/ui/Table';
 import { DataTable, type DataTableColumn, type DataTableFacet } from '../components/ui/DataTable';
+import { useTableSelection } from '../hooks/useTableSelection';
 import IconButton from '../components/ui/IconButton';
 import { fullDateTime, shortDateTime } from '../lib/format';
 import { creatorName } from '../lib/creatorName';
@@ -178,6 +179,8 @@ export default function Explorations() {
         persona: s.persona,
         allowDestructive: s.allowDestructive,
         allowFaultInjection: s.allowFaultInjection,
+        // Full re-use of the original run's knobs: budgetTurns included (null = backend default, omitted for the same effect).
+        ...(s.budgetTurns != null ? { budgetTurns: s.budgetTurns } : {}),
         ...(s.startUrl ? { startUrl: s.startUrl } : {}),
         ...(s.windowWidth && s.windowHeight
           ? { windowWidth: s.windowWidth, windowHeight: s.windowHeight }
@@ -202,6 +205,23 @@ export default function Explorations() {
     onError: (e: Error) => toast(localizeApiError(e), 'error'),
   });
 
+  // Batch delete: bulk-selection over the table rows (same pattern as the plan list). One live&&!cancel-requested
+  // row fails the whole batch server-side (409) — same all-or-nothing contract as plans/batch-delete.
+  const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
+  const removeBatch = useMutation({
+    mutationFn: (ids: string[]) => api.explorations.removeBatch(ids),
+    onSuccess: (r) => {
+      toast(t('explorations:deletedBatchToast', { count: r.count }), 'success');
+      setConfirmBatchDelete(false);
+      selection.clear();
+      qc.invalidateQueries({ queryKey: listKey });
+    },
+    onError: (e: Error) => {
+      toast(localizeApiError(e), 'error');
+      setConfirmBatchDelete(false);
+    },
+  });
+
   // ── Table view: search (title/charter/creator) → status/creator facets → pagination slice ──────────
   const qLower = raw.q.trim().toLowerCase();
   const filteredSessions = useMemo(
@@ -221,6 +241,9 @@ export default function Explorations() {
     [sessions, qLower, raw.statuses, raw.creators],
   );
   const visibleSessions = filteredSessions.slice((page - 1) * pageSize, page * pageSize);
+
+  // Bulk selection (current page's rows; the Set keeps cross-page picks)
+  const selection = useTableSelection(visibleSessions.map((s) => s.id));
 
   const creatorOptions = useMemo(() => {
     const m = new Map<string, string>();
@@ -436,6 +459,12 @@ export default function Explorations() {
             total={filteredSessions.length}
             facets={facets}
             onRowClick={(s) => openDetail(s.id)}
+            selection={{ state: selection, actions: (
+              <Button size="sm" variant="destructive" onClick={() => setConfirmBatchDelete(true)}>
+                <Icon name="trash" size={12} />
+                {t('groups:batchDelete')}
+              </Button>
+            ) }}
             search={(
               <div className="relative w-full sm:max-w-xs">
                 <Search className="absolute left-2 top-1/2 -translate-y-1/2 size-3.5 text-muted-foreground" />
@@ -689,6 +718,28 @@ export default function Explorations() {
               onClick={() => deleteTarget && removeOne.mutate(deleteTarget.id)}
             >
               {removeOne.isPending ? t('common:loading') : t('common:delete')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Batch delete confirm: same irreversibility wording as the single delete, with the count */}
+      <Dialog open={confirmBatchDelete} onOpenChange={(open) => { if (!open) setConfirmBatchDelete(false); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>{t('explorations:batchDeleteTitle', { count: selection.count })}</DialogTitle>
+          </DialogHeader>
+          <div className="px-5 py-2 text-[13px]" style={{ color: 'var(--muted-foreground)' }}>
+            {t('explorations:batchDeleteConfirm', { count: selection.count })}
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setConfirmBatchDelete(false)}>{t('common:cancel')}</Button>
+            <Button
+              variant="danger"
+              disabled={removeBatch.isPending || selection.count === 0}
+              onClick={() => removeBatch.mutate(selection.ids)}
+            >
+              {removeBatch.isPending ? t('common:loading') : t('explorations:batchDeleteButton', { count: selection.count })}
             </Button>
           </DialogFooter>
         </DialogContent>

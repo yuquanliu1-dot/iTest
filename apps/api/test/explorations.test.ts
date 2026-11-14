@@ -331,6 +331,69 @@ describe('取消与删除', () => {
   });
 });
 
+describe('批量删除', () => {
+  it('终态多会话批量删 → count 正确 + findings 级联删 + 每会话清理截图', async () => {
+    const idA = await insertSession({ status: 'completed' });
+    const idB = await insertSession({ status: 'cancelled' });
+    for (const id of [idA, idB]) {
+      await pool.query(
+        `INSERT INTO exploration_findings(session_id, "order", title, description, severity, repro_steps) VALUES ($1, 1, 'f', 'd', 'P2', '[]')`,
+        [id],
+      );
+    }
+    const r = await request(app).post('/api/explorations/batch-delete').send({ sessionIds: [idA, idB] });
+    expect(r.status).toBe(200);
+    expect(r.body.count).toBe(2);
+    const left = (await pool.query(
+      `SELECT count(*)::int AS c FROM exploration_findings WHERE session_id = ANY($1)`,
+      [[idA, idB]],
+    )).rows[0]!.c;
+    expect(left).toBe(0);
+    expect(removeShotsMock).toHaveBeenCalledWith(idA);
+    expect(removeShotsMock).toHaveBeenCalledWith(idB);
+  });
+
+  it('批内混入 running 且未请求取消 → 409 全批不删（all-or-nothing）', async () => {
+    const idA = await insertSession({ status: 'completed' });
+    const idB = await insertSession({ status: 'running' });
+    const r = await request(app).post('/api/explorations/batch-delete').send({ sessionIds: [idA, idB] });
+    expect(r.status).toBe(409);
+    expect(r.body.error).toBe('exploration_running');
+    const left = (await pool.query(
+      `SELECT count(*)::int AS c FROM exploration_sessions WHERE id = ANY($1)`,
+      [[idA, idB]],
+    )).rows[0]!.c;
+    expect(left).toBe(2);
+  });
+
+  it('批内含不存在 id → 404，不删任何行', async () => {
+    const idA = await insertSession({ status: 'completed' });
+    const r = await request(app).post('/api/explorations/batch-delete').send({ sessionIds: [idA, randomUUID()] });
+    expect(r.status).toBe(404);
+    const left = (await pool.query(`SELECT count(*)::int AS c FROM exploration_sessions WHERE id=$1`, [idA])).rows[0]!.c;
+    expect(left).toBe(1);
+  });
+
+  it('重复 id 去重后正常删除；已请求取消的 running 会话可过', async () => {
+    const idA = await insertSession({ status: 'completed' });
+    const idB = await insertSession({ status: 'running' });
+    await request(app).post(`/api/explorations/${idB}/cancel`);
+    const r = await request(app).post('/api/explorations/batch-delete').send({ sessionIds: [idA, idA, idB] });
+    expect(r.status).toBe(200);
+    expect(r.body.count).toBe(2);
+    const left = (await pool.query(
+      `SELECT count(*)::int AS c FROM exploration_sessions WHERE id = ANY($1)`,
+      [[idA, idB]],
+    )).rows[0]!.c;
+    expect(left).toBe(0);
+  });
+
+  it('空数组 → 400', async () => {
+    const r = await request(app).post('/api/explorations/batch-delete').send({ sessionIds: [] });
+    expect(r.status).toBe(400);
+  });
+});
+
 describe('实时画面路由', () => {
   it('无活动画面源 → 404（路由已挂载且鉴权先行）', async () => {
     const id = await insertSession({ status: 'running' });

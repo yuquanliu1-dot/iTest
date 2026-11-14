@@ -340,6 +340,22 @@ explorationsRoute.delete('/:id', async (req, res) => {
   res.json({ ok: true });
 });
 
+/** Batch delete: same per-row contract as single delete (visibility 404, live&&!cancel_requested 409), all-or-nothing. */
+const BatchDeleteBody = z.object({ sessionIds: z.array(z.string().uuid()).min(1) });
+
+explorationsRoute.post('/batch-delete', async (req, res) => {
+  const { sessionIds: raw } = BatchDeleteBody.parse(req.body);
+  const sessionIds = [...new Set(raw)];
+  const rows = await db.select().from(explorationSessions).where(inArray(explorationSessions.id, sessionIds));
+  if (rows.length !== sessionIds.length) throw new HttpError(404, 'not_found', 'exploration session not found');
+  for (const row of rows) await assertProjectVisible(row.projectId, req.user!);
+  const live = rows.find((r) => (r.status === 'running' || r.status === 'pending') && !r.cancelRequested);
+  if (live) throw new HttpError(409, 'exploration_running', 'exploration session is still running');
+  await db.delete(explorationSessions).where(inArray(explorationSessions.id, sessionIds));
+  for (const row of rows) await removeExplorationScreenshots(row.id);
+  res.json({ count: rows.length });
+});
+
 /**
  * Live view (MJPEG): the `exploration:<id>` source registered by the runner, connectable only while running.
  *  ?replay=1 replays this run's recording; &speed=N sets the replay speed; ?replay=meta probes whether the recording is still replayable.

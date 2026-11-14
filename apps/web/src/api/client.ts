@@ -230,6 +230,8 @@ export const api = {
     get: (id: string) => request<ExplorationSession>(`/explorations/${id}`),
     cancel: (id: string) => request<{ ok: boolean }>(`/explorations/${id}/cancel`, { method: 'POST' }),
     remove: (id: string) => request<{ ok: boolean }>(`/explorations/${id}`, { method: 'DELETE' }),
+    removeBatch: (sessionIds: string[]) =>
+      request<{ count: number }>('/explorations/batch-delete', { method: 'POST', body: JSON.stringify({ sessionIds }) }),
     review: (sessionId: string, findingId: string, decision: 'confirmed' | 'dismissed') =>
       request<ExplorationFinding>(`/explorations/${sessionId}/findings/${findingId}/review`, {
         method: 'POST',

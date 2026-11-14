@@ -197,6 +197,8 @@ export default function ExplorationDetail() {
         persona: session!.persona,
         allowDestructive: session!.allowDestructive,
         allowFaultInjection: session!.allowFaultInjection,
+        // Full re-use of the original run's knobs: budgetTurns included (null = backend default, omitted for the same effect).
+        ...(session!.budgetTurns != null ? { budgetTurns: session!.budgetTurns } : {}),
         ...(session!.startUrl ? { startUrl: session!.startUrl } : {}),
         ...(session!.windowWidth && session!.windowHeight
           ? { windowWidth: session!.windowWidth, windowHeight: session!.windowHeight }
