@@ -14,18 +14,17 @@ function metaUrl(liveUrl: string): string {
 }
 
 /**
- * Active source of the live view: take this round's liveUrl from the login / verify / solidify progress cards.
- * The three are usually mutually exclusive (only one execution runs at a time on the same thread), but perform_login happens
- * before verify, and the previous round's verify card stays in the store (completed cards must keep their freeze frames/replay),
- * so pick **the latest round by seq** instead of a fixed order — otherwise the login view would be blocked by the previous round's
- * finished liveUrl (reconnecting 404s). A running source outranks a finished one.
+ * Active source of the live view: take this round's liveUrl from the authoring-browser (browser_live) / login progress
+ * states. The two are usually mutually exclusive (only one browser runs at a time on the same thread), but perform_login
+ * happens before the authoring browser boots, and a finished state stays in the store (completed ones must keep their
+ * freeze frames/replay), so pick **the latest round by seq** instead of a fixed order — otherwise the login view would
+ * be blocked by a finished liveUrl (reconnecting 404s). A running source outranks a finished one.
  * Shared by the hook and rendering, so SpaceWorkspace can decide whether to render the draggable split.
  */
 export function useActiveLiveView() {
-  const verify = useSpaceEventsStore((s) => s.verifyProgress);
-  const solidify = useSpaceEventsStore((s) => s.solidifyProgress);
+  const browserLive = useSpaceEventsStore((s) => s.browserLive);
   const login = useSpaceEventsStore((s) => s.loginProgress);
-  const candidates = [verify, solidify, login].filter((p) => p?.liveUrl) as Array<
+  const candidates = [browserLive, login].filter((p) => p?.liveUrl) as Array<
     { liveUrl: string | null; result: string | null; seq?: number }
   >;
   if (candidates.length === 0) return null;

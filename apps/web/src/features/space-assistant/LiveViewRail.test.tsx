@@ -22,17 +22,17 @@ describe('useActiveLiveView', () => {
     expect(vp?.liveUrl).toBe('/live/login');
   });
 
-  it('登录完成后 verify 才起 → 画面切到 verify 卡（登录卡 seq 更旧）', async () => {
+  it('登录完成后助手浏览器才起 → 画面切到 browserLive 卡（登录卡 seq 更旧）', async () => {
     store().ingest({ type: 'login_progress', phase: 'start', user: 'qa01', liveUrl: '/live/login', seq: 10 });
     store().ingest({ type: 'login_progress', phase: 'end', result: 'passed' });
-    store().ingest({ type: 'verify_progress', phase: 'start', caseId: 'c1', liveUrl: '/live/verify', seq: 20 });
+    store().ingest({ type: 'browser_live', phase: 'start', liveUrl: '/live/authoring', seq: 20 });
     const vp = await activeLiveView();
-    expect(vp?.liveUrl).toBe('/live/verify');
+    expect(vp?.liveUrl).toBe('/live/authoring');
   });
 
-  it('上一轮已结束的 verify 卡 + 本轮进行中的登录 → 取登录卡（已结束的流再连即 404）', async () => {
-    store().ingest({ type: 'verify_progress', phase: 'start', caseId: 'c1', liveUrl: '/live/verify', seq: 5 });
-    store().ingest({ type: 'verify_progress', phase: 'end', result: 'passed' });
+  it('上一轮已结束的助手浏览器卡 + 本轮进行中的登录 → 取登录卡（已结束的流再连即 404）', async () => {
+    store().ingest({ type: 'browser_live', phase: 'start', liveUrl: '/live/authoring', seq: 5 });
+    store().ingest({ type: 'browser_live', phase: 'end', seq: 6 });
     store().ingest({ type: 'login_progress', phase: 'start', user: 'qa01', liveUrl: '/live/login', seq: 30 });
     const vp = await activeLiveView();
     expect(vp?.liveUrl).toBe('/live/login');

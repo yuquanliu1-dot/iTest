@@ -45,30 +45,6 @@
     "solidifyCase": "Solidify case",
     "readRepo": "Read repo"
   },
-  "verify": {
-    "cardTitle": "Live verify ({{done}}/{{total}} steps{{targetSuffix}})",
-    "targetUrlSuffix": " · {{url}}",
-    "loginCacheHit": "Login cache hit{{userSuffix}}",
-    "userSuffix": " ({{user}})",
-    "loginCacheMissUser": "Login cache miss ({{user}})",
-    "loginCacheMissNoUser": "No login credentials configured",
-    "stagedOps": "Running on staged changes ({{count}} modifications)",
-    "cacheWritten": " · login cache rewritten",
-    "cancelled": "Stopped",
-    "stepBriefSuffix": ": {{brief}}",
-    "stepLoggedIn": " · logged in",
-    "stepDuration": " ({{sec}}s)",
-    "compiledReplay": "Compiled mechanical replay check"
-  },
-  "solidify": {
-    "cardTitle": "Solidify case ({{solidifiable}}/{{total}} steps solidifiable){{statusSuffix}}",
-    "statusSuffix": " · {{status}}",
-    "done": "Solidified {{count}} steps{{keptSuffix}}",
-    "keptSuffix": ", kept {{count}} steps in visual mode",
-    "nothingWithKept": "Nothing to solidify, {{count}} steps stay in visual mode",
-    "nothing": "Nothing to solidify",
-    "cancelled": "Stopped (nothing staged)"
-  },
   "kind": {
     "case": "Case",
     "caseOp": "Modification",

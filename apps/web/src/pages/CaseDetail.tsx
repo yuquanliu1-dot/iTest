@@ -151,17 +151,17 @@ export default function CaseDetail() {
     return s.compiled == null && typeof s.instruction === 'string' && s.instruction.trim().length > 0;
   };
 
-  /** Jump to the AI assistant to solidify: unsolidified steps → solidify_case mechanized into compiled. The first prompt names the case and the unsolidified step list. */
-  const askAssistantToSolidify = () => {
+  /** Jump to the AI assistant for live repair: unsolidified steps are re-tested in the assistant's real authoring browser
+   *  and the compiled steps land via staging (stage_case_op update_step). The first prompt names the case and the unsolidified step list. */
+  const askAssistantToRepair = () => {
     if (!caseDetail) return;
     const visuals = caseDetail.steps
       .filter(isUnsolidifiedStep)
       .map((s) => `${s.order}. ${(s.instruction ?? '').trim().slice(0, 80)}`);
     if (visuals.length === 0) return;
     openAssistantWithMessage(
-      `对用例「${caseDetail.title}」(caseId=${id}, versionId=${versionId}) 执行机械固化。\n` +
-        `该用例有 ${visuals.length} 个未固化步骤（仅有自然语言指令,尚未固化为机械 compiled）,如下:\n${visuals.join('\n')}\n` +
-        `请调用 solidify_case 真实执行一遍并收集动作,机械映射为 compiled 后暂存 update_step,再用 verify_case 验收（机械干跑通过）后引导我在暂存区勾选保存。`,
+      `请实测修复用例「${caseDetail.title}」(caseId=${id}, versionId=${versionId}) 的未固化步骤（${visuals.length} 个）:\n${visuals.join('\n')}\n` +
+        `先用 manage_cases get 读取该用例，然后在真实浏览器按各步 instruction 逐动作实测（navigate/observe/click/fill），调 collect_case_steps 取编译结果，经暂存（stage_case_op 的 update_step）补齐 compiled；无法稳定定位的步骤保持自然语言并说明原因。完成后引导我在暂存区勾选保存。`,
     );
   };
 
@@ -1106,7 +1106,7 @@ export default function CaseDetail() {
                     <span className="flex-1">
                       {t('cases:unsolidifiedStepsBanner', { count: unsolidifiedStepCount })}
                     </span>
-                    <Button variant="ghost" size="sm" onClick={askAssistantToSolidify} title={t('cases:solidifyTooltip')}>
+                    <Button variant="ghost" size="sm" onClick={askAssistantToRepair} title={t('cases:solidifyTooltip')}>
                       {t('cases:solidifyAction')}
                     </Button>
                   </div>
@@ -1204,7 +1204,7 @@ export default function CaseDetail() {
                             )}
                             {isUnsolidifiedStep(s) && (
                               <button
-                                onClick={askAssistantToSolidify}
+                                onClick={askAssistantToRepair}
                                 className="text-[10px] px-2 py-0.5 rounded-full shrink-0 press"
                                 style={{ border: '1px solid var(--primary)', color: 'var(--primary)', background: 'var(--popover)' }}
                                 title={t('cases:unsolidifiedTooltip')}

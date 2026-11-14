@@ -26,56 +26,11 @@ export interface AnnounceState {
   done: number;
 }
 
-/** verify_case live progress (driven by verify_progress SSE events): renders AI verification progress step by step. */
-export interface VerifyProgressStep {
-  order: number;
-  status: 'running' | 'passed' | 'failed';
-  brief?: string;
-  reason?: string;
-  durationMs?: number;
-  /** Login behavior self-reported by the LLM that round ('logged-in' = the step actually performed the login form fill). */
-  login?: 'logged-in' | 'not-needed';
-}
-
-export interface VerifyProgressState {
-  caseId: string;
-  total: number;
-  targetUrl: string | null;
-  /** Whether the login state cache was hit (start event); null = not reported. */
-  loginCache: 'hit' | 'miss' | null;
-  /** Login username configured on the environment; null = no credentials configured. */
-  loginUser: string | null;
-  steps: VerifyProgressStep[];
-  /** compiled mechanical replay dry run (replay_start/replay_done events); null = phase not entered. */
-  replay: { status: 'running' | 'passed' | 'failed'; reason?: string } | null;
-  result: 'passed' | 'failed' | 'cancelled' | null;
-  /** end event: whether the login state cache was written back this round. */
-  cacheSaved: boolean;
-  /** Number of staged caseOp overlays on this thread (>0 = verification based on staged changes not yet persisted). */
-  stagedOps: number;
-  /** Browser live view stream URL (MJPEG multipart, decoded directly by <img>); null = unavailable. */
+/** browser_live events: the assistant-thread authoring browser (start carries liveUrl; end freezes the frame for replay). */
+export interface BrowserLiveState {
   liveUrl: string | null;
-  /** seq of this round's start event (globally monotonic on the backend): when multiple cards have liveUrl, use it to pick the latest round,
-   *  so the login card and the previous round's finished verify card don't fight over the same view area (a finished liveUrl 404s on reconnect). */
-  seq?: number;
-}
-
-/** solidify_case live progress (driven by solidify_progress SSE events): single-line indicator (start/end phases). */
-export interface SolidifyProgressState {
-  caseId: string;
-  total: number;
-  /** Number of solidifiable (visual-mode) steps (start event). */
-  solidifiable: number;
-  result: 'solidified' | 'failed' | 'nothing-solidified' | 'cancelled' | null;
-  /** end event: solidified step count / steps kept as visual. */
-  solidified: number | null;
-  kept: number | null;
-  /** Failure reason (when result='failed'). */
-  reason: string | null;
-  /** Browser live view stream URL (MJPEG multipart, decoded directly by <img>); null = unavailable. */
-  liveUrl: string | null;
-  /** seq of this round's start event (globally monotonic on the backend): when multiple cards have liveUrl, use it to pick the latest round. */
-  seq?: number;
+  result: string | null;
+  seq: number;
 }
 
 /** perform_login environment-credential login progress (driven by login_progress SSE events): live-streams the whole login in the right rail. */
@@ -125,12 +80,12 @@ interface SpaceEventsState {
    *  by original seq after the snapshot) overlap live events, seq ≤ baseline is dropped directly; missed events (seq > baseline) are naturally covered. */
   lastSeqByThread: Map<string, number>;
   announce: AnnounceState | null;
-  /** verify_case live progress card data (driven by verify_progress events). Completed cards are not cleared on
-   *  agent_start — the right-rail live view frozen frame/replay survives across rounds; a new round's events overwrite wholesale. */
-  verifyProgress: VerifyProgressState | null;
-  /** solidify_case live progress (driven by solidify_progress events). Same lifecycle as verifyProgress. */
-  solidifyProgress: SolidifyProgressState | null;
-  /** perform_login environment-credential login progress (driven by login_progress events). Same lifecycle as verifyProgress. */
+  /** Assistant authoring browser channel (driven by browser_live events). Deliberately not cleared on agent_start:
+   *  the channel outlives single rounds (10-min idle TTL) so its liveUrl stays valid across turns; end freezes the
+   *  frame and a new start overwrites wholesale. Only reset() clears it. */
+  browserLive: BrowserLiveState | null;
+  /** perform_login environment-credential login progress (driven by login_progress events). Completed cards are not
+   *  cleared on agent_start — the right-rail live view frozen frame/replay survives across rounds; a new round's events overwrite wholesale. */
   loginProgress: LoginProgressState | null;
   /** Staged object pool: user preview/checkboxes → source of truth for the save payload. */
   stagedByThread: StagedByThread;
@@ -165,7 +120,7 @@ function keyOf(kind: Exclude<StageKind, 'group'>, localId: string): string {
 
 /**
  * Reconnect contract: after react-pi auto-reconnects, the server replays buffered in-session custom events
- * (verify_progress/announce/stage/solidify_progress, within 60min) plus still-pending confirm cards in original order.
+ * (browser_live/login_progress/announce/stage, within 60min) plus still-pending confirm cards in original order.
  * This store dedups by thread seq: already-processed live events don't take effect twice on replay, missed events
  * are covered naturally, so progress/confirm/staged previews survive reconnects. Snapshot frames (type='snapshot') hit no branch, naturally ignored.
  */
@@ -175,8 +130,7 @@ export const useSpaceEventsStore = create<SpaceEventsState>((set, get) => ({
   stageHistory: [],
   lastSeqByThread: new Map(),
   announce: null,
-  verifyProgress: null,
-  solidifyProgress: null,
+  browserLive: null,
   loginProgress: null,
   stagedByThread: new Map(),
   stagedSelection: new Map(),
@@ -235,146 +189,14 @@ export const useSpaceEventsStore = create<SpaceEventsState>((set, get) => ({
       });
       return;
     }
-    if (e.type === 'verify_progress') {
-      const phase = e.phase as string;
-      if (phase === 'start') {
-        set({
-          verifyProgress: {
-            caseId: String(e.caseId ?? ''),
-            total: Number(e.total ?? 0),
-            targetUrl: (e.targetUrl as string | null) ?? null,
-            loginCache: e.loginCache === 'hit' || e.loginCache === 'miss' ? e.loginCache : null,
-            loginUser: typeof e.loginUser === 'string' ? e.loginUser : null,
-            steps: [],
-            replay: null,
-            result: null,
-            cacheSaved: false,
-            stagedOps: Number(e.stagedOps ?? 0),
-            liveUrl: typeof e.liveUrl === 'string' ? e.liveUrl : null,
-            ...(typeof e.seq === 'number' ? { seq: e.seq } : {}),
-          },
-        });
+    if (e.type === 'browser_live') {
+      const seq = typeof e.seq === 'number' ? e.seq : 0;
+      if (e.phase === 'start') {
+        set({ browserLive: { liveUrl: (e.liveUrl as string) ?? null, result: null, seq } });
         return;
       }
-      if (phase === 'step_start') {
-        set((s) =>
-          s.verifyProgress
-            ? {
-                verifyProgress: {
-                  ...s.verifyProgress,
-                  steps: [
-                    ...s.verifyProgress.steps,
-                    {
-                      order: Number(e.order ?? 0),
-                      status: 'running' as const,
-                      ...(typeof e.brief === 'string' ? { brief: e.brief } : {}),
-                    },
-                  ],
-                },
-              }
-            : s,
-        );
-        return;
-      }
-      if (phase === 'step_done') {
-        set((s) => {
-          if (!s.verifyProgress) return s;
-          const steps = s.verifyProgress.steps.map((st) =>
-            st.order === Number(e.order)
-              ? {
-                  ...st,
-                  status: (e.status === 'failed' ? 'failed' : 'passed') as 'failed' | 'passed',
-                  ...(typeof e.reason === 'string' ? { reason: e.reason } : {}),
-                  ...(typeof e.durationMs === 'number' ? { durationMs: e.durationMs } : {}),
-                  ...(e.login === 'logged-in' || e.login === 'not-needed'
-                    ? { login: e.login as 'logged-in' | 'not-needed' }
-                    : {}),
-                }
-              : st,
-          );
-          return { verifyProgress: { ...s.verifyProgress, steps } };
-        });
-        return;
-      }
-      if (phase === 'replay_start') {
-        set((s) =>
-          s.verifyProgress
-            ? { verifyProgress: { ...s.verifyProgress, replay: { status: 'running' as const } } }
-            : s,
-        );
-        return;
-      }
-      if (phase === 'replay_done') {
-        set((s) =>
-          s.verifyProgress
-            ? {
-                verifyProgress: {
-                  ...s.verifyProgress,
-                  replay: {
-                    status: e.status === 'failed' ? ('failed' as const) : ('passed' as const),
-                    ...(typeof e.reason === 'string' ? { reason: e.reason } : {}),
-                  },
-                },
-              }
-            : s,
-        );
-        return;
-      }
-      if (phase === 'end') {
-        set((s) =>
-          s.verifyProgress
-            ? {
-                verifyProgress: {
-                  ...s.verifyProgress,
-                  result:
-                    e.result === 'failed' ? ('failed' as const)
-                    : e.result === 'cancelled' ? ('cancelled' as const)
-                    : ('passed' as const),
-                  cacheSaved: e.cacheSaved === true,
-                },
-              }
-            : s,
-        );
-      }
-      return;
-    }
-    if (e.type === 'solidify_progress') {
-      const phase = e.phase as string;
-      if (phase === 'start') {
-        set({
-          solidifyProgress: {
-            caseId: String(e.caseId ?? ''),
-            total: Number(e.total ?? 0),
-            solidifiable: Number(e.solidifiable ?? 0),
-            result: null,
-            solidified: null,
-            kept: null,
-            reason: null,
-            liveUrl: typeof e.liveUrl === 'string' ? e.liveUrl : null,
-            ...(typeof e.seq === 'number' ? { seq: e.seq } : {}),
-          },
-        });
-        return;
-      }
-      if (phase === 'end') {
-        set((s) => {
-          if (!s.solidifyProgress) return s;
-          const result =
-            e.result === 'failed' ? 'failed'
-            : e.result === 'nothing-solidified' ? 'nothing-solidified'
-            : e.result === 'cancelled' ? 'cancelled'
-            : 'solidified';
-          return {
-            solidifyProgress: {
-              ...s.solidifyProgress,
-              result,
-              ...(typeof e.solidified === 'number' ? { solidified: e.solidified } : {}),
-              ...(typeof e.kept === 'number' ? { kept: e.kept } : {}),
-              ...(typeof e.reason === 'string' ? { reason: e.reason } : {}),
-            },
-          };
-        });
-      }
+      // end: freeze — keep the last liveUrl so the frozen frame/replay survives (the live stream is dead, the recording replays).
+      set({ browserLive: { liveUrl: get().browserLive?.liveUrl ?? null, result: 'ended', seq } });
       return;
     }
     if (e.type === 'login_progress') {
@@ -425,19 +247,17 @@ export const useSpaceEventsStore = create<SpaceEventsState>((set, get) => ({
       return;
     }
     if (e.type === 'agent_start') {
-      // New round starts: clear the previous round's announce (stage history kept); verify/solidify/login only clear "unfinished"
-      // cards (running cards left behind by stopped runs/errors). Completed progress cards must be kept — the right-rail live view's
-      // frozen frame and replay button depend on them, and a finished liveUrl 404s on new connections, remount = black screen: the
-      // B-path per-item confirm discussion window must not lose its view. A new round's events overwrite wholesale when they arrive.
+      // New round starts: clear the previous round's announce (stage history kept); login only clears "unfinished"
+      // cards (running cards left behind by stopped runs/errors). Completed progress cards must be kept — the right-rail
+      // live view's frozen frame and replay depend on them, and a finished liveUrl 404s on new connections, remount =
+      // black screen: the B-path per-item confirm discussion window must not lose its view. A new round's events
+      // overwrite wholesale when they arrive. browserLive is deliberately not touched: the authoring browser channel
+      // outlives rounds (10-min idle TTL), its liveUrl stays valid across turns until end/new start replaces it.
       set((s) => {
-        const verifyStale = s.verifyProgress !== null && s.verifyProgress.result === null;
-        const solidifyStale = s.solidifyProgress !== null && s.solidifyProgress.result === null;
         const loginStale = s.loginProgress !== null && s.loginProgress.result === null;
-        if (!s.announce && !verifyStale && !solidifyStale && !loginStale) return s;
+        if (!s.announce && !loginStale) return s;
         return {
           announce: null,
-          verifyProgress: verifyStale ? null : s.verifyProgress,
-          solidifyProgress: solidifyStale ? null : s.solidifyProgress,
           loginProgress: loginStale ? null : s.loginProgress,
         };
       });
@@ -517,7 +337,7 @@ export const useSpaceEventsStore = create<SpaceEventsState>((set, get) => ({
     return { artifactsByThread: next };
   }),
   reset: () => set({
-    confirms: [], stageHistory: [], announce: null, verifyProgress: null, solidifyProgress: null, loginProgress: null,
+    confirms: [], stageHistory: [], announce: null, browserLive: null, loginProgress: null,
     stagedByThread: new Map(), stagedSelection: new Map(), lastSeqByThread: new Map(),
     artifactsByThread: new Map(),
   }),

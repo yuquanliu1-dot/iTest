@@ -139,7 +139,7 @@
   "uncompiledTooltip": "该步骤缺少 compiled DSL，回放将被 dispatcher 阻塞。点此跳到 AI 助手走 stage_case_op 重新编译。",
   "uncompiledBadge": "未编译 · 跳助手回填",
   "unsolidifiedBadge": "未固化 · 跳助手固化",
-  "unsolidifiedTooltip": "该步骤尚未固化为机械 DSL——仅有自然语言指令。点此跳到 AI 助手调用 solidify_case 固化：真实执行后按实际动作机械映射为 compiled，验收通过后落库。",
+  "unsolidifiedTooltip": "该步骤尚未固化为机械 DSL——点击跳转 AI 助手，助手将实测该用例并经暂存补齐 compiled 步骤",
   "unsolidifiedStepsBanner": "存在 {{count}} 个未固化步骤（仅有自然语言指令，尚未固化为机械 compiled）",
   "unsolidifiedStepsBanner_other": "存在 {{count}} 个未固化步骤（仅有自然语言指令，尚未固化为机械 compiled）",
   "solidifyAction": "去 AI 助手固化",

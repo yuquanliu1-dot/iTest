@@ -49,17 +49,34 @@ describe('login_progress（环境凭据自动登录进度）', () => {
   });
 });
 
-describe('verify_progress / solidify_progress cancelled 收尾', () => {
-  it('verify end result=cancelled → 进度卡 result=cancelled（不再停留转圈）', () => {
-    store().ingest({ type: 'verify_progress', phase: 'start', caseId: 'c1', total: 3 });
-    store().ingest({ type: 'verify_progress', phase: 'step_done', order: 1, status: 'passed' });
-    store().ingest({ type: 'verify_progress', phase: 'end', result: 'cancelled' });
-    expect(store().verifyProgress?.result).toBe('cancelled');
+describe('browser_live（助手实测浏览器通道）', () => {
+  it('start → 建卡：liveUrl 落地，result 为 null（直播中）', () => {
+    store().ingest({ type: 'browser_live', phase: 'start', liveUrl: '/api/assistant/threads/t1/live/abc', seq: 1 });
+    expect(store().browserLive).toEqual({ liveUrl: '/api/assistant/threads/t1/live/abc', result: null, seq: 1 });
   });
 
-  it('solidify end result=cancelled → 进度卡 result=cancelled', () => {
-    store().ingest({ type: 'solidify_progress', phase: 'start', caseId: 'c1', total: 3, solidifiable: 2 });
-    store().ingest({ type: 'solidify_progress', phase: 'end', result: 'cancelled' });
-    expect(store().solidifyProgress?.result).toBe('cancelled');
+  it('end → 定格：liveUrl 保留，result=ended（结束帧靠它回放）', () => {
+    store().ingest({ type: 'browser_live', phase: 'start', liveUrl: '/live/abc', seq: 1 });
+    store().ingest({ type: 'browser_live', phase: 'end', seq: 2 });
+    expect(store().browserLive).toEqual({ liveUrl: '/live/abc', result: 'ended', seq: 2 });
+  });
+
+  it('新一轮 start seq 更大 → 整卡覆盖（旧通道让位新通道）', () => {
+    store().ingest({ type: 'browser_live', phase: 'start', liveUrl: '/live/old', seq: 1 });
+    store().ingest({ type: 'browser_live', phase: 'start', liveUrl: '/live/new', seq: 2 });
+    expect(store().browserLive).toEqual({ liveUrl: '/live/new', result: null, seq: 2 });
+  });
+
+  it('reset → 清空', () => {
+    store().ingest({ type: 'browser_live', phase: 'start', liveUrl: '/live/abc', seq: 1 });
+    store().reset();
+    expect(store().browserLive).toBeNull();
+  });
+
+  it('agent_start 不清 browserLive：助手浏览器跨轮存活（10 分钟闲时 TTL），end 才定格', () => {
+    store().ingest({ type: 'browser_live', phase: 'start', liveUrl: '/live/abc', seq: 1 });
+    store().ingest({ type: 'agent_start' });
+    expect(store().browserLive?.liveUrl).toBe('/live/abc');
+    expect(store().browserLive?.result).toBeNull();
   });
 });

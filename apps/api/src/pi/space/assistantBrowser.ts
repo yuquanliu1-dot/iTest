@@ -40,6 +40,9 @@ interface AssistantChannel {
   live: LiveViewHandle | null;
   trail: AssistantTrailEntry[];
   idleTimer: ReturnType<typeof setTimeout> | null;
+  /** Latest ctx.emit captured at ensure time: dropChannel has no ctx of its own and uses this to announce
+   *  the channel's end (freezes the last frame on the web live view). Refreshed on every ensure. */
+  emit: ((e: Record<string, unknown>) => void) | null;
 }
 
 const channels = new Map<string, AssistantChannel>();
@@ -97,6 +100,7 @@ export async function ensureAssistantBrowser(ctx: SpaceToolsContext, deps?: Tool
     ch = {
       deps: deps ?? createShellDeps(ctx.threadId),
       envCtx: null, browser: null, live: null, trail: [], idleTimer: null,
+      emit: ctx.emit,
     };
     channels.set(ctx.threadId, ch);
   }
@@ -106,6 +110,8 @@ export async function ensureAssistantBrowser(ctx: SpaceToolsContext, deps?: Tool
     await dropChannel(ctx.threadId);
     throw e;
   }
+  // Keep the emit closure current: a channel surviving its 10-min idle TTL across turns may meet a rebuilt ctx.
+  ch.emit = ctx.emit;
   bumpIdle(ctx.threadId);
   return ch.deps;
 }
@@ -156,6 +162,12 @@ export async function dropChannel(threadId: string): Promise<void> {
   if (!ch) return;
   channels.delete(threadId);
   if (ch.idleTimer) clearTimeout(ch.idleTimer);
+  // Announce the end BEFORE closing the live handle so the web side freezes the last frame while the source key is
+  // still meaningful. Fire-and-forget: emitThreadEvent silently no-ops without a session record; a throwing emit
+  // must never block teardown. Gated on ch.live so a half-bootstrapped channel (start never sent) stays silent.
+  if (ch.live) {
+    try { ch.emit?.({ type: 'browser_live', phase: 'end' }); } catch { /* SSE subscribers gone */ }
+  }
   try { ch.live?.close(); } catch { /* already dead */ }
   try { await ch.browser?.close(); } catch { /* already dead */ }
   try { await ch.envCtx?.close(); } catch { /* pool already closed */ }

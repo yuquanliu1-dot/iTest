@@ -147,7 +147,7 @@
   "uncompiledTooltip": "This step lacks compiled DSL; replay will be blocked by the dispatcher. Click to jump to the AI assistant to recompile via stage_case_op.",
   "uncompiledBadge": "Uncompiled · Fill in via assistant",
   "unsolidifiedBadge": "Unsolidified · Fix in assistant",
-  "unsolidifiedTooltip": "This step is not yet solidified into mechanical DSL — natural-language instruction only. Click to jump to the AI assistant to solidify via solidify_case: run it for real, map the actual actions into compiled mechanically, then save after verification.",
+  "unsolidifiedTooltip": "This step is not yet solidified into mechanical DSL — click to open the AI assistant; it will live-test the case and complete the compiled steps via staging.",
   "unsolidifiedStepsBanner": "{{count}} step is unsolidified (natural-language instruction only, not yet mechanically compiled)",
   "unsolidifiedStepsBanner_one": "{{count}} step is unsolidified (natural-language instruction only, not yet mechanically compiled)",
   "unsolidifiedStepsBanner_other": "{{count}} steps are unsolidified (natural-language instruction only, not yet mechanically compiled)",
