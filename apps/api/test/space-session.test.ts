@@ -208,7 +208,7 @@ describe('space session supervisor', () => {
     expect(REQ_DESIGN_METHOD).not.toContain('断言前先触发对应操作:inspect_page');
   });
 
-  it('DB/API 步 compiled 来源：guide 0001 保持「必须带上 compiled」；0002/0003 由 http_probe/sql_probe 的 compiledStep 供给', async () => {
+  it('DB/API 步 compiled 来源：guide 0001 保持「必须带上 compiled」；0002/0003 http 步用 http_probe 的 compiledStep，sql 步手写 {kind:\'sql\'} 是唯一例外', async () => {
     const { CASE_AUTHORING_FLOW_ZH, CASE_AUTHORING_FLOW_EN, REQ_DESIGN_METHOD } = await import('../src/pi/space/reqDesign.js');
 
     // 0001 REQ_DESIGN_METHOD: use httpRequest / sql when server-side truth is needed, and make explicit that they must carry compiled
@@ -218,10 +218,25 @@ describe('space session supervisor', () => {
     // queryDb has been retired: guides must no longer mention it
     expect(REQ_DESIGN_METHOD).not.toContain('queryDb');
 
-    // 0002/0003: API/SQL steps take their compiled from the probes' compiledStep (execution-proven, never hand-written)
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('API/SQL 步的 compiled 用');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('返回的 compiledStep');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('use the compiledStep returned by');
+    // 0002/0003: http steps take compiled from http_probe's compiledStep; sql_probe returns rows only (no compiledStep),
+    // so sql steps hand-write {kind:'sql'} with the exact query just probed — the single sanctioned DSL exception
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('API 步的 compiled 用 http_probe 返回的 compiledStep');
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('sql_probe 本次实查');
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('唯一允许手写 DSL 形状的例外');
+    expect(CASE_AUTHORING_FLOW_EN).toContain("http_probe's returned compiledStep");
+    expect(CASE_AUTHORING_FLOW_EN).toContain('sql:<the exact query just run via sql_probe>');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('single sanctioned exception to the no-handwritten-DSL rule');
+    // The old blanket claim (sql_probe also returns a compiledStep) must not resurface
+    expect(CASE_AUTHORING_FLOW_ZH).not.toContain('API/SQL 步的 compiled 用');
+    expect(CASE_AUTHORING_FLOW_EN).not.toContain('for API/SQL steps, use the compiledStep returned');
+    // The rewritten sentence keeps the compile path: collect_case_steps; verify_case stays retired
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('collect_case_steps');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('collect_case_steps');
+    expect(CASE_AUTHORING_FLOW_ZH).not.toContain('verify_case');
+    expect(CASE_AUTHORING_FLOW_EN).not.toContain('verify_case');
+    // Failure discipline in step 2: report step failures honestly, never retry into a fake pass
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('不粉饰、不重试到假通过');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('never dress up retries into a fake pass');
   });
 
   it('取证渠道只提真实注册的工具：不得出现不存在的 dbQuery', async () => {

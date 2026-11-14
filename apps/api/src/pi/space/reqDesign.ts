@@ -86,8 +86,9 @@ export const CASE_AUTHORING_FLOW_ZH = `## 建用例流程（实测式）
    - API 验证：\`http_probe\` 试发请求（限环境 origin），状态码/响应字段必须取自真实响应。
    - 数据验证：\`sql_probe\` 只读查库，断言取自真实行。
    - 不明确时按序：\`observe\`/\`read_text\` 看页面实证 → \`repo_read\`/\`repo_grep\` 看代码 → 直接问用户，不要臆测。
+   - 任何实测步骤失败时如实记录并在对话中说明原因，不粉饰、不重试到假通过。
 3. **编译步骤**：每个场景操作完成即调 \`collect_case_steps\`，轨迹零 LLM 机械编译为 {instruction, compiled} 列表；按场景挑选步骤，可改写 instruction 文案，compiled 数组原样携带进 \`stage_case\`。
-4. **暂存**：\`stage_case\` 每场景一条；\`expectedOutcome\` 写执行时观察到的真实终态；API/SQL 步的 compiled 用 \`http_probe\`/\`sql_probe\` 返回的 compiledStep。
+4. **暂存**：\`stage_case\` 每场景一条；\`expectedOutcome\` 写执行时观察到的真实终态；API 步的 compiled 用 http_probe 返回的 compiledStep；SQL 步 compiled 写 {kind:'sql', sql:<sql_probe 本次实查的那条 SQL>}，断言值取自探针返回的真实行——这是唯一允许手写 DSL 形状的例外（查询本身来自本次实测，不是臆造）。
 5. **破坏性操作**（删除/覆盖存量数据）：先在对话中征得用户同意 → \`authorize_destructive\` → 执行；优先自建专属数据再改删，不碰存量业务数据。
 6. **交付**：引导用户在暂存面板勾选保存落库。`;
 
@@ -102,7 +103,8 @@ After the user gives a requirement, produce cases through the following loop. Co
    - API verification: \`http_probe\` to send trial requests (restricted to environment origins); status codes / response fields must come from the real response.
    - Data verification: \`sql_probe\` for read-only DB queries; assertions must come from real rows.
    - When something is unclear, in order: \`observe\`/\`read_text\` for on-page evidence → \`repo_read\`/\`repo_grep\` for code → ask the user directly; never guess.
+   - If any live-testing step fails, record it honestly and say why in the conversation — never dress up retries into a fake pass.
 3. **Compile steps**: as soon as a scenario's operations are done, call \`collect_case_steps\` — the trail is mechanically compiled with zero LLM into an {instruction, compiled} list; pick the steps per scenario, you may reword the instruction text, and carry the compiled arrays verbatim into \`stage_case\`.
-4. **Stage**: \`stage_case\`, one case per scenario; write the real final state observed during execution into \`expectedOutcome\`; for API/SQL steps, use the compiledStep returned by \`http_probe\`/\`sql_probe\`.
+4. **Stage**: \`stage_case\`, one case per scenario; write the real final state observed during execution into \`expectedOutcome\`; http steps use http_probe's returned compiledStep; sql steps write {kind:'sql', sql:<the exact query just run via sql_probe>} with assertion values taken from the probe's real rows — the single sanctioned exception to the no-handwritten-DSL rule, since the query itself is this session's execution evidence.
 5. **Destructive operations** (deleting / overwriting existing data): get the user's consent in the conversation first → \`authorize_destructive\` → then execute; prefer creating your own dedicated data to modify and delete — never touch existing business data.
 6. **Deliver**: guide the user to check and save the cases from the staging panel.`;
