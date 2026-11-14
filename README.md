@@ -32,7 +32,7 @@ Regression automation usually gets stuck at three barriers. iTest has an enginee
 
 | Industry pain point | iTest's answer |
 |---|---|
-| Recorded scripts break on every change — scripts bind to page structure and locators, so one version bump invalidates a whole batch of cases | Cases are first run to green by AI in a real browser, then `solidify_case` turns them into mechanical DSL steps; when the page structure changes, cases self-heal and recompile against the new version instead of being hand-patched one by one |
+| Recorded scripts break on every change — scripts bind to page structure and locators, so one version bump invalidates a whole batch of cases | AI live-tests your requirement in a real browser; every step is saved with execution proof (zero acceptance re-runs) |
 | Intent-driven testing is slow and unpredictable — every step requires model inference, so speed and token cost both suffer, and behavior changes with context | Dual-mode replay: AI handles exploration and verification, while mechanical steps are solidified and executed by playwright-core at high speed and precision; only when a mechanical step fails does a classifier downgrade to on-the-fly AI execution |
 | AI coding accelerates delivery but coverage lags behind — commit frequency grows, yet test assets still rely on manual upkeep | The requirement → case design methodology is built into the assistant's system prompt (`reqDesign.ts`: every case states its stance on normal flow, boundaries, illegal input, state transitions, permissions, etc.), and repo sandbox tools (`repo_read` / `repo_grep` / `static_locator`) anchor cases to real source code, so change impact is no longer assessed by hand |
 
@@ -41,7 +41,7 @@ Regression automation usually gets stuck at three barriers. iTest has an enginee
 - **Dual-mode replay**: two engines — AI-driven (`aiTask`) and mechanical scripts (compiled DSL) — balancing coverage with runtime efficiency
 - **AI-native workbench**: the AI assistant spans the whole flow of case generation, debugging, execution, and attribution; natural language leads straight to execution
 - **Data-driven testing**: datasets (`/p/:projectId/datasets`) bind to case parameters, one row of data per scenario
-- **Self-healing cases**: `verify_case` measures step by step in a real browser, `solidify_case` recompiles and solidifies; the mechanical DSL updates itself as page structure changes
+- **Self-healing cases**: Test-as-acceptance: steps carry real execution proof at generation time; when page structure shifts, `step_locator_cache` self-heals and recompiles
 - **Coverage design built in**: incoming requirements go through a coverage design first (functionality / exception / boundary / security / UIUX — every dimension takes a stance, per `reqDesign.ts` + `packages/shared/coverage.ts`), so expected values are never invented
 - **PC and mobile coverage**: Web runs on playwright-core, iOS/Android on the agent-device SDK, all managed from one platform
 
@@ -84,14 +84,14 @@ Four steps to run a regression: **ingest requirement → generate cases → exec
 
 1. `/settings` — configure the LLM provider (mock / openai / anthropic / google; leave model blank to use the provider default)
 2. `/` — project → version space (`/p/:projectId/v/:versionId/…`): AI assistant / cases / execution plans / execution history / workbench
-3. **AI assistant**: one sentence creates a case → the AI stages objects (StagePanel) → a human selects and saves; `verify_case` measures step by step in a real browser (with a live view), `solidify_case` solidifies mechanically replayable steps into compiled steps; when intent is unclear, a confirmation card (confirm_request) is shown first
+3. **AI assistant**: Describe a case in one line → AI retrieves similar cases + live-tests the system (`observe` semantic tree / probes) → `collect_case_steps` compiles → save from the staging panel; the live test is watchable in real time (`browser_live`)
 4. Traditional path: case detail → "Record supplement" (Chrome extension), "AI supplement steps", "Execute"; steps can be edited, copy-pasted, undone, and recompiled on failure
 5. `/p/.../plans` — plan orchestration (link cases + environment + scheduled runs) → execution history includes per-step screenshots and failure attribution
 
 ## Space assistant (pi)
 
 - **Scope**: threads are isolated per version space (`workspacePath ≡ versionId`); the left rail ThreadList supports switch / rename / delete / collapse.
-- **Tool set** (`apps/api/src/pi/space/tools/`): inspect_page / announce_plan / manage_cases / manage_scenarios / manage_environments / manage_plans / verify_case / solidify_case / manage_skill / manage_mcp / query_history, etc.; plus repo sandbox tools `repo_ls` / `repo_read` / `repo_grep` / `static_locator` / `repo_run` (`apps/api/src/repo.ts`).
+- **Tool set** (`apps/api/src/pi/space/tools/`): inspect_page / announce_plan / manage_cases / manage_scenarios / manage_environments / manage_plans / http_probe / sql_probe / collect_case_steps / manage_skill / manage_mcp / query_history, etc.; plus repo sandbox tools `repo_ls` / `repo_read` / `repo_grep` / `static_locator` / `repo_run` (`apps/api/src/repo.ts`).
 - **Skills**: content lives in an on-disk directory tree (container `skills/` volume; the DB keeps metadata only), with import / edit / script execution; `export-skills-to-disk.mjs` exports before publishing.
 - **Suggested follow-ups**: after each answer settles, 3 follow-up suggestions are generated by transcribing the thread.
 - **Image attachments**: composer screenshots go straight into the conversation (the model's `input` must declare `image`; a gateway alias model that omits the declaration silently strips images).
