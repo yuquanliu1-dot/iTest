@@ -12,6 +12,7 @@ import { aiLangFrom, type AiLang } from '../../agent/langDirective.js';
 import { logger } from '../../logger.js';
 import { isEffectiveManagerOf } from '../../services/auth.service.js';
 import { buildSpaceTools } from './tools/index.js';
+import { buildSpaceNativeTools } from './nativeTools.js';
 import { buildSkillsSectionContent } from './tools/readSkill.js';
 import { buildSpaceSummary } from './summary.js';
 import { type AssistantGuideRow, buildGuidesSection, loadActiveGuides } from './guides.js';
@@ -693,7 +694,18 @@ export async function createSpaceSessionFactory(ctx: SpaceThreadContext): Promis
     ) => Promise<{ ok: true; data?: string } | { ok: false; error: string }>;
     promptGuidelines?: string[];
   };
-  const rawTools: ToolRaw[] = buildSpaceTools({ ...ctx, workspaceDir, emit: (e) => emitThreadEvent(ctx.threadId, e) }) as ToolRaw[];
+  // Model resolution hoisted above tool construction (pure evaluation-order move, no behavior change): the tools
+  // context now carries the resolved pi model so the native-tools seam (and the later authoring browser bootstrap)
+  // can run the vision probe on the same instance handed to createAgentSession.
+  const base = (getBuiltinModel as unknown as (p: string, m: string) => Record<string, unknown> | undefined)(cfg.provider, cfg.model)
+    ?? synthesizeModel(cfg.provider, cfg.model, cfg.baseUrl);
+  const envKey = ENV_BY_PROVIDER[cfg.provider];
+  if (envKey && !process.env[envKey]) process.env[envKey] = cfg.apiKey;
+  const model = { ...base, ...(cfg.baseUrl ? { baseUrl: cfg.baseUrl } : {}) } as never;
+  // Shared tools context (was an inline literal at the buildSpaceTools call site): buildSpaceNativeTools at the
+  // createAgentSession call receives the same object so the two tool families never drift apart.
+  const toolsCtx = { ...ctx, workspaceDir, emit: (e) => emitThreadEvent(ctx.threadId, e), llmModel: model };
+  const rawTools: ToolRaw[] = buildSpaceTools(toolsCtx) as ToolRaw[];
   // R3 prompt editability: snapshot DB overrides at thread cold build (no hot updates within the thread); on failure, fall back to code defaults.
   const promptOverrides = await loadPromptModuleOverridesSafe();
   applyToolTextOverrides(rawTools, promptOverrides);
@@ -716,12 +728,6 @@ export async function createSpaceSessionFactory(ctx: SpaceThreadContext): Promis
   // MCP servers: read at session creation (DB-driven/test stub). With no server, register is a no-op and connect gets an empty config.
   const mcpServers = await getMcpServersForThread({ threadId: ctx.threadId, projectId: ctx.projectId, versionId: ctx.versionId });
   const mcpExtensions = buildMcpExtensionFactory(mcpServers);
-
-  const base = (getBuiltinModel as unknown as (p: string, m: string) => Record<string, unknown> | undefined)(cfg.provider, cfg.model)
-    ?? synthesizeModel(cfg.provider, cfg.model, cfg.baseUrl);
-  const envKey = ENV_BY_PROVIDER[cfg.provider];
-  if (envKey && !process.env[envKey]) process.env[envKey] = cfg.apiKey;
-  const model = { ...base, ...(cfg.baseUrl ? { baseUrl: cfg.baseUrl } : {}) } as never;
 
   // Context summary injected into the system prompt (rather than wrapping the first user message): wrapping would make the server echo differ from
   // the frontend's optimistic bubble text, react-pi's reconcile cannot dedupe → duplicate bubbles and internal context leaking into the chat area.
@@ -841,7 +847,7 @@ export async function createSpaceSessionFactory(ctx: SpaceThreadContext): Promis
   const { session } = await createAgentSession({
     cwd: workspaceDir,
     noTools: 'builtin',
-    customTools: tools,
+    customTools: [...tools, ...buildSpaceNativeTools(toolsCtx)],
     model,
     sessionManager,
     resourceLoader: loader,

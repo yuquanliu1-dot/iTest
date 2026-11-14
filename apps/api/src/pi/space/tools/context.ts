@@ -44,4 +44,7 @@ export interface SpaceToolsContext {
   purpose?: string;
   /** Whether to register the playground live view. Default/true = on (current session-link behavior); explicit false = off for batch background links (saves the 0.5fps screenshot-polling overhead). */
   liveView?: boolean;
+  /** Resolved pi model object (same instance handed to createAgentSession); the authoring browser
+   *  bootstrap uses it for the vision probe. Omitted by test stubs → probe skipped, text-only mode. */
+  llmModel?: Record<string, unknown>;
 }
