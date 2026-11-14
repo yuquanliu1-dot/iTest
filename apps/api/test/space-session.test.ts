@@ -145,13 +145,14 @@ describe('space session supervisor', () => {
     expect(out).toContain('版本空间上下文');
   });
 
-  it('用例创建流程文案（ZH/EN）含 mechanical 验收与轨迹复用（agent 依此选路）', async () => {
+  it('用例创建流程文案（ZH/EN）：实测式循环，编译/破坏性授权工具齐备（agent 依此选路）', async () => {
     const { CASE_AUTHORING_FLOW_ZH, CASE_AUTHORING_FLOW_EN } = await import('../src/pi/space/reqDesign.js');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('mechanical');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('轨迹');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('零执行');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('mechanical');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('ZERO execution');
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('建用例流程（实测式）');
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('collect_case_steps');
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('authorize_destructive');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('Case authoring flow (live-testing)');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('collect_case_steps');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('authorize_destructive');
   });
 
   it('简洁专业+禁臆造文案（10-28 prod228 实录：回复啰嗦、编造「时间范围」筛选项）', async () => {
@@ -162,46 +163,40 @@ describe('space session supervisor', () => {
     expect(zh).toContain('杜绝胡编乱造');
     const en = buildSpaceSystemPrompt(null, 'en-US', []);
     expect(en).toContain('Never fabricate');
-    // Methodology §6 addition: page controls are governed by the measured element list
+    // Methodology §6 addition: page controls are governed by the live observe semantic tree
     expect(REQ_DESIGN_METHOD).toContain('禁臆造控件');
-    expect(REQ_DESIGN_METHOD).toContain('page.elements');
-    // Path B reporting rule: concise + only reference controls that actually exist in the measured list
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('回报要简洁');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('keep the report concise');
+    expect(REQ_DESIGN_METHOD).toContain('无障碍语义树');
+    // The authoring flow carries the same no-fabrication discipline: never guess, evidence first
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('不要臆测');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('never guess');
   });
 
-  it('B 路径（边跑边讨论）文案：走 stage_case+verify_case，run_ai_step 已退役不再出现', async () => {
+  it('实测式流程契约：编译走 collect_case_steps，verify_case/solidify_case 不再出现（任务8即将删除两工具）', async () => {
     const { CASE_AUTHORING_FLOW_ZH, CASE_AUTHORING_FLOW_EN } = await import('../src/pi/space/reqDesign.js');
-    // The Path B entry section exists and routes to verify_case; the fork is "enter B only when explicitly asked, pure requirement input goes A"
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('边跑边讨论');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('verify_case');
-    expect(CASE_AUTHORING_FLOW_ZH).not.toContain('run_ai_step');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('Run and discuss');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('verify_case');
-    expect(CASE_AUTHORING_FLOW_EN).not.toContain('run_ai_step');
-    // 10-27 prod228 incident (01a17cd5): the user said "open the page" + gave a deep link, yet the assistant recited the page structure in
-    // a wall of text and ended with "please tell me the first test operation", leaving zero stage_case/verify_case in round one. Guard B's
-    // section must carry the proactive "start running once you have the page" rule, and the passive wait-for-instructions wording must not regress.
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('拿到页面就开跑');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('观察步');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('打开用户提供的测试页面');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('请告诉我第一条测试操作'); // appears as a forbidden anti-pattern
-    expect(CASE_AUTHORING_FLOW_ZH).not.toContain('每收到一条操作指令');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('do not idle in text');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('open the test page the user provided');
-    expect(CASE_AUTHORING_FLOW_EN).not.toContain('For each instruction:');
+    // The flow compiles steps from the live-tested trail; the old verify_case/solidify_case loop must not resurface
+    for (const text of [CASE_AUTHORING_FLOW_ZH, CASE_AUTHORING_FLOW_EN]) {
+      expect(text).toContain('collect_case_steps');
+      expect(text).toContain('stage_case');
+      expect(text).toContain('http_probe');
+      expect(text).toContain('sql_probe');
+      expect(text).not.toContain('verify_case');
+      expect(text).not.toContain('solidify_case');
+      expect(text).not.toContain('run_ai_step');
+    }
+    // Scenario loop discipline: search references → live-test per scenario → compile → stage → destructive gate → deliver
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('逐场景实测');
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('禁止凭空手写 DSL');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('Live-test scenario by scenario');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('never hand-write DSL');
   });
 
-  it('证据自取纪律文案：事实自己取证、实测为最终证据、失败先回报再深挖（11-07 用户口径：动不动求助用户=不智能）', async () => {
+  it('证据自取纪律文案：不明确先实测/查码再问用户、不臆测；方法论级纪律保留（11-07 用户口径：动不动求助用户=不智能）', async () => {
     const { CASE_AUTHORING_FLOW_ZH, CASE_AUTHORING_FLOW_EN, REQ_DESIGN_METHOD } = await import('../src/pi/space/reqDesign.js');
-    // The discipline block exists in both the ZH and EN flow guides: self-serve channel enumeration + measured evidence as final say + asking the user limited to two cases
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('证据自取纪律');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('repo_ls/repo_read/repo_grep(读代码)');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('求助用户只限两类');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('先回报再深挖');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('Self-serve evidence discipline');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('report FIRST, then dig');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('ask the user ONLY for two things');
+    // The flow guide's evidence discipline: observe/read_text → repo_read/repo_grep → ask the user, never guess
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('不明确时按序');
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('直接问用户，不要臆测');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('When something is unclear, in order');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('never guess');
     // The old "no recon without consent" red line must not regress
     expect(CASE_AUTHORING_FLOW_ZH).not.toContain('未经用户同意,禁止调用 inspect_page');
     expect(CASE_AUTHORING_FLOW_EN).not.toContain('Recon red line');
@@ -213,7 +208,7 @@ describe('space session supervisor', () => {
     expect(REQ_DESIGN_METHOD).not.toContain('断言前先触发对应操作:inspect_page');
   });
 
-  it('DB/API 步例外措辞：guide 0001/0002/0003 都放行 sql/httpRequest 带 compiled（原禁令仍在但已被限定）', async () => {
+  it('DB/API 步 compiled 来源：guide 0001 保持「必须带上 compiled」；0002/0003 由 http_probe/sql_probe 的 compiledStep 供给', async () => {
     const { CASE_AUTHORING_FLOW_ZH, CASE_AUTHORING_FLOW_EN, REQ_DESIGN_METHOD } = await import('../src/pi/space/reqDesign.js');
 
     // 0001 REQ_DESIGN_METHOD: use httpRequest / sql when server-side truth is needed, and make explicit that they must carry compiled
@@ -223,22 +218,10 @@ describe('space session supervisor', () => {
     // queryDb has been retired: guides must no longer mention it
     expect(REQ_DESIGN_METHOD).not.toContain('queryDb');
 
-    // 0002 Chinese: the original step-3 ban is kept, but immediately followed by the DB/API exception (exception after the ban = the ban is scoped, not deleted)
-    const zhBan = CASE_AUTHORING_FLOW_ZH.indexOf('不要急着生成 compiled');
-    const zhExc = CASE_AUTHORING_FLOW_ZH.indexOf('唯一例外：查库/调接口的步骤——sql / httpRequest——在这一步就带上 compiled');
-    expect(zhBan).toBeGreaterThanOrEqual(0);
-    expect(zhExc).toBeGreaterThan(zhBan);
-    expect(zhExc - zhBan).toBeLessThan(600); // the exception follows right after the ban, not a separate sentence scattered elsewhere
-    // Entry B (staging = real measurement) is allowed through the same way: any new instruction that is a DB lookup / API call carries compiled
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('本条若是查库/调接口的步骤,则带 compiled');
-
-    // 0003 English mirror
-    const enBan = CASE_AUTHORING_FLOW_EN.indexOf('do NOT generate compiled mechanical DSL yet');
-    const enExc = CASE_AUTHORING_FLOW_EN.indexOf('exception: a database-lookup or API-call step — sql / httpRequest — MUST carry its compiled array at this stage');
-    expect(enBan).toBeGreaterThanOrEqual(0);
-    expect(enExc).toBeGreaterThan(enBan);
-    expect(enExc - enBan).toBeLessThan(600);
-    expect(CASE_AUTHORING_FLOW_EN).toContain('except a database/API step, which must carry its compiled array');
+    // 0002/0003: API/SQL steps take their compiled from the probes' compiledStep (execution-proven, never hand-written)
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('API/SQL 步的 compiled 用');
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('返回的 compiledStep');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('use the compiledStep returned by');
   });
 
   it('取证渠道只提真实注册的工具：不得出现不存在的 dbQuery', async () => {
@@ -250,16 +233,6 @@ describe('space session supervisor', () => {
       expect(text).not.toContain('dbQuery');
     }
     expect(REQ_DESIGN_METHOD).toContain('manage_environments/manage_datasets');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('manage_environments/manage_datasets(配置与数据)');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('manage_environments/manage_datasets (config & data)');
-  });
-
-  it('登录类用例干净会话文案：guide 0002/0003 标明 verify 自动干净会话起跑（11-08 prod228 登录用例 3 轮全灭修复）', async () => {
-    const { CASE_AUTHORING_FLOW_ZH, CASE_AUTHORING_FLOW_EN } = await import('../src/pi/space/reqDesign.js');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('例外:测登录本身的用例');
-    expect(CASE_AUTHORING_FLOW_ZH).toContain('干净会话');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('cases that test login itself');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('clean session');
   });
 
   it('buildSpaceSystemPrompt(…,en-US):英文风格段,不含简体中文约束', async () => {
