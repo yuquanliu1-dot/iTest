@@ -18,8 +18,8 @@ export function sseSend(res: Response, event: unknown): void {
 }
 
 /**
- * SSE keepalive heartbeat: keeps the byte stream unbroken during long tasks (verify_case's single-step AI phase can go
- * silent for 240s; plan runs span more cases and last longer), else nginx proxy_read_timeout (default 300s) cuts the
+ * SSE keepalive heartbeat: keeps the byte stream unbroken during long tasks (a single-step AI phase can go
+ * silent for up to 240s; plan runs span more cases and last longer), else nginx proxy_read_timeout (default 300s) cuts the
  * connection after a silent read-side window, while react-pi only reconnects when read hangs/throws — half-open =
  * the frontend frozen forever. Every intervalMs it writes one comment-frame line `: ping` — EventSource/SSEEventDecoder
  * drop comment lines and empty data frames outright, keepalive only, 100% compatible with existing streams.

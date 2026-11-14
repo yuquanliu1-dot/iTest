@@ -135,10 +135,6 @@ export interface ExecContext {
   sensitiveVarKeys?: string[];
   /** Playground live-view source: setPage on each new page so the view follows execution (plan runs / single-case execution). */
   liveView?: LiveViewHandle;
-  /** Page-creation-ready callback (fired once after this instance finishes creating a page): the verify_case resume path needs the page
-   *  created by mechanical replay to continue the AI phase — runStepsInContext newPages internally without returning the page explicitly,
-   *  and onFailurePage only fires at failure breakpoints, so the success path can't get it. Added this optional field; invoked after setPage. */
-  onPageReady?: (page: Page) => void;
   /** Replay AI fallback switch (global setting, read and injected by the runCase layer; all off by default = keeps the existing failure semantics). */
   aiFallback?: AiFallbackSettings;
   /** Plan-run abort probe (runPlan injects isCancelRequested): checked before each step; on hit the step is recorded as a
@@ -1251,7 +1247,7 @@ async function runStepsInContext(
   caseWindow?: CaseWindow,
   /** Per-step callback (after passed/failed) — the caller persists incrementally; the report page polls and sees results step by step. */
   onStep?: (r: ExecStepResult) => void,
-  /** Stop-on-failure hook (verify_case): fired before the failure break with the failed step index and the current page; hook throws are ignored. */
+  /** Stop-on-failure hook (historically verify_case's failure-break consumer): fired before the failure break with the failed step index and the current page; hook throws are ignored. */
   onFailurePage?: (page: Page, failedIndex: number) => Promise<void>,
 ): Promise<ExecStepResult[]> {
   const results: ExecStepResult[] = [];
@@ -1259,8 +1255,6 @@ async function runStepsInContext(
   const page = await context.newPage();
   // Playground live view follows: switch to this page (both switchTab switches and per-case new pages pass through here).
   ctx.liveView?.setPage(page);
-  // Page-ready notification (the verify_case resume path uses it to get back the page created by mechanical replay).
-  ctx.onPageReady?.(page);
   // Browser console error / pageerror capture: one subscription; each step-result construction point drains its slice for attribution
   // (frontend JS errors are first-hand attribution evidence for "click had no effect / white screen" class failures).
   const consoleCapture = createConsoleCapture(page);

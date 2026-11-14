@@ -1,4 +1,4 @@
-/** Candidate-probe polling window contract (shared by replay tryFirstMatch and verify_case checkCompiledLocators):
+/** Candidate-probe polling window contract (mechanical replay's tryFirstMatch; historically also verify_case's checkCompiledLocators):
  *  Round 1 probes all candidates immediately; once all miss, rotates and re-probes every 250ms, at most 12 rounds (≈3s).
  *  Covers two lag types: the a11y-tree rebuild lag that count() goes through (~100-200ms); SPA deep-link route mounting lag
  *  (can persist for seconds after networkidle — measured: the 8a178d83 backtest's step-1 probing gave up ~2s before the page finished mounting).

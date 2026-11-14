@@ -1,5 +1,5 @@
 /**
- * verify_case / solidify_case failure attribution: the judgment of "why did this step fail" is handed entirely to the LLM.
+ * Step failure attribution (historically the verify_case / solidify_case failure pages): the judgment of "why did this step fail" is handed entirely to the LLM.
  *
  * Motivation: attribution was historically hardcoded — `expectIdsFromCompiled` only recognized the
  * `#id`/`[id=]` shapes within the css strategy → `extractPageEvidence` counted missingIds → `buildFailureTriage`

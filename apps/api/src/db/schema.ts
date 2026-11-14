@@ -280,7 +280,7 @@ export const testSteps = pgTable('test_steps', {
 
 /** Runtime action cache for aiTask vision steps ("automatic solidification"): after the first successful replay, the action sequence
  *  the AI actually executed is cached; subsequent replays execute the cache mechanically first, silently falling back to AI and overwriting on failure (self-heal protocol).
- *  Complements solidify_case: the cache is zero-intrusion to the case definition (test_steps.compiled unchanged).
+ *  Formerly complemented the retired solidify_case tool (removed 2026-11): the cache is zero-intrusion to the case definition (test_steps.compiled unchanged).
  *  key = (stepId, exact instruction match) — any instruction change invalidates it; step deletion cascades the cache clear. */
 export const stepActionCache = pgTable('step_action_cache', {
   stepId: uuid('step_id').primaryKey().references(() => testSteps.id, { onDelete: 'cascade' }),
@@ -836,8 +836,8 @@ export const assistantMemories = pgTable('assistant_memories', {
 }));
 
 // ── AI assistant trajectory store (product-line level, R2: procedural-memory exemplars of successful case-generation trajectories) ──
-// Write = stage/save persistence hook → worker reads the pi-sessions JSONL to verify the criteria (verify_case
-// toolResult isError=false), then an LLM distills it into the store; read = system prompt index section +
+// Write = stage/save persistence hook → worker reads the pi-sessions JSONL to verify the criteria (stage_case
+// toolResult isError=false — re-anchored here when verify_case was retired 2026-11), then an LLM distills it into the store; read = system prompt index section +
 // search_trajectories tool. No global tier: trajectories contain anchor/URL details specific to a line — cross-line leakage
 // is an incident. partial unique: one active trajectory per case, DB-level guard against duplicate distillation (R1 race lesson).
 // Reserved for R3: retired_by_batch; reserved for R5: hit_count/last_hit_at (search instrumentation).

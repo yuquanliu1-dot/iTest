@@ -144,7 +144,7 @@ export const REPO_READ_MAX_LINES = 200;
 /** repo path/pattern field length cap (truncated by parseAction — the model may emit overly long strings). */
 const REPO_FIELD_MAX = 200;
 
-// AI-phase credential placeholder protocol: the verify_case / solidify_case prompts require the LLM to fill the username/password/
+// AI-phase credential placeholder protocol: the AI-phase prompts require the LLM to fill the username/password/
 // sensitive fields with these three literals, and valueSub replaces them with real values at execution time. The protocol constants are defined
 // in the execute layer (where the valueSub semantics live); the pi tool layer takes them from here.
 export const USER_PH = '__ITEST_USERNAME__';
@@ -994,7 +994,7 @@ export interface RunAiTaskOpts {
   maxTurns?: number;
   /** Replaces the fill value before execution (placeholder → real credential); after substitution, error feedback never echoes the real value. */
   valueSub?: (v: string) => string;
-  /** Callback after each action executes (ok = didn't throw). solidify_case uses it to collect the elements the AI actually touched. */
+  /** Callback after each action executes (ok = didn't throw). The aiTask runtime cache and the exploration trail use it to collect the actions the AI actually touched. */
   onAction?: (action: AiAction, ok: boolean) => void;
   /** Callback after each turn's LLM complete (usage/durationMs/model passed through, for aiUsage accumulation). */
   onUsage?: (r: AiUsageAddend) => void;
@@ -1038,7 +1038,7 @@ export interface RunAiTaskOpts {
  * Runtime LLM smart step: a multi-turn "screenshot + element list → LLM decision → execute → feedback" loop,
  * until the LLM declares done/gives up or the turn cap is exceeded. Returns the done summary (used for the step warning).
  * When mobile=true, the mobile system prompt is used instead (accessibility tree / tap / swipe / app control).
- * opts.maxTurns: turn-cap override (verify_case step-by-step uses 5); opts.valueSub: credential placeholder replacement.
+ * opts.maxTurns: turn-cap override (the login-prepare chain uses 10); opts.valueSub: credential placeholder replacement.
  */
 export async function runAiTask(
   page: Page,

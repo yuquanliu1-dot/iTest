@@ -436,7 +436,7 @@ async function runLegacyExplorationSession(input: { sessionId: string }): Promis
       }).catch(() => undefined);
       // A3 independent review (fire-and-forget: the review doesn't change the final state, and its failure doesn't affect the session).
       void judgeExplorationSession(sessionId).catch(() => undefined);
-      // Warm login-state cache fed back to verify_case/perform_login (fire-and-forget; failure doesn't affect the session's final state)
+      // Warm login-state cache fed back to the assistant browser channel / perform_login (fire-and-forget; failure doesn't affect the session's final state)
       if (loginKey) void context.storageState().then((s) => saveLoginStateFor(loginKey, s)).catch(() => {});
     } finally {
       live?.close();

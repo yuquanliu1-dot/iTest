@@ -1,7 +1,8 @@
 /**
- * Mechanical mapping of AI actions → compiled DSL: a sunk-down module shared by solidify_case (explicit solidification)
- * and the aiTask runtime cache (automatic solidification, see aiTaskCache.ts). The execute layer must not depend back on the pi tool layer,
- * so the same-named function moved here from pi/space/tools/solidifyCase.ts is the sole implementation.
+ * Mechanical mapping of AI actions → compiled DSL: a sunk-down module serving the aiTask runtime cache
+ * (automatic solidification, see aiTaskCache.ts). The execute layer must not depend back on the pi tool layer,
+ * so the mapping lives here as the sole implementation (historically sunk down from the retired
+ * pi/space/tools/solidifyCase.ts when the explicit-solidify tool still existed).
  */
 import type { Locator, StepAction } from '@itest/shared';
 import { credentialPlaceholderKind, type AiAction } from './aiTask.js';
@@ -24,17 +25,6 @@ const BARE_TAG_RE = /^[a-z][a-z0-9-]*$/i;
  *  a.router-link-exact-active.router-link-active. Second line of defense (synthesis-side already strips active-state classes;
  *  this intercepts regressions / external feed-ins); rejected outright during solidification mapping. */
 export const ACTIVE_STATE_SELECTOR_RE = /router-link-(exact-)?active|\.is-active(?![\w-])/i;
-
-/** Whether the step is visual mode (a solidification candidate): uncompiled (pure instruction) or compiled consisting entirely of aiTask.
- *  Originally defined in solidifyCase.ts; verify_case trajectory collection also needs it, so it sank to the neutral execute layer to avoid tool-to-tool reverse dependencies. */
-export function isVisualStep(step: { instruction: string | null; compiled: unknown; sensitive: boolean }): boolean {
-  if (step.sensitive) return false; // sensitive-step credentials never enter compiled, kept as-is
-  const compiled = Array.isArray(step.compiled) ? step.compiled : [];
-  if (compiled.length === 0) {
-    return typeof step.instruction === 'string' && step.instruction.trim().length > 0;
-  }
-  return compiled.every((a) => (a as { kind?: string }).kind === 'aiTask');
-}
 
 /** AI action selector → platform Locator; returns null when not mappable. */
 export function mapSelector(selector: string): Locator | null {

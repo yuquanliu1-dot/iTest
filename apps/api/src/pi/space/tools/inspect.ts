@@ -29,7 +29,7 @@ export function buildInspectTool(ctx: SpaceToolsContext): ToolExecutor {
           return { ok: false, error: 'storageState 不是合法 JSON' };
         }
       }
-      // When the caller doesn't pass storageState explicitly, fall back to the login-state cache (same usage as verifyCase.ts):
+      // When the caller doesn't pass storageState explicitly, fall back to the login-state cache (same usage as the assistant browser channel):
       // micro-frontend/session-based backends render only a login-page shell when not logged in, so the captured "elements" are
       // actually all login form — the model would misjudge it as "the page didn't render". A cache hit injects directly, saving a perform_login round.
       if (!storageState) {

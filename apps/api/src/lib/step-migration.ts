@@ -65,7 +65,7 @@ export function migrateAssertion(raw: unknown): unknown {
  *  list is the same antipattern as the old CAPTCHA_FAIL_RE: every new phrasing needs another word, the chase never
  *  ends, and it falsely kills real copy (any button/toast containing words like "notice" or "required" would be dropped).
  *
- *  Instead the judgment is handed to the LLM (pi/space/tools/assertionJudge.ts), judged once on verify_case's real
+ *  Instead the judgment is handed to the LLM (pi/space/tools/assertionJudge.ts), judged once on the replay run's real
  *  page, based on copy actually present on the page rather than guessing. Only empty-value normalization remains
  *  here: non-string / all-whitespace → null.
  */

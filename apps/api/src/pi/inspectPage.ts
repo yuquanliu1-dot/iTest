@@ -5,8 +5,8 @@
  * domFallback.ts.
  * Guards: http/https only + goto timeout + element/output length caps (intranet SUT addresses
  * are the core scenario; no private-network blocking).
- * extractPageElements is reused by verify_case failure-page/success-page snapshots (the
- * success-page list constrains the agent's next step to referencing only real controls).
+ * extractPageElements was historically reused by verify_case failure-page/success-page snapshots (retired 2026-11;
+ * the success-page list constrained the agent's next step to referencing only real controls).
  */
 import { chromium } from 'playwright-core';
 import type { Page } from 'playwright-core';
@@ -238,8 +238,8 @@ export function assessPageQuality(
   return 'ok';
 }
 
-/** Extracts the interactive element list from an already-open page (shared by inspect_page and verify_case
- *  page snapshots: failure pages give the agent locators to fix; success pages give the agent real controls
+/** Extracts the interactive element list from an already-open page (inspect_page's snapshot path; historically also the verify_case
+ *  failure/success page snapshots — failure pages gave the agent locators to fix, success pages real controls
  *  to discuss "which real control to use next"). */
 export async function extractPageElements(page: Page, url?: string): Promise<PageElementSnapshot> {
   const raw = (await page.evaluate(EXTRACT_JS)) as {
@@ -308,7 +308,7 @@ const EVIDENCE_JS = `(() => {
   return { overlays };
 })()`;
 
-/** Collects structural evidence from an already-open page (reused by verify_case / solidify_case failure pages). Any exception silently degrades to empty evidence. */
+/** Collects structural evidence from an already-open page (historically the verify_case / solidify_case failure pages, retired 2026-11). Any exception silently degrades to empty evidence. */
 export async function extractPageEvidence(page: Page): Promise<PageEvidence> {
   try {
     return (await page.evaluate(EVIDENCE_JS)) as PageEvidence;
