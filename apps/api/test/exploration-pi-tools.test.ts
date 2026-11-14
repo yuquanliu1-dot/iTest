@@ -32,14 +32,17 @@ interface FakePageOpts {
   ariaSnapshotResult?: string | Error;
   /** locator().first().click() rejects with this (stale-ref / timeout path). */
   clickError?: Error;
+  /** Return value of getByRole(role, {name}).count() — the role-locator validation probe. Error instance = getByRole throws. Default 1. */
+  roleLocatorCount?: number | Error;
 }
 
 function makeFakePage(opts: FakePageOpts = {}) {
-  const calls: { clicks: string[]; typed: string[]; tab: number; evaluated: number } = {
+  const calls: { clicks: string[]; typed: string[]; tab: number; evaluated: number; roleQueries: Array<{ role: string; name?: string }> } = {
     clicks: [],
     typed: [],
     tab: 0,
     evaluated: 0,
+    roleQueries: [],
   };
   const locator = (sel: string) => {
     const loc = {
@@ -81,6 +84,13 @@ function makeFakePage(opts: FakePageOpts = {}) {
       },
     },
     mouse: { wheel: async () => undefined },
+    getByRole: (role: string, options?: { name?: string }) => ({
+      count: async () => {
+        calls.roleQueries.push({ role, name: options?.name });
+        if (opts.roleLocatorCount instanceof Error) throw opts.roleLocatorCount;
+        return opts.roleLocatorCount ?? 1;
+      },
+    }),
     locator,
     on: () => undefined,
     off: () => undefined,
@@ -652,6 +662,58 @@ describe('aria-ref 友好标签（targetLabel → 留痕 label）', () => {
     const r = await tool.execute('s1', { target: 'aria-ref=e9', value: '待审核' });
     expect(r.isError).toBeFalsy();
     expect((r.details as { targetLabel?: string }).targetLabel).toBe('下拉框');
+  }, 20000);
+
+  it('role locator 执行验证：唯一命中（count=1）→ details.validatedRoleLocator；歧义（count=2）只留 label', async () => {
+    const { createClickTool } = await import('../src/pi/exploration/tools/browser.js');
+    const info = { tag: 'button', text: '保存', placeholder: '', value: '', ariaLabel: '', labelText: '' };
+
+    const unique = makeFakePage({ locatorEvaluateResult: info, roleLocatorCount: 1 });
+    const t1 = createClickTool({ page: unique.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+    const r1 = await t1.execute('c1', { target: 'aria-ref=e1' });
+    expect(r1.isError).toBeFalsy();
+    expect((r1.details as { validatedRoleLocator?: string }).validatedRoleLocator).toBe('button[name="保存"]');
+    // The probe must be the exact call shape the replay resolver uses (getByRole with the derived name).
+    expect(unique.calls.roleQueries).toEqual([{ role: 'button', name: '保存' }]);
+
+    const ambiguous = makeFakePage({ locatorEvaluateResult: info, roleLocatorCount: 2 });
+    const t2 = createClickTool({ page: ambiguous.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+    const r2 = await t2.execute('c2', { target: 'aria-ref=e2' });
+    expect(r2.isError).toBeFalsy();
+    expect((r2.details as { validatedRoleLocator?: string }).validatedRoleLocator).toBeUndefined();
+    expect((r2.details as { targetLabel?: string }).targetLabel).toBe('按钮「保存」');
+  }, 20000);
+
+  it('frame 前缀 ref（f1e32）跳过验证：getByRole 只看主 frame，主 frame 唯一证明不了 frame 内元素', async () => {
+    const { createClickTool } = await import('../src/pi/exploration/tools/browser.js');
+    const fake = makeFakePage({
+      locatorEvaluateResult: { tag: 'button', text: '保存', placeholder: '', value: '', ariaLabel: '', labelText: '' },
+      roleLocatorCount: 1,
+    });
+    const tool = createClickTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+    const r = await tool.execute('c1', { target: 'aria-ref=f1e32' });
+    expect(r.isError).toBeFalsy();
+    expect((r.details as { targetLabel?: string }).targetLabel).toBe('按钮「保存」');
+    expect((r.details as { validatedRoleLocator?: string }).validatedRoleLocator).toBeUndefined();
+    expect(fake.calls.roleQueries).toHaveLength(0);
+  }, 20000);
+
+  it('fill aria-ref → 验证走通（textbox 角色）；getByRole 抛错 → 静默无验证（label 不丢）', async () => {
+    const { createFillTool } = await import('../src/pi/exploration/tools/browser.js');
+    const info = { tag: 'input', inputType: 'text', gateText: '', text: '', ariaLabel: '', labelText: '用户名', placeholder: '', value: '' };
+
+    const ok = makeFakePage({ locatorEvaluateResult: info, inputValue: 'wy', roleLocatorCount: 1 });
+    const fill1 = createFillTool({ page: ok.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+    const r1 = await fill1.execute('f1', { target: 'aria-ref=e5', value: 'wy' });
+    expect(r1.isError).toBeFalsy();
+    expect((r1.details as { validatedRoleLocator?: string }).validatedRoleLocator).toBe('textbox[name="用户名"]');
+
+    const boom = makeFakePage({ locatorEvaluateResult: info, inputValue: 'wy', roleLocatorCount: new Error('probe boom') });
+    const fill2 = createFillTool({ page: boom.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+    const r2 = await fill2.execute('f2', { target: 'aria-ref=e5', value: 'wy' });
+    expect(r2.isError).toBeFalsy();
+    expect((r2.details as { targetLabel?: string }).targetLabel).toBe('输入框「用户名」');
+    expect((r2.details as { validatedRoleLocator?: string }).validatedRoleLocator).toBeUndefined();
   }, 20000);
 });
 

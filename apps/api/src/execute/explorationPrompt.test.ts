@@ -464,13 +464,14 @@ describe('trailToCaseSteps - 留痕升格用例步骤', () => {
     expect(steps[1]!.instruction).toBe('在 aria-ref=f1e32 输入内容');
   });
 
-  it('带 label 的 aria-ref 条目 → 机械直配 role 定位器（活树查询，无快照依赖）；裸 ref 回落 NL', () => {
+  it('validatedRoleLocator（探索时刻 count===1 执行证明）→ 机械直配 role 定位器；有 label 无证明回落 NL', () => {
     const steps = trailToCaseSteps([
-      { type: 'click', target: 'aria-ref=e42', label: '按钮「保存」', ok: true },
-      { type: 'fill', target: 'aria-ref=e5', label: '输入框「用户名」', value: 'wy', ok: true },
-      { type: 'click', target: 'aria-ref=e99', label: '链接「导出报表」', ok: true },
-      // 老会话（targetLabel 上线前）没有 label：ref 字符串无法机械映射 → NL（AI 编译从页面上下文重derive）
-      { type: 'click', target: 'aria-ref=e7', ok: true },
+      { type: 'click', target: 'aria-ref=e42', label: '按钮「保存」', validatedRoleLocator: 'button[name="保存"]', ok: true },
+      { type: 'fill', target: 'aria-ref=e5', label: '输入框「用户名」', validatedRoleLocator: 'textbox[name="用户名"]', value: 'wy', ok: true },
+      // label 在但无验证证明（老会话 / 验证未通过）→ 不凭 label 推导，回落 NL（AI 编译从页面上下文重derive）
+      { type: 'click', target: 'aria-ref=e7', label: '按钮「导出报表」', ok: true },
+      // 老会话（targetLabel 上线前）连 label 都没有
+      { type: 'click', target: 'aria-ref=e9', ok: true },
     ]);
     expect(steps).toHaveLength(4);
     expect(steps[0]!.compiled).toEqual([{ kind: 'click', locator: [{ strategy: 'role', value: 'button[name="保存"]' }] }]);
@@ -478,19 +479,18 @@ describe('trailToCaseSteps - 留痕升格用例步骤', () => {
     expect(steps[1]!.compiled).toEqual([
       { kind: 'fill', locator: [{ strategy: 'role', value: 'textbox[name="用户名"]' }], value: 'wy' },
     ]);
-    expect(steps[2]!.compiled).toEqual([{ kind: 'click', locator: [{ strategy: 'role', value: 'link[name="导出报表"]' }] }]);
+    expect(steps[1]!.instruction).toBe('在 输入框「用户名」 输入内容');
+    expect(steps[2]!.compiled).toBeNull();
+    expect(steps[2]!.instruction).toBe('点击 按钮「导出报表」');
     expect(steps[3]!.compiled).toBeNull();
-    expect(steps[3]!.instruction).toBe('点击 aria-ref=e7');
+    expect(steps[3]!.instruction).toBe('点击 aria-ref=e9');
   });
 
-  it('role 词表外/不可解析 label / 名字带引号 → 回落 NL（不编译垃圾定位器）', () => {
+  it('validatedRoleLocator 形状损坏（引号破坏 name 捕获 / 裸串 / 非字符串）→ 回落 NL', () => {
     const steps = trailToCaseSteps([
-      // svg/div 等落 tag 名的 label 不在词表 → NL
-      { type: 'click', target: 'aria-ref=e1', label: 'svg', ok: true },
-      // 名字含双引号会破坏回放侧 name 解析的正则 → NL
-      { type: 'click', target: 'aria-ref=e2', label: '按钮「保存"x」', ok: true },
-      // 不匹配「角色「名字」」形状（如含冒号说明）→ NL
-      { type: 'click', target: 'aria-ref=e3', label: '按钮', ok: true },
+      { type: 'click', target: 'aria-ref=e1', validatedRoleLocator: 'button[name="sa"ve"]', ok: true },
+      { type: 'click', target: 'aria-ref=e2', validatedRoleLocator: 'button', ok: true },
+      { type: 'fill', target: 'aria-ref=e3', validatedRoleLocator: 42 as never, value: 'x', ok: true },
     ]);
     expect(steps).toHaveLength(3);
     for (const s of steps) expect(s.compiled).toBeNull();

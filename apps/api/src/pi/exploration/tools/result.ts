@@ -19,16 +19,29 @@ export interface ToolDetails {
   /** Friendly descriptor of an aria-ref target, resolved from the live element (e.g. 按钮「保存」) —
    *  the raw ref is meaningless to humans; the detail page renders this in the target slot. Absent for CSS-selector targets. */
   targetLabel?: string;
+  /** Role locator (`button[name="保存"]`) whose unique match (count===1) was verified against the live page
+   *  at action time — the exploration-time execution proof that lets case promotion compile the step
+   *  mechanically instead of falling back to NL. Absent when unverified (frame refs, ambiguous/no match). */
+  validatedRoleLocator?: string;
 }
 
 /** Summary length cap: the trail is an audit aid, not a full log. */
 const SUMMARY_MAX = 200;
 
+/** Details with the optional target fields (omitted keys stay out of the JSON). */
+function detailsWith(summary: string, targetLabel?: string, validatedRoleLocator?: string): ToolDetails {
+  return {
+    summary: summary.slice(0, SUMMARY_MAX),
+    ...(targetLabel ? { targetLabel } : {}),
+    ...(validatedRoleLocator ? { validatedRoleLocator } : {}),
+  };
+}
+
 /** Success result (plain text). */
-export function toolOk(summary: string, text: string, targetLabel?: string): AgentToolResult<ToolDetails> {
+export function toolOk(summary: string, text: string, targetLabel?: string, validatedRoleLocator?: string): AgentToolResult<ToolDetails> {
   return {
     content: [{ type: 'text', text }],
-    details: { summary: summary.slice(0, SUMMARY_MAX), ...(targetLabel ? { targetLabel } : {}) },
+    details: detailsWith(summary, targetLabel, validatedRoleLocator),
   };
 }
 
@@ -49,10 +62,10 @@ export function toolOkImage(
 }
 
 /** Failure result (the summary states the failure reason — the detail page must show "why it failed"). */
-export function toolErr(summary: string, text: string, targetLabel?: string): AgentToolResult<ToolDetails> {
+export function toolErr(summary: string, text: string, targetLabel?: string, validatedRoleLocator?: string): AgentToolResult<ToolDetails> {
   return {
     content: [{ type: 'text', text }],
-    details: { summary: summary.slice(0, SUMMARY_MAX), ...(targetLabel ? { targetLabel } : {}) },
+    details: detailsWith(summary, targetLabel, validatedRoleLocator),
     isError: true,
   };
 }

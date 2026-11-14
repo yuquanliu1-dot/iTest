@@ -183,6 +183,10 @@ export interface ExplorationStep {
   /** Friendly descriptor of an aria-ref target (e.g. 按钮「保存」), resolved by the tool from the live element —
    *  the raw ref is meaningless to humans; the detail page and promote instructions render this instead. Absent for CSS targets and failed reads. */
   label?: string;
+  /** Exploration-time execution proof for the role-locator mapping (`button[name="保存"]` whose unique match
+   *  was verified via getByRole count===1 on the live page at action time). Its presence is the only license for
+   *  case promotion to compile the step mechanically; label without this proof keeps the NL fallback. */
+  validatedRoleLocator?: string;
   /** Result summary of a sql step (row count + first row); absent for other actions. */
   detail?: string;
   /** This step's result summary (plain language: what was seen / what changed / why it failed) —
@@ -256,30 +260,12 @@ export interface ExplorationCaseStep {
 const COORD_TARGET_RE = /^\(\d+,\d+\)$/;
 
 /**
- * aria-ref trail label (按钮「保存」) → replayable role locator. The ref string itself is dead in any fresh replay
- * browser (the ref store is per-snapshot page-instance runtime state), but the role+name read from the live element
- * at action time is durable semantics: the role strategy queries the live a11y tree — stateless, survives navigation,
- * and the replay resolver already parses the name form (locator-resolver.ts role branch).
- * Out-of-vocabulary word / unparseable label / name containing quotes or newlines → null (falls back to NL).
+ * Shape guard for the tool-validated role locator (`button[name="保存"]`): the replay resolver's role
+ * branch (locator-resolver.ts) parses exactly this form and turns it into getByRole(role, {name}).
+ * The value itself is produced (and execution-proven) by the tool layer at action time — promotion
+ * never derives one from the label: derived-but-unverified locators keep the NL fallback.
  */
-const ARIA_LABEL_WORD_TO_ROLE: Record<string, string> = {
-  按钮: 'button',
-  链接: 'link',
-  输入框: 'textbox',
-  文本域: 'textbox',
-  下拉框: 'combobox',
-  复选框: 'checkbox',
-  单选框: 'radio',
-};
-const ARIA_LABEL_RE = /^(按钮|链接|输入框|文本域|下拉框|复选框|单选框)「([^」]+)」$/;
-
-function roleLocatorFromLabel(label: string): { role: string; name: string } | null {
-  const m = label.match(ARIA_LABEL_RE);
-  const role = m ? ARIA_LABEL_WORD_TO_ROLE[m[1]!] : undefined;
-  const name = m?.[2];
-  if (!role || !name || /["\n]/.test(name)) return null;
-  return { role, name };
-}
+const VALIDATED_ROLE_LOCATOR_RE = /^[\w-]+\[name="[^"\n]*"\]$/;
 
 /** Action types skipped when promoting a case (evidence and observe/verdict bookkeeping — evidence stays on the detail page; the repro path excludes them). */
 const SKIP_CASE_STEP_TYPES = new Set([
@@ -301,8 +287,9 @@ const SKIP_CASE_STEP_TYPES = new Set([
  *    a fallback when the whole trail is unavailable (route side).
  *  - click/fill/navigate are fed one by one to mapAiActionsToCompiled (single-action arrays), reusing every safeguard of the solidify pipeline
  *    (unique selector / active-state classes / bare tags / Playwright proprietary syntax / credential placeholders); any hit drops that step back to NL.
- *  - click/fill on aria-ref targets with an action-time label (按钮「保存」) compile straight to a role locator instead —
- *    the durable distillation of what the ref pointed at (role+name); out-of-vocabulary/unparseable labels keep the NL fallback.
+ *  - click/fill on aria-ref targets compile straight to a role locator only when the trail carries the exploration-time
+ *    execution proof (validatedRoleLocator: getByRole count===1 verified on the live page at action time). A label without
+ *    the proof is derived, never executed — it keeps the NL fallback (AI compile re-derives from page context).
  *  - wait folds into the previous step's compiled tail (waitFor with an empty locator = sleep the full duration, same shape as the solidify pipeline).
  *  - press falls back to NL (the platform's press DSL is an element-level action with a locator; exploration's press is page-level keyboard).
  *  - sql/repo evidence and screenshot observation actions don't enter the case (evidence stays on the finding detail page).
@@ -311,7 +298,7 @@ const SKIP_CASE_STEP_TYPES = new Set([
  * instruction text reuses trailToSteps (the detail page shows the same view).
  */
 export function trailToCaseSteps(
-  trail: Array<{ type?: unknown; target?: unknown; ok?: unknown; detail?: unknown; label?: unknown; value?: unknown; ms?: unknown; key?: unknown }>,
+  trail: Array<{ type?: unknown; target?: unknown; ok?: unknown; detail?: unknown; label?: unknown; validatedRoleLocator?: unknown; value?: unknown; ms?: unknown; key?: unknown }>,
 ): ExplorationCaseStep[] {
   const out: ExplorationCaseStep[] = [];
   for (const raw of trail) {
@@ -328,13 +315,17 @@ export function trailToCaseSteps(
     const label = typeof o.label === 'string' && o.label.trim() ? o.label.trim() : undefined;
     const text = trailToSteps([{ type, target, ...(detail ? { detail } : {}), ...(label ? { label } : {}) }])[0]?.action;
     if (!text) continue;
-    // aria-ref targets: the ref string is dead in a fresh replay browser, but the action-time label (按钮「保存」)
-    // compiles straight to a role locator. Unparseable label / fill without value → falls through to the gate path
-    // (aria-ref is Playwright-proprietary syntax) → NL fallback, same as before.
-    if (label && target.startsWith('aria-ref=') && (type === 'click' || type === 'fill')) {
-      const loc = roleLocatorFromLabel(label);
-      if (loc && (type === 'click' || typeof o.value === 'string')) {
-        const locator = [{ strategy: 'role' as const, value: `${loc.role}[name="${loc.name}"]` }];
+    // aria-ref targets: the ref string is dead in a fresh replay browser, so compile mechanically only when the trail
+    // carries the exploration-time execution proof (validatedRoleLocator, count===1 verified at action time). A label
+    // without the proof — and fill without a value — falls through to the gate path (aria-ref is Playwright-proprietary
+    // syntax) → NL fallback.
+    if (target.startsWith('aria-ref=') && (type === 'click' || type === 'fill')) {
+      const vrl =
+        typeof o.validatedRoleLocator === 'string' && VALIDATED_ROLE_LOCATOR_RE.test(o.validatedRoleLocator)
+          ? o.validatedRoleLocator
+          : '';
+      if (vrl && (type === 'click' || typeof o.value === 'string')) {
+        const locator = [{ strategy: 'role' as const, value: vrl }];
         const compiled: StepAction[] =
           type === 'click' ? [{ kind: 'click', locator }] : [{ kind: 'fill', locator, value: o.value as string }];
         out.push({ instruction: text, compiled });

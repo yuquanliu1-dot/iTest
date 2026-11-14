@@ -410,6 +410,10 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
             // element — the raw ref means nothing on the detail page; label is rendered in the target slot instead.
             const label = (ev.result as { details?: { targetLabel?: unknown } } | undefined)?.details?.targetLabel;
             if (typeof label === 'string' && label.trim()) step.label = label.trim().slice(0, 60);
+            // Exploration-time execution proof for the role-locator mapping (count===1 on the live page at action
+            // time) — promotion compiles the step mechanically only when this marker is present; otherwise NL.
+            const vrl = (ev.result as { details?: { validatedRoleLocator?: unknown } } | undefined)?.details?.validatedRoleLocator;
+            if (typeof vrl === 'string' && vrl.trim()) step.validatedRoleLocator = vrl.trim().slice(0, 100);
             // The verbatim result of sql/repo forensics goes into the trail detail (used by trailToSteps' expected).
             // Only the part after the first line is taken: the first line is a header like "sql_probe（库）：N 行", already covered by outcome.
             if (ev.toolName === 'sql_probe' || ev.toolName === 'repo_read') {

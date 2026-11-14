@@ -109,19 +109,69 @@ function labelFromElementInfo(info: ElementInfo): string {
 }
 
 /**
- * Friendly descriptor for an aria-ref target, read from the live element (e.g. 按钮「保存」).
- * A raw ref like aria-ref=f16e5 means nothing to a human reading the session trail; this label
- * goes into the tool result details (targetLabel) and the runner lifts it into the trail step.
- * CSS-selector targets already read fine as-is — only refs get the lookup. Read failure (stale
- * ref before the action even runs) returns undefined and the trail keeps showing the raw ref.
+ * Chinese role word → playwright role, for building the role-locator value (`button[name="保存"]`)
+ * that case promotion compiles and the replay resolver parses (locator-resolver.ts role branch).
+ * Words outside this map (bare tag names like svg/div) have no trustworthy replayable role.
  */
-async function ariaRefLabel(page: ToolDeps['page'], target: string): Promise<string | undefined> {
-  if (!/^aria-ref=/.test(target)) return undefined;
+const ARIA_WORD_TO_ROLE: Record<string, string> = {
+  按钮: 'button',
+  链接: 'link',
+  输入框: 'textbox',
+  文本域: 'textbox',
+  下拉框: 'combobox',
+  复选框: 'checkbox',
+  单选框: 'radio',
+};
+
+/** ElementInfo → role-locator ingredients. Quotes/newlines in the name are rejected: `"` would end the
+ * replay resolver's name-capture regex early (parsed name ≠ validated name → the proof would not transfer). */
+function roleLocatorInfoOf(info: ElementInfo): { role: string; name: string } | null {
+  const role = ARIA_WORD_TO_ROLE[roleWordOf(info)];
+  const name = accessibleNameOf(info);
+  if (!role || !name || /["\n]/.test(name)) return null;
+  return { role, name };
+}
+
+/**
+ * Exploration-time execution proof for the role-locator mapping: after reading the element, resolve
+ * `getByRole(role, { name })` on the live page — the exact call shape the replay resolver uses
+ * (substring + case-insensitive, no exact option) — and require a unique match (count === 1).
+ * When it passes, the recorded value is known to resolve to exactly one element on a page of this
+ * shape, which is what lets promotion compile the step mechanically instead of falling back to NL.
+ * Frame-scoped refs (`f1e32`) are skipped: getByRole on the page object only sees the main frame,
+ * so a "unique match" there proves nothing about the frame the ref actually pointed into.
+ */
+async function validatedRoleLocatorOf(page: ToolDeps['page'], target: string, info: ElementInfo): Promise<string | undefined> {
+  if (!/^aria-ref=/.test(target) || /^aria-ref=f\d/.test(target)) return undefined;
+  const loc = roleLocatorInfoOf(info);
+  if (!loc) return undefined;
   try {
-    const info = await page.locator(target).first().evaluate(readElementInfo());
-    return labelFromElementInfo(info);
+    if ((await page.getByRole(loc.role as never, { name: loc.name }).count()) !== 1) return undefined;
+    return `${loc.role}[name="${loc.name}"]`;
   } catch {
     return undefined;
+  }
+}
+
+/**
+ * Friendly descriptor + validated role locator for an aria-ref target, read from the live element.
+ * A raw ref like aria-ref=f16e5 means nothing to a human reading the session trail; the label goes
+ * into the tool result details (targetLabel) and the runner lifts it into the trail step, while the
+ * validated locator (when count===1 on the live page) rides along as validatedRoleLocator — the
+ * promotion-side mechanical-compile proof. CSS-selector targets already read fine as-is — only refs
+ * get the lookup. Read failure (stale ref before the action even runs) returns an empty meta and the
+ * trail keeps showing the raw ref.
+ */
+async function ariaRefMeta(page: ToolDeps['page'], target: string): Promise<{ label?: string; validatedRoleLocator?: string }> {
+  if (!/^aria-ref=/.test(target)) return {};
+  try {
+    const info = await page.locator(target).first().evaluate(readElementInfo());
+    return {
+      label: labelFromElementInfo(info),
+      validatedRoleLocator: await validatedRoleLocatorOf(page, target, info),
+    };
+  } catch {
+    return {};
   }
 }
 
@@ -186,11 +236,13 @@ export function createClickTool(deps: ToolDeps) {
       // The same read also yields the friendly target label for aria-ref targets (zero extra roundtrip).
       let targetText = '';
       let label: string | undefined;
+      let validatedRoleLocator: string | undefined;
       try {
         const info = await deps.page.locator(target).first().evaluate(readElementInfo());
         targetText = [info?.gateText ?? info?.text, info?.placeholder, info?.value, target].filter(Boolean).join(' ');
         if (/^aria-ref=/.test(target)) {
           label = labelFromElementInfo(info);
+          validatedRoleLocator = await validatedRoleLocatorOf(deps.page, target, info);
         }
       } catch {
         targetText = target;
@@ -201,6 +253,7 @@ export function createClickTool(deps: ToolDeps) {
           `破坏性操作被拒（${reason}）`,
           `click ${targetText.slice(0, 60)}: error 该目标被平台判为破坏性/不可逆操作（${reason}），已机械拒收。不要重试或改写措辞绕过；改为 report_finding 描述该入口的风险与缺失的确认机制。`,
           label,
+          validatedRoleLocator,
         );
       }
       try {
@@ -210,6 +263,7 @@ export function createClickTool(deps: ToolDeps) {
           `已点击，当前页面 ${deps.page.url()}`,
           `click ${target}: ok（当前 URL：${deps.page.url()}）。先 observe 确认页面变化。`,
           label,
+          validatedRoleLocator,
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -217,6 +271,7 @@ export function createClickTool(deps: ToolDeps) {
           `点击失败：${msg.slice(0, 120)}`,
           `click ${target}: error ${msg.slice(0, 200)}。先 observe 核对当前页面（弹窗/跳转/加载中都会让目标消失）。`,
           label,
+          validatedRoleLocator,
         );
       }
     },
@@ -253,8 +308,10 @@ export function createFillTool(deps: ToolDeps) {
         return toolErr(`凭据缺失：${err.message.slice(0, 120)}`, `fill ${target}: error ${err.message}`);
       }
       const substituted = realValue !== rawValue;
-      // Friendly label for aria-ref targets (one lookup, before the fill; CSS selectors read fine as-is).
-      const label = await ariaRefLabel(deps.page, target);
+      // Friendly label + validated role locator for aria-ref targets (one lookup, before the fill; CSS selectors read fine as-is).
+      const meta = await ariaRefMeta(deps.page, target);
+      const label = meta.label;
+      const validatedRoleLocator = meta.validatedRoleLocator;
       try {
         const loc = deps.page.locator(target).first();
         await loc.fill('', { timeout: 5000 });
@@ -277,6 +334,7 @@ export function createFillTool(deps: ToolDeps) {
             '回读值与目标不一致',
             `fill ${target}: ${tail}先 observe 核对目标框是否正确，必要时换 selector 重填。`,
             label,
+            validatedRoleLocator,
           );
         }
         await settleAfterAction(deps.page);
@@ -284,6 +342,7 @@ export function createFillTool(deps: ToolDeps) {
           substituted ? '已填入（占位符已替换）' : '已填入',
           `fill ${target}: ok（已填入${substituted ? '（占位符已替换）' : ''}）。`,
           label,
+          validatedRoleLocator,
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -291,6 +350,7 @@ export function createFillTool(deps: ToolDeps) {
           `填写失败：${msg.slice(0, 120)}`,
           `fill ${target}: error ${msg.slice(0, 200)}。先 observe 核对当前页面与元素清单。`,
           label,
+          validatedRoleLocator,
         );
       }
     },
@@ -446,8 +506,9 @@ export function createWaitTool(deps: ToolDeps) {
           }
           await deps.page.locator(sel).first().waitFor({ state: 'visible', timeout: 5000 });
           // Label read only after the wait succeeded: the point of wait is that the element may not exist yet —
-          // reading before would stall the label lookup instead of waiting for the element.
-          const label = await ariaRefLabel(deps.page, sel);
+          // reading before would stall the label lookup instead of waiting for the element. (No role-locator
+          // validation here: wait is bookkeeping, not a promotion-relevant action.)
+          const { label } = await ariaRefMeta(deps.page, sel);
           return toolOk(`元素已可见：${sel}`, `wait ${sel}: ok（元素已可见）。`, label);
         }
         const ms = Math.min(5000, Math.max(100, Math.round(params.ms ?? 1000)));
