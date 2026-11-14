@@ -2,8 +2,13 @@
  * Per-thread assistant browser channel for in-chat case authoring.
  * Bootstrap mirrors the exploration runner (env resolve → login cache → context storageState →
  * vision probe → live view) but the browser lives across turns with a 10-min idle TTL instead
- * of a single-run finally close. Tool factories capture `deps` by reference: bootstrap mutates
- * the same object in place, so mounted tools start working after the first ensure().
+ * of a single-run finally close.
+ *
+ * Deps contract: tool factories capture `deps` by reference and bootstrap mutates the same
+ * object in place. Callers that hold a deps object (the native toolset) MUST pass that same
+ * object on every ensureAssistantBrowser call — after an idle-TTL drop the next ensure
+ * re-bootstraps into that same captured object. The shell ensure builds itself (no deps arg)
+ * is for direct/test use.
  */
 import type { Browser, Page } from 'playwright-core';
 import { chromium } from 'playwright-core';
@@ -48,7 +53,7 @@ export function noteTrail(threadId: string, entry: AssistantTrailEntry): void {
   bumpIdle(threadId);
 }
 export function trailSnapshot(threadId: string): AssistantTrailEntry[] {
-  return channels.get(threadId)?.trail ?? [];
+  return channels.get(threadId)?.trail.slice() ?? [];
 }
 export function setDestructiveAllowed(threadId: string, v: boolean): void {
   const ch = channels.get(threadId);
@@ -60,18 +65,32 @@ function liveUrlOf(threadId: string, key: string): string {
   return `/api/assistant/threads/${threadId}/live/${key}`;
 }
 
-/** ensure 会话依赖 ready；自举失败时清理半开通道（不留 null-page 僵尸）。 */
-export async function ensureAssistantBrowser(ctx: SpaceToolsContext): Promise<ToolDeps> {
+/** Initial deps shape before bootstrap fills it in place: null page marks "needs bootstrap"; onFatal drops the channel. */
+function createShellDeps(threadId: string): ToolDeps {
+  return {
+    page: null as unknown as Page,
+    vision: true,
+    scopeOrigins: [],
+    allowDestructive: false,
+    onFatal: (_err: Error) => { void dropChannel(threadId); },
+  };
+}
+
+/**
+ * Ensure the thread's browser deps are ready; a failed bootstrap cleans up the half-open
+ * channel (no null-page zombies). Pass the deps object your tools captured to have bootstrap
+ * fill that same object in place (see the file-header deps contract).
+ *
+ * No in-flight bootstrap guard, by design: one pi agent loop runs per thread and its tools
+ * execute under executionMode 'sequential', so concurrent ensures on one thread cannot
+ * happen; cross-replica concurrency is gated by the Redis thread-run lock. A future consumer
+ * running tools non-sequentially must add its own guard — do not silently assume this is safe.
+ */
+export async function ensureAssistantBrowser(ctx: SpaceToolsContext, deps?: ToolDeps): Promise<ToolDeps> {
   let ch = channels.get(ctx.threadId);
   if (!ch) {
     ch = {
-      deps: {
-        page: null as unknown as Page,
-        vision: true,
-        scopeOrigins: [],
-        allowDestructive: false,
-        onFatal: (_err: Error) => { void dropChannel(ctx.threadId); },
-      },
+      deps: deps ?? createShellDeps(ctx.threadId),
       envCtx: null, browser: null, live: null, trail: [], idleTimer: null,
     };
     channels.set(ctx.threadId, ch);
@@ -116,7 +135,7 @@ async function bootstrapInto(ch: AssistantChannel, ctx: SpaceToolsContext): Prom
   if (visionProbe) logger.warn({ threadId: ctx.threadId, reason: visionProbe }, 'assistant browser vision probe failed; text-only mode');
   ch.live = registerLiveView(`assistant:${ctx.threadId}`);
   ch.live.setPage(page);
-  ctx.emit({ type: 'browser_live', phase: 'start', liveUrl: liveUrlOf(ctx.threadId, ch.live.key), seq: Date.now() });
+  ctx.emit({ type: 'browser_live', phase: 'start', liveUrl: liveUrlOf(ctx.threadId, ch.live.key) });
 }
 
 function bumpIdle(threadId: string): void {
