@@ -370,6 +370,36 @@ describe('探索 runner pi 链路', () => {
     expect(newContextCalls[0]?.viewport).toEqual({ width: 1280, height: 800 });
   }, 30000);
 
+  it('工具结果带 targetLabel → 留痕 label 落库（详情页把裸 aria-ref 换成人话）', async () => {
+    const sessionId = await insertSession();
+    const kickoffLen = promptCalls.length;
+    promptDriver.fn = async () => {
+      // Kickoff round only: the model stops without finish → the nudge fires, but the replayed click would duplicate the trail.
+      if (promptCalls.length > kickoffLen + 1) return;
+      emit({ type: 'tool_execution_start', toolCallId: 't1', toolName: 'click', args: { target: 'aria-ref=e42' } });
+      emit({
+        type: 'tool_execution_end',
+        toolCallId: 't1',
+        toolName: 'click',
+        isError: false,
+        result: { content: [{ type: 'text', text: 'click aria-ref=e42: ok' }], details: { summary: '已点击', targetLabel: '按钮「登录」' } },
+      });
+      emit({
+        type: 'message_end',
+        message: { role: 'assistant', content: [{ type: 'text', text: '完成。' }], usage: { input: 1, output: 1 } },
+      });
+    };
+
+    await runExplorationSession({ sessionId });
+
+    const row = await pool.query(`SELECT actions_trail FROM exploration_sessions WHERE id=$1`, [sessionId]);
+    const trail = (row.rows[0]!.actions_trail ?? []) as Array<{ type: string; target: string; label?: string; outcome?: string }>;
+    expect(trail).toHaveLength(1);
+    expect(trail[0]!.target).toBe('aria-ref=e42');
+    expect(trail[0]!.label).toBe('按钮「登录」');
+    expect(trail[0]!.outcome).toBe('已点击');
+  }, 30000);
+
   it('工具调用探针不过 → 立即 failed + 可行动报错，不开浏览器不进 pi 会话', async () => {
     const sessionId = await insertSession();
     const launchesBefore = launchCalls.length;

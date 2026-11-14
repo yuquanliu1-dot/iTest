@@ -16,14 +16,20 @@ import type { AgentToolResult } from '@earendil-works/pi-coding-agent';
 /** Trail-summary payload inside a tool result (details field). */
 export interface ToolDetails {
   summary: string;
+  /** Friendly descriptor of an aria-ref target, resolved from the live element (e.g. 按钮「保存」) —
+   *  the raw ref is meaningless to humans; the detail page renders this in the target slot. Absent for CSS-selector targets. */
+  targetLabel?: string;
 }
 
 /** Summary length cap: the trail is an audit aid, not a full log. */
 const SUMMARY_MAX = 200;
 
 /** Success result (plain text). */
-export function toolOk(summary: string, text: string): AgentToolResult<ToolDetails> {
-  return { content: [{ type: 'text', text }], details: { summary: summary.slice(0, SUMMARY_MAX) } };
+export function toolOk(summary: string, text: string, targetLabel?: string): AgentToolResult<ToolDetails> {
+  return {
+    content: [{ type: 'text', text }],
+    details: { summary: summary.slice(0, SUMMARY_MAX), ...(targetLabel ? { targetLabel } : {}) },
+  };
 }
 
 /** Success result (text + image block). */
@@ -43,10 +49,10 @@ export function toolOkImage(
 }
 
 /** Failure result (the summary states the failure reason — the detail page must show "why it failed"). */
-export function toolErr(summary: string, text: string): AgentToolResult<ToolDetails> {
+export function toolErr(summary: string, text: string, targetLabel?: string): AgentToolResult<ToolDetails> {
   return {
     content: [{ type: 'text', text }],
-    details: { summary: summary.slice(0, SUMMARY_MAX) },
+    details: { summary: summary.slice(0, SUMMARY_MAX), ...(targetLabel ? { targetLabel } : {}) },
     isError: true,
   };
 }

@@ -558,6 +558,54 @@ describe('pi 探索工具层', () => {
   }, 20000);
 });
 
+describe('aria-ref 友好标签（targetLabel → 留痕 label）', () => {
+  it('click aria-ref → details.targetLabel 带中文角色+可见名；CSS target 不产生 label', async () => {
+    const { createClickTool } = await import('../src/pi/exploration/tools/browser.js');
+    const fake = makeFakePage({
+      locatorEvaluateResult: { tag: 'button', text: '保存', placeholder: '', value: '', ariaLabel: '' },
+    });
+    const tool = createClickTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+
+    const r = await tool.execute('c1', { target: 'aria-ref=e7' });
+    expect(r.isError).toBeFalsy();
+    expect((r.details as { targetLabel?: string }).targetLabel).toBe('按钮「保存」');
+
+    const css = await tool.execute('c2', { target: '#save-btn' });
+    expect(css.isError).toBeFalsy();
+    expect((css.details as { targetLabel?: string }).targetLabel).toBeUndefined();
+  }, 20000);
+
+  it('aria-label 优先于可见文本；点击失败（stale ref 超时）也带上 label', async () => {
+    const { createClickTool } = await import('../src/pi/exploration/tools/browser.js');
+    const stale = makeFakePage({
+      locatorEvaluateResult: { tag: 'button', text: '旧文案', placeholder: '', value: '', ariaLabel: '导出报表' },
+      clickError: new Error('Timeout 5000ms exceeded waiting for locator("aria-ref=e99")'),
+    });
+    const tool = createClickTool({ page: stale.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+    const r = await tool.execute('c1', { target: 'aria-ref=e99' });
+    expect(r.isError).toBe(true);
+    expect((r.details as { targetLabel?: string }).targetLabel).toBe('按钮「导出报表」');
+  }, 20000);
+
+  it('fill aria-ref → placeholder 命中输入框角色标签；非 aria target 不查元素', async () => {
+    const { createFillTool } = await import('../src/pi/exploration/tools/browser.js');
+    const fake = makeFakePage({
+      inputValue: 'wy',
+      locatorEvaluateResult: { tag: 'input', text: '', placeholder: '用户名', ariaLabel: '' },
+    });
+    const fill = createFillTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+    const r = await fill.execute('f1', { target: 'aria-ref=e5', value: 'wy' });
+    expect(r.isError).toBeFalsy();
+    expect((r.details as { targetLabel?: string }).targetLabel).toBe('输入框「用户名」');
+
+    const css = makeFakePage({ inputValue: 'wy' });
+    const fill2 = createFillTool({ page: css.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+    const r2 = await fill2.execute('f2', { target: '#user', value: 'wy' });
+    expect(r2.isError).toBeFalsy();
+    expect((r2.details as { targetLabel?: string }).targetLabel).toBeUndefined();
+  }, 20000);
+});
+
 describe('observe 语义树 + aria-ref 直点', () => {
   it('observe 返回语义树段：含 [ref=eN] 与 aria-ref 用法提示', async () => {
     const { createObserveTool } = await import('../src/pi/exploration/tools/observe.js');

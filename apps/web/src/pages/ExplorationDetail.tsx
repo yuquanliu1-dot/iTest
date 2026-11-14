@@ -263,8 +263,16 @@ export default function ExplorationDetail() {
               >
                 {t(`explorations:actionTypes.${s.type}`, { defaultValue: s.type })}
               </span>
-              {/* No empty placeholder when target is "-" (actions without a locate target, like observe/in-page scripts) */}
-              {s.target && s.target !== '-' ? (
+              {/* Friendly descriptor for aria-ref targets (label, resolved from the live element by the tool layer);
+                  the raw ref rides along in muted mono for matching against the observe snapshot. */}
+              {s.label ? (
+                <span className="break-words flex-1 min-w-0" style={{ color: 'var(--foreground)' }}>
+                  {s.label}
+                  <span className="font-mono text-[11px] break-all ml-1.5" style={{ color: 'var(--muted-foreground)' }}>
+                    {s.target}
+                  </span>
+                </span>
+              ) : s.target && s.target !== '-' ? (
                 <span className="font-mono break-all flex-1" style={{ color: 'var(--foreground)' }}>
                   {s.target}
                 </span>

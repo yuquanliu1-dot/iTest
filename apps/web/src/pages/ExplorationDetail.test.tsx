@@ -131,6 +131,25 @@ describe('ExplorationDetail 会话过程', () => {
     expect(dashes).toHaveLength(0);
   });
 
+  it('aria-ref 目标带 label → 渲染友好描述，裸 ref 以弱化样式跟在后面', async () => {
+    explorationGet.mockResolvedValue({
+      ...session,
+      steps: [
+        { type: 'click', target: 'aria-ref=f16e5', label: '按钮「保存」', ok: true },
+        { type: 'click', target: '#del', ok: true },
+      ],
+    });
+    renderDetail();
+    await waitFor(() => expect(screen.getByText('会话过程')).toBeTruthy());
+
+    expect(screen.getByText('按钮「保存」')).toBeTruthy();
+    expect(screen.getByText('aria-ref=f16e5')).toBeTruthy();
+    // CSS targets (no label) render raw as before
+    expect(screen.getByText('#del')).toBeTruthy();
+    const labelled = screen.getByText('按钮「保存」').closest('span')!;
+    expect(labelled.textContent).toContain('aria-ref=f16e5');
+  });
+
   it('并排布局契约：画面高度自适应回报后会话过程卡跟随（300+2 边框）、两窗等宽（各 1fr）', async () => {
     renderDetail();
     await waitFor(() => expect(explorationGet).toHaveBeenCalled());

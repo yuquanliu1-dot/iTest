@@ -37,6 +37,42 @@ function brittleReject(tool: string, sel: string, reason: string): string {
   return `${tool} ${sel}: error 脆弱 selector 被拒（${reason}）。改用元素清单里给出的 selector。`;
 }
 
+/** Tag → Chinese role word for the friendly target label (unmapped tags fall back to the tag name itself). */
+const ROLE_ZH: Record<string, string> = {
+  button: '按钮',
+  a: '链接',
+  input: '输入框',
+  textarea: '文本域',
+  select: '下拉框',
+};
+
+/**
+ * Friendly descriptor for an aria-ref target, read from the live element (e.g. 按钮「保存」).
+ * A raw ref like aria-ref=f16e5 means nothing to a human reading the session trail; this label
+ * goes into the tool result details (targetLabel) and the runner lifts it into the trail step.
+ * CSS-selector targets already read fine as-is — only refs get the lookup. Read failure (stale
+ * ref before the action even runs) returns undefined and the trail keeps showing the raw ref.
+ */
+async function ariaRefLabel(page: ToolDeps['page'], target: string): Promise<string | undefined> {
+  if (!/^aria-ref=/.test(target)) return undefined;
+  try {
+    const info = await page
+      .locator(target)
+      .first()
+      .evaluate((el) => ({
+        tag: el.tagName.toLowerCase(),
+        text: ((el as HTMLElement).innerText || el.textContent || '').trim().slice(0, 30),
+        label: el.getAttribute('aria-label') ?? '',
+        placeholder: el.getAttribute('placeholder') ?? '',
+      }));
+    const role = ROLE_ZH[info.tag] ?? info.tag;
+    const name = info.label || info.placeholder || info.text;
+    return name ? `${role}「${name}」` : role;
+  } catch {
+    return undefined;
+  }
+}
+
 export function createNavigateTool(deps: ToolDeps) {
   return defineTool({
     name: 'navigate',
@@ -95,17 +131,26 @@ export function createClickTool(deps: ToolDeps) {
       }
       // Destructive gate: visible-text judgment (text+placeholder+value+selector concatenated; when the element
       // cannot be read, the selector string still participates — same rule as legacy). An unreadable judgment does not misfire (passes).
+      // The same read also yields the friendly target label for aria-ref targets (zero extra roundtrip).
       let targetText = '';
+      let label: string | undefined;
       try {
         const info = await deps.page
           .locator(target)
           .first()
           .evaluate((el) => ({
+            tag: el.tagName.toLowerCase(),
             text: (el.textContent ?? '').trim().slice(0, 80),
             placeholder: el.getAttribute('placeholder') ?? '',
             value: (el as HTMLInputElement).value?.slice(0, 80) ?? '',
+            ariaLabel: el.getAttribute('aria-label') ?? '',
           }));
         targetText = [info?.text, info?.placeholder, info?.value, target].filter(Boolean).join(' ');
+        if (/^aria-ref=/.test(target)) {
+          const role = ROLE_ZH[info.tag] ?? info.tag;
+          const name = info.ariaLabel || info.placeholder || info.text;
+          label = name ? `${role}「${name.slice(0, 30)}」` : role;
+        }
       } catch {
         targetText = target;
       }
@@ -114,6 +159,7 @@ export function createClickTool(deps: ToolDeps) {
         return toolErr(
           `破坏性操作被拒（${reason}）`,
           `click ${targetText.slice(0, 60)}: error 该目标被平台判为破坏性/不可逆操作（${reason}），已机械拒收。不要重试或改写措辞绕过；改为 report_finding 描述该入口的风险与缺失的确认机制。`,
+          label,
         );
       }
       try {
@@ -122,12 +168,14 @@ export function createClickTool(deps: ToolDeps) {
         return toolOk(
           `已点击，当前页面 ${deps.page.url()}`,
           `click ${target}: ok（当前 URL：${deps.page.url()}）。先 observe 确认页面变化。`,
+          label,
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         return toolErr(
           `点击失败：${msg.slice(0, 120)}`,
           `click ${target}: error ${msg.slice(0, 200)}。先 observe 核对当前页面（弹窗/跳转/加载中都会让目标消失）。`,
+          label,
         );
       }
     },
@@ -164,6 +212,8 @@ export function createFillTool(deps: ToolDeps) {
         return toolErr(`凭据缺失：${err.message.slice(0, 120)}`, `fill ${target}: error ${err.message}`);
       }
       const substituted = realValue !== rawValue;
+      // Friendly label for aria-ref targets (one lookup, before the fill; CSS selectors read fine as-is).
+      const label = await ariaRefLabel(deps.page, target);
       try {
         const loc = deps.page.locator(target).first();
         await loc.fill('', { timeout: 5000 });
@@ -185,18 +235,21 @@ export function createFillTool(deps: ToolDeps) {
           return toolErr(
             '回读值与目标不一致',
             `fill ${target}: ${tail}先 observe 核对目标框是否正确，必要时换 selector 重填。`,
+            label,
           );
         }
         await settleAfterAction(deps.page);
         return toolOk(
           substituted ? '已填入（占位符已替换）' : '已填入',
           `fill ${target}: ok（已填入${substituted ? '（占位符已替换）' : ''}）。`,
+          label,
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
         return toolErr(
           `填写失败：${msg.slice(0, 120)}`,
           `fill ${target}: error ${msg.slice(0, 200)}。先 observe 核对当前页面与元素清单。`,
+          label,
         );
       }
     },
@@ -249,11 +302,22 @@ export function createSelectTool(deps: ToolDeps) {
       }
       const loc = deps.page.locator(target).first();
       try {
-        const tag = await loc.evaluate((el) => el.tagName.toLowerCase());
-        if (tag !== 'select') {
+        const info = await loc.evaluate((el) => ({
+          tag: el.tagName.toLowerCase(),
+          text: ((el as HTMLElement).innerText || el.textContent || '').trim().slice(0, 30),
+          ariaLabel: el.getAttribute('aria-label') ?? '',
+        }));
+        let label: string | undefined;
+        if (/^aria-ref=/.test(target)) {
+          const role = ROLE_ZH[info.tag] ?? info.tag;
+          const name = info.ariaLabel || info.text;
+          label = name ? `${role}「${name}」` : role;
+        }
+        if (info.tag !== 'select') {
           return toolErr(
-            `目标不是原生 <select>（是 ${tag}）`,
-            `select ${target}: error 目标不是原生 <select>（是 ${tag}）。组件库自绘下拉请用 click 展开、再 click 点选选项。`,
+            `目标不是原生 <select>（是 ${info.tag}）`,
+            `select ${target}: error 目标不是原生 <select>（是 ${info.tag}）。组件库自绘下拉请用 click 展开、再 click 点选选项。`,
+            label,
           );
         }
         // Try selecting by value first; on failure fall back to visible text (what the model gives is usually UI copy).
@@ -266,6 +330,7 @@ export function createSelectTool(deps: ToolDeps) {
         return toolOk(
           `已选「${value.slice(0, 40)}」`,
           `select ${target}: ok（已选「${value.slice(0, 60)}」）。先 observe 确认联动结果。`,
+          label,
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -348,7 +413,10 @@ export function createWaitTool(deps: ToolDeps) {
             return toolErr(`脆弱 selector 被拒（${brittle}）`, brittleReject('wait', sel, brittle));
           }
           await deps.page.locator(sel).first().waitFor({ state: 'visible', timeout: 5000 });
-          return toolOk(`元素已可见：${sel}`, `wait ${sel}: ok（元素已可见）。`);
+          // Label read only after the wait succeeded: the point of wait is that the element may not exist yet —
+          // reading before would stall the label lookup instead of waiting for the element.
+          const label = await ariaRefLabel(deps.page, sel);
+          return toolOk(`元素已可见：${sel}`, `wait ${sel}: ok（元素已可见）。`, label);
         }
         const ms = Math.min(5000, Math.max(100, Math.round(params.ms ?? 1000)));
         await deps.page.waitForTimeout(ms);

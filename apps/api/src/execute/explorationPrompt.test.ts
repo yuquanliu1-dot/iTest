@@ -464,6 +464,17 @@ describe('trailToCaseSteps - 留痕升格用例步骤', () => {
     expect(steps[1]!.instruction).toBe('在 aria-ref=f1e32 输入内容');
   });
 
+  it('带 label 的 aria-ref 条目 → instruction 用友好描述（AI 编译拿到的 NL 可读），机械映射同样拒绝', () => {
+    const steps = trailToCaseSteps([
+      { type: 'click', target: 'aria-ref=e42', label: '按钮「保存」', ok: true },
+      { type: 'fill', target: 'aria-ref=e5', label: '输入框「用户名」', value: 'wy', ok: true },
+    ]);
+    expect(steps).toHaveLength(2);
+    for (const s of steps) expect(s.compiled).toBeNull();
+    expect(steps[0]!.instruction).toBe('点击 按钮「保存」');
+    expect(steps[1]!.instruction).toBe('在 输入框「用户名」 输入内容');
+  });
+
   it('press 回落 NL（页面级键盘无对应 DSL）；instruction 带真实键名', () => {
     const steps = trailToCaseSteps([{ type: 'press', target: 'Enter', key: 'Enter', ok: true }]);
     expect(steps).toEqual([{ instruction: '按键 Enter', compiled: null }]);

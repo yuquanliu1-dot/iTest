@@ -180,6 +180,9 @@ export interface ExplorationStep {
   type: string;
   target: string;
   ok: boolean;
+  /** Friendly descriptor of an aria-ref target (e.g. 按钮「保存」), resolved by the tool from the live element —
+   *  the raw ref is meaningless to humans; the detail page and promote instructions render this instead. Absent for CSS targets and failed reads. */
+  label?: string;
   /** Result summary of a sql step (row count + first row); absent for other actions. */
   detail?: string;
   /** This step's result summary (plain language: what was seen / what changed / why it failed) —
@@ -215,16 +218,17 @@ export function mergeExplorationTrails(
 }
 
 /** Action trail → repro-step text: the platform's own recorded action sequence = ground truth (the model's imagined steps can't be trusted).
- *  Case promotion and detail display share this one definition. */
-export function trailToSteps(trail: Array<{ type?: unknown; target?: unknown; detail?: unknown }>): ExplorationReproStep[] {
+ *  Case promotion and detail display share this one definition. label (the friendly aria-ref descriptor) reads better than the raw ref in both. */
+export function trailToSteps(trail: Array<{ type?: unknown; target?: unknown; detail?: unknown; label?: unknown }>): ExplorationReproStep[] {
   const steps: ExplorationReproStep[] = [];
   for (const a of trail) {
     const type = typeof a.type === 'string' ? a.type : '';
     const target = typeof a.target === 'string' ? a.target : '';
+    const label = typeof a.label === 'string' && a.label.trim() ? a.label.trim() : '';
     const detail = typeof a.detail === 'string' ? a.detail : '';
     switch (type) {
-      case 'click': steps.push({ action: `点击 ${target}` }); break;
-      case 'fill': steps.push({ action: `在 ${target} 输入内容` }); break;
+      case 'click': steps.push({ action: `点击 ${label || target}` }); break;
+      case 'fill': steps.push({ action: `在 ${label || target} 输入内容` }); break;
       case 'press': steps.push({ action: `按键 ${target}` }); break;
       case 'wait': steps.push({ action: `等待 ${target} 毫秒` }); break;
       case 'navigate': steps.push({ action: `访问 ${target}` }); break;
@@ -279,7 +283,7 @@ const SKIP_CASE_STEP_TYPES = new Set([
  * instruction text reuses trailToSteps (the detail page shows the same view).
  */
 export function trailToCaseSteps(
-  trail: Array<{ type?: unknown; target?: unknown; ok?: unknown; detail?: unknown; value?: unknown; ms?: unknown; key?: unknown }>,
+  trail: Array<{ type?: unknown; target?: unknown; ok?: unknown; detail?: unknown; label?: unknown; value?: unknown; ms?: unknown; key?: unknown }>,
 ): ExplorationCaseStep[] {
   const out: ExplorationCaseStep[] = [];
   for (const raw of trail) {
@@ -293,7 +297,8 @@ export function trailToCaseSteps(
     // the repro path only needs actions that change page state.
     if (SKIP_CASE_STEP_TYPES.has(type)) continue;
     const detail = typeof o.detail === 'string' && o.detail ? o.detail : undefined;
-    const text = trailToSteps([{ type, target, ...(detail ? { detail } : {}) }])[0]?.action;
+    const label = typeof o.label === 'string' && o.label.trim() ? o.label.trim() : undefined;
+    const text = trailToSteps([{ type, target, ...(detail ? { detail } : {}), ...(label ? { label } : {}) }])[0]?.action;
     if (!text) continue;
     // Build single-action arrays one by one for the mechanical mapping; coordinate-shaped targets / fill missing value (legacy session data) aren't fed — fall back directly.
     let action: AiAction | null = null;

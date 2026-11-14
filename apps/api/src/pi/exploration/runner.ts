@@ -406,6 +406,10 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
             // Result summary (produced at the tool layer): what this step "saw / changed into / why it failed" —
             // without it, steps like observe/screenshot/in-page scripts in the "session process" show only target="-" and users see no value.
             step.outcome = readToolSummary(ev.result) ?? (ev.isError ? fallbackFailureReason(ev.result) : undefined);
+            // Friendly descriptor of an aria-ref target (e.g. 按钮「保存」), resolved by the tool from the live
+            // element — the raw ref means nothing on the detail page; label is rendered in the target slot instead.
+            const label = (ev.result as { details?: { targetLabel?: unknown } } | undefined)?.details?.targetLabel;
+            if (typeof label === 'string' && label.trim()) step.label = label.trim().slice(0, 60);
             // The verbatim result of sql/repo forensics goes into the trail detail (used by trailToSteps' expected).
             // Only the part after the first line is taken: the first line is a header like "sql_probe（库）：N 行", already covered by outcome.
             if (ev.toolName === 'sql_probe' || ev.toolName === 'repo_read') {

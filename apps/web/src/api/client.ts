@@ -1179,6 +1179,8 @@ export interface ExplorationStep {
   type: string;
   target: string;
   ok: boolean;
+  /** Friendly descriptor of an aria-ref target (e.g. 按钮「保存」) — rendered instead of the raw ref, which is meaningless to humans. */
+  label?: string;
   /** Result summary of a sql step (row count + first row). */
   detail?: string;
   /** Result summary of this step (plain language: what was seen / what changed / why it failed) — the body of the "session process" list. */
