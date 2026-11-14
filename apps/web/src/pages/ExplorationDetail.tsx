@@ -43,6 +43,31 @@ function pathOf(u: string): string {
 }
 
 /**
+ * Finding-description section markers: the model writes the prompt's reporting vocabulary
+ * (现象：/预期：/实际：/证据：/影响：…) as run-in text — split them into labeled blocks so the card
+ * reads as structured fields instead of a wall of text. Marker must sit at a sentence boundary
+ * (start / punctuation / whitespace) followed by a colon. Labels are model-output vocabulary,
+ * not UI copy — no i18n. Descriptions without any markers fall back to plain paragraphs.
+ */
+const FINDING_SECTION_RE = /(?:^|[。；;！!?\s])(现象|预期|期望|实际|证据|影响|复现步骤|复现|建议|结论|风险)[:：]/g;
+
+function parseFindingSections(description: string): Array<{ label: string | null; text: string }> {
+  const out: Array<{ label: string | null; text: string }> = [];
+  let cursor = 0;
+  let label: string | null = null;
+  for (const m of description.matchAll(FINDING_SECTION_RE)) {
+    const markerStart = m.index! + m[0]!.indexOf(m[1]!);
+    const text = description.slice(cursor, markerStart).trim();
+    if (text || label) out.push({ label, text });
+    label = m[1]!;
+    cursor = m.index! + m[0]!.length;
+  }
+  const tail = description.slice(cursor).trim();
+  if (tail || label) out.push({ label, text: tail });
+  return out.filter((s) => s.text);
+}
+
+/**
  * Navigate landing check: outcome is always "已打开 <page.url()>" (tool-layer contract, browser.ts).
  * target's path ≠ actual path = SPA redirect/fallback (navigation defeated) — the key event behind "why it came back empty-handed".
  * Not judged when target is the root path (login redirects happen every session; the badge would fatigue).
@@ -739,8 +764,24 @@ export default function ExplorationDetail() {
                       </span>
                     )}
                   </div>
-                  <div className="text-[13px] whitespace-pre-wrap" style={{ color: 'var(--muted-foreground)' }}>
-                    {f.description}
+                  {/* Description: labeled section rows (现象/预期/… chips) when the model used the reporting
+                      vocabulary; unlabeled leading text stays a plain paragraph — same look as before. */}
+                  <div className="text-[13px] flex flex-col gap-1.5" style={{ color: 'var(--muted-foreground)' }}>
+                    {parseFindingSections(f.description).map((sec, i) =>
+                      sec.label === null ? (
+                        <div key={i} className="whitespace-pre-wrap">{sec.text}</div>
+                      ) : (
+                        <div key={i} className="flex items-start gap-2">
+                          <span
+                            className="shrink-0 px-1.5 py-0.5 rounded text-[11px] mt-[2px]"
+                            style={{ background: 'var(--muted)', color: 'var(--foreground)' }}
+                          >
+                            {sec.label}
+                          </span>
+                          <span className="whitespace-pre-wrap min-w-0 flex-1">{sec.text}</span>
+                        </div>
+                      ),
+                    )}
                   </div>
 
                   {/* Verification detail (report_finding gate): expected vs actual + evidence list from the in-session verification. */}
