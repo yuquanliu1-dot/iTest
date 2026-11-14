@@ -46,6 +46,11 @@ const channels = new Map<string, AssistantChannel>();
 
 export function channelCount(): number { return channels.size; }
 
+/** The thread's resolved environment (null until a successful browser bootstrap); sql_probe's lazy env resolver reads this. */
+export function envOf(threadId: string): EnvCtx | null {
+  return channels.get(threadId)?.envCtx ?? null;
+}
+
 export function noteTrail(threadId: string, entry: AssistantTrailEntry): void {
   const ch = channels.get(threadId);
   if (!ch) return;

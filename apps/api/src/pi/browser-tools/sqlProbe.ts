@@ -24,7 +24,16 @@ export interface SqlProbeEnv {
   resolveDbPool(ref?: string | null): Promise<QueryPool>;
 }
 
-export function createSqlProbeTool(deps: { env: SqlProbeEnv; dbRefs: Array<{ label: string; dialect: string }> }) {
+/** Lazy-resolved env additionally exposes dbs so dbRefs derive at execute time (EnvCtx satisfies this structurally). */
+type SqlProbeEnvResolved = SqlProbeEnv & { dbs?: ReadonlyArray<{ label: string; dialect: string }> };
+
+export function createSqlProbeTool(deps: {
+  /** Static env (exploration mount) or a lazy resolver (assistant authoring: the environment only exists
+   *  after the per-thread browser bootstrap, so the factory receives a resolver run inside execute;
+   *  dbRefs then derive from env.dbs at execute time and the static dbRefs field is ignored). */
+  env: SqlProbeEnv | (() => SqlProbeEnvResolved | null);
+  dbRefs: Array<{ label: string; dialect: string }>;
+}) {
   let used = 0;
   return defineTool({
     name: 'sql_probe',
@@ -41,6 +50,25 @@ export function createSqlProbeTool(deps: { env: SqlProbeEnv; dbRefs: Array<{ lab
     }),
     executionMode: 'sequential',
     execute: async (_toolCallId, params) => {
+      // Lazy env (assistant authoring): resolved here, after ensureAssistantBrowser has bootstrapped the
+      // channel — an env resolver returning null or a db-less environment gets an actionable config error.
+      const env: SqlProbeEnvResolved | null = typeof deps.env === 'function' ? deps.env() : deps.env;
+      if (!env) {
+        return toolErr(
+          '当前环境未配置数据库对象',
+          'sql_probe: error 当前环境未配置数据库对象。请先在环境管理里为当前版本配置数据库，再实测查库取证。',
+        );
+      }
+      const dbRefs =
+        typeof deps.env === 'function'
+          ? (env.dbs ?? []).map((d) => ({ label: d.label, dialect: d.dialect }))
+          : deps.dbRefs;
+      if (dbRefs.length === 0) {
+        return toolErr(
+          '当前环境未配置数据库对象',
+          'sql_probe: error 当前环境未配置数据库对象。请先在环境管理里为当前版本配置数据库，再实测查库取证。',
+        );
+      }
       const query = params.query.trim();
       if (!query) {
         return toolErr('查询为空', 'sql_probe: error query 为空。');
@@ -62,16 +90,16 @@ export function createSqlProbeTool(deps: { env: SqlProbeEnv; dbRefs: Array<{ lab
         );
       }
       used += 1;
-      const entry = deps.env.resolveDb(params.db?.trim() || null);
+      const entry = env.resolveDb(params.db?.trim() || null);
       if (!entry) {
-        const names = deps.dbRefs.map((d) => d.label).join('、') || '（无）';
+        const names = dbRefs.map((d) => d.label).join('、') || '（无）';
         return toolErr(
           `数据库未命中${params.db ? `「${params.db}」` : '（默认库）'}，可用：${names}`,
           `sql_probe: error 数据库未命中${params.db ? `「${params.db}」` : '（默认库）'}，可用：${names}。`,
         );
       }
       try {
-        const pool = await deps.env.resolveDbPool(entry.label);
+        const pool = await env.resolveDbPool(entry.label);
         const limit = Math.min(Math.max(1, Math.round(params.limit ?? SQL_PROBE_MAX_ROWS)), SQL_PROBE_MAX_ROWS);
         const r = await withTimeout(
           runSql({ pool, action: { kind: 'sql', sql: query, params: [], limit }, dbRef: entry.label }),

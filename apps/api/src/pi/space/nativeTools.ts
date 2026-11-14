@@ -1,12 +1,188 @@
 /**
- * Native pi tool definitions mounted on space threads alongside the ToolExecutor-based tools
- * (session.ts wraps executors from `rawTools` into defineTool inside createSpaceSessionFactory; this module returns native definitions
- * directly so tools can return image blocks — same shape the exploration runner uses).
- * The authoring browser toolset lands in a later task; this file is the mount seam.
+ * Native pi tool definitions mounted on space threads (assistant in-chat case authoring).
+ *
+ * This is the live-testing toolset: 11 browser action/observation tools + http_probe +
+ * sql_probe all share ONE ToolDeps object and lazy-bootstrap the per-thread browser on
+ * first use (ensureAssistantBrowser fills that same object in place — page, scope whitelist,
+ * vision flag land after the first bootstrap; an idle-TTL drop re-bootstraps into it).
+ * collect_case_steps mechanically compiles the recorded action trail into case steps;
+ * authorize_destructive is the explicit consent switch for the destructive gate.
+ *
+ * Trail enrichment: the wrap below lifts ok / label / validatedRoleLocator from each tool
+ * result into the trail entry — exactly the fields trailToCaseSteps consumes for mechanical
+ * compilation. The exploration runner does the same lift inline in its tool_execution_end
+ * handler (pi/exploration/runner.ts); that small duplication is deliberate — the runner is
+ * left untouched.
+ *
+ * Tools here return native ToolDefinitions (not ToolExecutor wrappers) so observation tools
+ * can attach image blocks — same shape the exploration runner uses. session.ts concatenates
+ * buildSpaceNativeTools(ctx) into the session's customTools.
  */
-import type { ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { defineTool, type ToolDefinition } from '@earendil-works/pi-coding-agent';
+import { Type } from '@earendil-works/pi-ai';
+import {
+  createNavigateTool,
+  createClickTool,
+  createFillTool,
+  createPressTool,
+  createSelectTool,
+  createScrollTool,
+  createBackTool,
+  createWaitTool,
+} from '../browser-tools/browser.js';
+import { createObserveTool, createScreenshotTool, createReadTextTool, type ToolDeps } from '../browser-tools/observe.js';
+import { createHttpProbeTool } from '../browser-tools/httpProbe.js';
+import { createSqlProbeTool } from '../browser-tools/sqlProbe.js';
+import { trailStepOf } from '../browser-tools/trail.js';
+import { toolErr, toolOk } from '../browser-tools/result.js';
+import { trailToCaseSteps } from '../../execute/explorationPrompt.js';
+import {
+  ensureAssistantBrowser,
+  noteTrail,
+  trailSnapshot,
+  setDestructiveAllowed,
+  dropChannel,
+  envOf,
+} from './assistantBrowser.js';
 import type { SpaceToolsContext } from './tools/context.js';
 
-export function buildSpaceNativeTools(_ctx: SpaceToolsContext): ToolDefinition[] {
-  return [];
+export function buildSpaceNativeTools(ctx: SpaceToolsContext): ToolDefinition[] {
+  // ONE deps object shared by every browser/http tool: bootstrap mutates it in place (page,
+  // scopeOrigins reassigned on first ensure) — every factory holds this object by reference.
+  // A fatal error (missing credentials during fill) drops the channel; the next ensure re-bootstraps.
+  const deps: ToolDeps = {
+    page: null as never,
+    vision: true,
+    scopeOrigins: [],
+    allowDestructive: false,
+    onFatal: (_err) => { void dropChannel(ctx.threadId); },
+  };
+
+  // Cookie forwarder for http_probe: reads the browser login state after ensure. Null on empty or
+  // failure — the probe goes out without a login state (same leniency as the httpRequest step).
+  const cookiesFor = async (url: string): Promise<string | null> => {
+    await ensureAssistantBrowser(ctx, deps);
+    try {
+      const cookies = await deps.page.context().cookies(url);
+      const header = cookies.map((c) => `${c.name}=${c.value}`).join('; ');
+      return header || null;
+    } catch {
+      return null;
+    }
+  };
+
+  /**
+   * Lazy-bootstrap wrapper + trail recorder (browser actions, http_probe, sql_probe).
+   * Bootstrap failure returns a tool error instead of throwing (pi tools never throw — a thrown
+   * exception breaks the agent loop). Trail enrichment covers only the fields trailToCaseSteps
+   * consumes (ok/label/validatedRoleLocator; see the file header for the runner-duplication note).
+   */
+  const wrap = (t: ToolDefinition): ToolDefinition => ({
+    ...t,
+    executionMode: 'sequential',
+    execute: async (callId, params, signal, onUpdate, tctx) => {
+      let r;
+      try {
+        await ensureAssistantBrowser(ctx, deps);
+        r = await t.execute(callId, params, signal, onUpdate, tctx);
+      } catch (e) {
+        const msg = e instanceof Error ? e.message : String(e);
+        return toolErr(`实测通道未就绪：${msg.slice(0, 120)}`, `${t.name}: error ${msg.slice(0, 200)}`);
+      }
+      const step = trailStepOf(t.name, params);
+      if (step) {
+        step.ok = !r.isError;
+        const details = r.details as { targetLabel?: unknown; validatedRoleLocator?: unknown } | undefined;
+        const label = details?.targetLabel;
+        if (typeof label === 'string' && label.trim()) step.label = label.trim().slice(0, 60);
+        const vrl = details?.validatedRoleLocator;
+        if (typeof vrl === 'string' && vrl.trim()) step.validatedRoleLocator = vrl.trim().slice(0, 100);
+        noteTrail(ctx.threadId, step);
+      }
+      return r;
+    },
+  });
+
+  return [
+    // Browser actions (interaction tools carry scope/destructive/brittle gates inside the tool layer).
+    wrap(createNavigateTool(deps)),
+    wrap(createClickTool(deps)),
+    wrap(createFillTool(deps)),
+    wrap(createPressTool(deps)),
+    wrap(createSelectTool(deps)),
+    wrap(createScrollTool(deps)),
+    wrap(createBackTool(deps)),
+    wrap(createWaitTool(deps)),
+    // Observation (evidence-frame semantics: sequential, screenshot = the moment of decision).
+    wrap(createObserveTool(deps)),
+    wrap(createScreenshotTool(deps)),
+    wrap(createReadTextTool(deps)),
+    // Forensics probes. http_probe reads the deps OBJECT at execute time (bootstrap reassigns
+    // scopeOrigins — a construction-time capture would hold the stale empty whitelist forever).
+    wrap(createHttpProbeTool(deps, cookiesFor)),
+    // sql_probe resolves the environment lazily inside execute (envOf reads the channel's envCtx,
+    // which only exists after the first ensure); dbRefs derive from env.dbs at execute time.
+    wrap(createSqlProbeTool({ env: () => envOf(ctx.threadId), dbRefs: [] })),
+    // Trail → case-step compiler (no browser needed: pure compile over the recorded trail).
+    defineTool({
+      name: 'collect_case_steps',
+      label: 'collect_case_steps',
+      description:
+        '把本次会话已真实执行过的页面动作机械编译为用例步骤（每步 instruction + compiled 机械 DSL）。编译只认成功走通的动作；没有真实动作时调用只会得到空结果。',
+      promptGuidelines: [
+        'compiled 必须原样携带、禁止手改；instruction 可在汇报时润色',
+        '编译结果只覆盖「改变页面状态的动作」；observe/截图/查库等取证动作不会进用例',
+      ],
+      parameters: Type.Object({}),
+      executionMode: 'sequential',
+      execute: async () => {
+        const steps = trailToCaseSteps(trailSnapshot(ctx.threadId));
+        if (steps.length === 0) {
+          return toolErr(
+            '没有可编译的动作',
+            'collect_case_steps: error 本次会话还没有真实执行过任何页面动作（或动作全部失败/未改变页面状态）。先用 navigate/click/fill 等工具真实走通操作路径，再调用本工具编译。',
+          );
+        }
+        const lines = steps.map((s, i) => {
+          const head = `${i + 1}. ${s.instruction}`;
+          return s.compiled
+            ? `${head}\n   compiled=${JSON.stringify(s.compiled)}`
+            : `${head}\n   compiled=null（该步暂无机械形态，升格后由 AI 按 instruction 重新编译）`;
+        });
+        const text = [
+          `已从本会话真实动作留痕机械编译出 ${steps.length} 个用例步骤：`,
+          ...lines,
+          '',
+          '纪律：instruction 可以改写润色，compiled 必须原样携带、禁止手改（由平台机械编译产生，回放按它执行）；如需断言，依据此前观察到的真实页面状态补写，不要臆造。',
+        ].join('\n');
+        return toolOk(`编译出 ${steps.length} 个用例步骤`, text);
+      },
+    }),
+    // Explicit consent switch for the destructive gate (default reject; charter wording is not authorization).
+    defineTool({
+      name: 'authorize_destructive',
+      label: 'authorize_destructive',
+      description:
+        '显式授权破坏性/不可逆操作（删除、提交等被平台默认拒收的入口）。仅当用户在对话里明确要求执行该操作时才调用；charter/任务描述里的措辞不算授权。',
+      parameters: Type.Object({ confirm: Type.Boolean({ description: '必须显式传 true 才生效' }) }),
+      executionMode: 'sequential',
+      execute: async (_toolCallId, params) => {
+        if (params.confirm !== true) {
+          return toolErr(
+            '未授权：confirm 必须显式为 true',
+            'authorize_destructive: error 未授权（confirm 不为 true）。只有用户明确要求执行破坏性操作时才可授权；否则改用 report_finding 描述该入口的风险。',
+          );
+        }
+        // Two writes, one field: the channel may not exist yet (authorize before any browser action) —
+        // setDestructiveAllowed would silently no-op then. deps.allowDestructive=true is the load-bearing
+        // write (ensure reuses this same object); the channel call covers the contract for external readers.
+        deps.allowDestructive = true;
+        setDestructiveAllowed(ctx.threadId, true);
+        return toolOk(
+          '已授权破坏性操作',
+          'authorize_destructive: ok 本线程后续破坏性操作不再被默认拒收。执行前仍须确认目标正确，执行后立即 observe 核对结果。',
+        );
+      },
+    }),
+  ];
 }

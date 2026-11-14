@@ -80,7 +80,7 @@ const DEFAULT_REQUEST_HEADERS: Readonly<Record<string, string>> = {
   'accept-encoding': 'gzip, deflate',
 };
 
-interface RawResponse {
+export interface RawResponse {
   status: number;
   statusText: string;
   /** node:http's multi-value headers are arrays (set-cookie etc.); kept as-is here. */
@@ -121,7 +121,7 @@ function decompress(buf: Buffer, encoding: string | undefined): string {
  * a self-signed cert fails outright with ERR DEPTH_ZERO_SELF_SIGNED_CERT — the same SUT is reachable from the browser,
  * yet the httpRequest step fails 100% of the time. So this side aligns with the browser side: skip cert chain validation.
  */
-function rawRequest(opts: {
+export function rawRequest(opts: {
   url: string;
   method: string;
   headers: Record<string, string>;
