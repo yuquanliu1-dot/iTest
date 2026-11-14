@@ -225,7 +225,7 @@ describe('perform_login（AI 驱动）', () => {
     if (!r.ok) expect(r.error).toContain('aiTask 超过 10 轮');
   });
 
-  it('成功登录后回写 storageState 缓存（暖 verify_case）', async () => {
+  it('成功登录后回写 storageState 缓存（登录态缓存写入）', async () => {
     mockEnv({ user: 'qa01', password: 'Passw0rd!', loginUrl: 'http://e/login' });
     vi.mocked(runAiTask).mockResolvedValue('{"status":"passed","reason":"登录成功"}');
     const [, loginTool] = buildLoginTools(toolCtx());

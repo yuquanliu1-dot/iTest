@@ -30,7 +30,7 @@ const PI_DEFAULT_PREAMBLE =
 describe('rewriteSpacePreamble', () => {
   const rendered = [
     PI_DEFAULT_PREAMBLE,
-    '<tools>\n- verify_case: 在真实被测系统上验证用例\n</tools>',
+    '<tools>\n- collect_case_steps: 把实测动作轨迹编译为用例步骤\n</tools>',
     '<rules>\n- RULE_KEEP_ME\n- Be concise in your responses\n</rules>',
     '<addendum>\n## 输出风格\n- 简体中文\n</addendum>',
   ].join('\n\n');
@@ -43,7 +43,7 @@ describe('rewriteSpacePreamble', () => {
 
   it('tools / rules / addendum 段原样保留', () => {
     const out = rewriteSpacePreamble(rendered)!;
-    expect(out).toContain('verify_case: 在真实被测系统上验证用例');
+    expect(out).toContain('collect_case_steps: 把实测动作轨迹编译为用例步骤');
     expect(out).toContain('RULE_KEEP_ME');
     expect(out).toContain('Be concise in your responses');
     expect(out).toContain('## 输出风格');
@@ -85,7 +85,7 @@ describe('空间助手 session 的 system prompt（端到端）', () => {
       };
       // A real tool with promptGuidelines: exactly the guidelines lost when customPrompt short-circuits.
       const tool = defineTool({
-        name: 'verify_case', label: 'verify_case', description: 'verify',
+        name: 'collect_case_steps', label: 'collect_case_steps', description: 'compile',
         parameters: Type.Object({}), promptGuidelines: ['RULE_KEEP_ME'],
         execute: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
       });

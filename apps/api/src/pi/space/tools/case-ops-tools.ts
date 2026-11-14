@@ -99,7 +99,7 @@ export const STAGE_CASE_OP_GUIDELINES = [
   '修改已有用例（更新元数据 / 删除 / 移动分组）或编辑已有用例的步骤（重编译 / 改 instruction / 插入 / 删除 / 排序）时，统一调用 stage_case_op；用户在右侧 StagePanel 勾选确认后才落库。',
   '不要直接调用 manage_cases 的 update/delete/move_group —— 那些场景已下线。manage_cases 只剩 search/get/create_group。',
   '不要用 stage_case / manage_cases.create 修改已有用例 —— stage_case 是创建全新用例的，请用 action=update_case/move_case。',
-  '在生成 compiled 前，先调用 manage_cases get 拿 caseId/versionId/expectedOutcome/steps 全量；locator 证据优先用 verify_case 失败反馈的 failure.page.elements（运行时真实元素），证据不足时自主调 inspect_page 补抓页面（locator 的 testId/aria-label/css 必须取自真实元素清单，禁止凭"典型实现"臆造）。',
+  '在生成 compiled 前，先调用 manage_cases get 拿 caseId/versionId/expectedOutcome/steps 全量；优先用实测轨迹（collect_case_steps 的编译结果带执行证明），证据不足时自主实测（navigate/observe）或调 inspect_page 补抓页面（locator 的 testId/aria-label/css 必须取自真实元素清单，禁止凭"典型实现"臆造）。',
   'compiled 是 JSON 数组（元素形如 {kind, ...}），允许 kind：navigate / click / fill / hover / waitFor / assertText / assertVisible / check / select / extract / aiTask（动态验证码/弹窗等用 aiTask，不要用普通 fill）/ httpRequest {method, url, headers[], body?, timeoutMs?, carryLoginState?, saveAs?, assertion?}（REST API 请求步骤：saveAs 提取响应值为 {{var}} 供后续步骤消费,carryLoginState 转发浏览器登录态；url/headers 值/body 支持 {{变量}}）。禁止输出 aiStep。',
   'case.url 只存相对路径(如 /admin/login),执行时由环境 web 服务拼接;update_case 的 patch.url 传相对;patch.webServiceRef 可指定环境内 web 服务标识(缺省用默认)。',
   '若判断无法可靠编译（指令过于模糊），把 compiled 设为 null 表示「已放弃」。空数组也会被映射为 null（回放里等价于「什么都不做」会隐藏失败）。',
@@ -107,8 +107,8 @@ export const STAGE_CASE_OP_GUIDELINES = [
   'localId 由你（LLM）用 UUID v4 自生成；同 localId 重复 stage 是幂等 UPSERT，可放心重发。',
   '用例绑定/解绑数据集走 update_case(patch.datasetId)（跨项目数据集会被拒绝）；数据集列名即回放初始变量 {{列名}}，insert_step/update_step 响应会附「变量体检」反馈，引用未定义变量时请修正 compiled 或先确认数据集列名（manage_datasets list / get）。',
   '用例只跑数据集的部分行：update_case(patch.datasetRowIndexes=[下标,...])。下标是「启用行下标」（0 基，剔除禁用行后重新编号，与 manage_cases get 回带的 dataset.rowIndexes 同一空间）；[] = 所有启用行（默认）。换数据集或解绑会清空选择。注意 manage_datasets get 只回前 10 行，因此 AI 只能可靠地选择可见范围内的行；行数更多时宁可省略该字段（=所有行）也不猜下标。',
-  '登录步骤的凭据不要写明文：用户名输入框 fill 的 value 写字面量 __ITEST_USERNAME__、密码输入框写字面量 __ITEST_PASSWORD__，回放与 AI 相（verify_case/solidify_case）都会自动替换为环境默认 web 服务配置的登录凭据；环境未配置则该步报 env-missing 失败。除这两个字面量外不要臆造别的 __ITEST_xxx__。',
-  '改 expectedOutcome 前先分清本用例是「观察型」还是「变更型」:观察型(进页面查看列表状态)只配「页面可达/数据可见」断言,把 expectedOutcome 改成业务结果(如"自动启动处置成功")会让 verify_case 终态判定必然失败,而你唯一的过关手段就成了弱化预期——把用例改成什么都测不出来。响应里的「预期体检」点名了这种不自洽,修正步骤(补造数步骤)或如实改预期,两者都要真改。',
+  '登录步骤的凭据不要写明文：用户名输入框 fill 的 value 写字面量 __ITEST_USERNAME__、密码输入框写字面量 __ITEST_PASSWORD__，回放（机械执行 DSL 步骤）会自动替换为环境默认 web 服务配置的登录凭据；环境未配置则该步报 env-missing 失败。除这两个字面量外不要臆造别的 __ITEST_xxx__。',
+  '改 expectedOutcome 前先分清本用例是「观察型」还是「变更型」:观察型(进页面查看列表状态)只配「页面可达/数据可见」断言,把 expectedOutcome 改成业务结果(如"自动启动处置成功")会让回放终态判定必然失败,而你唯一的过关手段就成了弱化预期——把用例改成什么都测不出来。响应里的「预期体检」点名了这种不自洽,修正步骤(补造数步骤)或如实改预期,两者都要真改。',
 ];
 
 interface StagedCaseOpDoc {
@@ -483,7 +483,7 @@ export async function preflightCaseOps(
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Virtual application (no persistence): overlay the staged caseOps onto the DB case, so verify_case can keep verifying from the staged state.
+// Virtual application (no persistence): overlay the staged caseOps onto the DB case, computing the effective case/steps without writing anything.
 // Semantics aligned with applyCaseOp, but it only computes the effective steps / casePatch and writes nothing.
 // ─────────────────────────────────────────────────────────────────────────────
 

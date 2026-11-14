@@ -18,9 +18,7 @@ import { buildPlansTools } from './plans.js';
 import { buildHistoryTools } from './history.js';
 import { buildStageTools } from './stage-tools.js';
 import { buildLoginTools } from './login.js';
-import { buildVerifyCaseTool } from './verifyCase.js';
 import { buildDumpCasesPayloadTool } from './dumpCasesPayload.js';
-import { buildSolidifyCaseTool } from './solidifyCase.js';
 import { buildCaseOpsTools } from './case-ops-tools.js';
 import { buildReadSkillTool } from './readSkill.js';
 import { buildRunSkillScriptTool } from './runSkillScript.js';
@@ -85,8 +83,6 @@ export function buildSpaceTools(ctx: SpaceToolsContext): ToolExecutor[] {
     tools.push(buildImportSkillTool(ctx));
   }
   tools.push(buildDumpCasesPayloadTool(ctx));
-  tools.push(buildVerifyCaseTool(ctx));
-  tools.push(buildSolidifyCaseTool(ctx));
   tools.push(...buildStageTools(ctx));
   tools.push(...buildCaseOpsTools(ctx));
   tools.push(...buildCasesTools(ctx));

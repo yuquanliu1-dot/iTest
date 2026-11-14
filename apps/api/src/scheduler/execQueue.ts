@@ -12,7 +12,6 @@ export type ExecJob =
   | { kind: 'case'; caseId: string; preseed: Array<{ reportId: string; rowIndex: number | null }>;
       /** Dataset row index set frozen at preflight (enabled row indexes). The worker filters by it, keeping consistent with the preseed row set. */
       datasetRowIndexes?: number[]; createdByUserId?: string | null }
-  | { kind: 'solidify'; batchId: string; caseId: string }
   | { kind: 'exploration'; sessionId: string };
 
 let _queue: Queue<ExecJob> | null = null;

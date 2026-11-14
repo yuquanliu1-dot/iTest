@@ -43,15 +43,12 @@ export async function runCaseJob(data: { caseId: string; preseed?: PreseedReport
   }
 }
 
-/** Queue job handler. Errors are already contained by runPlan's per-stage handling / runCaseJob writing failed reports / runSolidifyBatchCaseJob
- *  persisting failed_* row states; this swallows one more layer, logging only, to prevent accidentally re-running half-finished work. */
+/** Queue job handler. Errors are already contained by runPlan's per-stage handling and runCaseJob writing failed reports;
+ *  this swallows one more layer, logging only, to prevent accidentally re-running half-finished work. */
 async function processExecJob(data: ExecJob): Promise<void> {
   try {
     if (data.kind === 'plan') {
       await runPlanAsync({ planRunId: data.planRunId });
-    } else if (data.kind === 'solidify') {
-      const { runSolidifyBatchCaseJob } = await import('../execute/batchSolidify.js');
-      await runSolidifyBatchCaseJob({ batchId: data.batchId, caseId: data.caseId });
     } else if (data.kind === 'exploration') {
       const { runExplorationSession } = await import('../execute/exploration.js');
       await runExplorationSession({ sessionId: data.sessionId });

@@ -1,17 +1,14 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/client.js';
-import { testCases, groups, scenarios, projectVersions, projects, testSteps, solidifyBatches, solidifyBatchCases } from '../db/schema.js';
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { testCases, groups, scenarios, projectVersions, projects, testSteps } from '../db/schema.js';
+import { eq, inArray, sql } from 'drizzle-orm';
 import { HttpError } from '../middleware/errorHandler.js';
 import { assertCaseVisible, assertProductLineVisible, assertProjectVisible, assertVersionVisible, visibleProjectIds } from '../services/projectAccess.js';
 import { copyCaseCore, createCase, deleteCase, getCaseDetail, groupProjectId, invalidateCasesCache, tagsForCases, updateCase } from '../services/cases.service.js';
 import { attachCreators } from '../lib/creator.js';
 import { cache } from '../lib/cache.js';
 import { casesForProjectKey } from '../lib/cache-keys.js';
-import { checkBatchEligibility, deriveBatchSummary, RUNNING_BATCH_STATUSES, runSolidifyBatchCaseJob } from '../execute/batchSolidify.js';
-import { getExecutionQueue, isExecutionQueueReady, EXEC_QUEUE_NAME } from '../scheduler/execQueue.js';
-import { logger } from '../logger.js';
 
 export const casesRoute = Router();
 
@@ -218,70 +215,11 @@ casesRoute.get('/', async (req, res) => {
     const vset = new Set(versionIds);
     rows = rows.filter((r) => r.versionId != null && vset.has(r.versionId));
   }
-  // Only unsolidified: has steps and none solidified (the batch-solidify entry criterion; cases without steps don't count as "unsolidified")
+  // Only unsolidified: has steps and none solidified (cases without steps don't count as "unsolidified")
   if (solidified === 'none') {
     rows = rows.filter((r) => r.stepsTotal > 0 && r.stepsCompiled === 0);
   }
   res.json(rows);
-});
-
-/**
- * List of in-flight batch-solidify batches (frontend 2s polling endpoint): within this user's visible
- * projects, all batches that still have running rows.
- * Purpose = the group page's top progress banner + the per-row "solidifying" badge: batches only accept
- * cases whose steps are all unsolidified; once solidification completes the row status turns terminal
- * → the batch drops out of this list automatically (banner disappears, badge reverts to n/N).
- * Purely terminal batches are no longer returned: completion info is carried by the single-batch endpoint (below).
- *
- * Must be registered before GET /:id — "/solidify-batches" is a single-segment path and would be matched first by /:id.
- */
-casesRoute.get('/solidify-batches', async (req, res) => {
-  const { projectId } = req.query as { projectId?: string };
-  // Visibility: with projectId run the assertion (missing and invisible both 404); without it, filter by the set of visible projects.
-  let pids: string[];
-  if (projectId) {
-    await assertProjectVisible(projectId, req.user!);
-    pids = [projectId];
-  } else {
-    pids = await visibleProjectIds(req.user!);
-  }
-  if (pids.length === 0) {
-    res.json({ batches: [] });
-    return;
-  }
-  // Batches with running rows (distinct)
-  const runningBatches = await db
-    .selectDistinct({ batchId: solidifyBatches.id, projectId: solidifyBatches.projectId, createdAt: solidifyBatches.createdAt })
-    .from(solidifyBatches)
-    .innerJoin(solidifyBatchCases, eq(solidifyBatchCases.batchId, solidifyBatches.id))
-    .where(and(inArray(solidifyBatches.projectId, pids), inArray(solidifyBatchCases.status, [...RUNNING_BATCH_STATUSES])));
-  if (runningBatches.length === 0) {
-    res.json({ batches: [] });
-    return;
-  }
-  // All rows of these batches (terminal rows included, for computing passed/failed and showing details)
-  const rows = await db
-    .select({
-      batchId: solidifyBatchCases.batchId,
-      caseId: solidifyBatchCases.caseId,
-      status: solidifyBatchCases.status,
-      error: solidifyBatchCases.error,
-      title: testCases.title,
-    })
-    .from(solidifyBatchCases)
-    .innerJoin(testCases, eq(testCases.id, solidifyBatchCases.caseId))
-    .where(inArray(solidifyBatchCases.batchId, runningBatches.map((b) => b.batchId)));
-  const batches = runningBatches.map((b) => {
-    const cases = rows.filter((r) => r.batchId === b.batchId);
-    return {
-      batchId: b.batchId,
-      projectId: b.projectId,
-      createdAt: b.createdAt,
-      ...deriveBatchSummary(cases),
-      cases: cases.map(({ batchId: _bid, ...c }) => c),
-    };
-  });
-  res.json({ batches });
 });
 
 casesRoute.post('/', async (req, res) => {
@@ -427,80 +365,4 @@ casesRoute.post('/batch-status', async (req, res) => {
   const pids = new Set(await Promise.all(updated.map((u) => groupProjectId(u.groupId))));
   await Promise.all([...pids].map((pid) => invalidateCasesCache(pid)));
   res.json({ count: updated.length });
-});
-
-/**
- * Batch backend solidification: fully-unsolidified web cases NL→DSL + mechanical acceptance, executed in the
- * background case by case (job granularity = a single case; solidify+materialize+verify share one job because
- * loginStateCache is an in-process memory cache — splitting across replicas would degrade to re-login on every step).
- * Per-case eligibility checks give human-readable reasons; all rejected → 422, no batch created; some rejected → 200 + rejected list surfaced by the frontend.
- */
-casesRoute.post('/batch-solidify', async (req, res) => {
-  const body = z.object({ caseIds: z.array(z.string().uuid()).min(1) }).parse(req.body);
-  // Same as batch-delete: validate visibility one by one first, violations 404 immediately
-  for (const id of body.caseIds) {
-    await assertCaseVisible(id, req.user!);
-  }
-  const rejected: Array<{ caseId: string; reason: string }> = [];
-  let batchProjectId: string | null = null;
-  const accepted: string[] = [];
-  for (const id of [...new Set(body.caseIds)]) {
-    const c = await checkBatchEligibility(id);
-    if (!c.ok) {
-      rejected.push({ caseId: id, reason: c.reason });
-      continue;
-    }
-    // The batch is attached to a single project (the trigger entry is the group page, so in practice all same-project); cross-project mixed selections put foreign-project cases into rejected
-    if (batchProjectId === null) batchProjectId = c.projectId;
-    else if (batchProjectId !== c.projectId) {
-      rejected.push({ caseId: id, reason: '与其它用例不在同一项目，请分项目触发' });
-      continue;
-    }
-    accepted.push(id);
-  }
-  // All rejected still returns 200 (batchId=null): the api client throws ApiError on non-2xx and would drop the
-  // rejected details; the frontend decides whether to poll by checking batchId for null (same contract as the partial-reject 200)
-  if (accepted.length === 0 || batchProjectId === null) {
-    res.json({ batchId: null, accepted: [], rejected });
-    return;
-  }
-  const batch = (
-    await db.insert(solidifyBatches).values({ projectId: batchProjectId, createdByUserId: req.user!.userId }).returning({ id: solidifyBatches.id })
-  )[0]!;
-  await db.insert(solidifyBatchCases).values(accepted.map((caseId) => ({ batchId: batch.id, caseId })));
-  // Enqueue per case; without redis (or on add reject) fall back to inline, same pattern as execute.ts
-  for (const caseId of accepted) {
-    if (isExecutionQueueReady()) {
-      try {
-        await getExecutionQueue().add(EXEC_QUEUE_NAME, { kind: 'solidify', batchId: batch.id, caseId });
-      } catch (e) {
-        logger.warn({ err: e, batchId: batch.id, caseId }, 'exec queue add failed; running solidify inline');
-        void runSolidifyBatchCaseJob({ batchId: batch.id, caseId });
-      }
-    } else {
-      void runSolidifyBatchCaseJob({ batchId: batch.id, caseId });
-    }
-  }
-  res.json({ batchId: batch.id, accepted, rejected });
-});
-
-/**
- * Batch-solidify progress query (frontend 2s polling endpoint). Batch status is derived at read time:
- * any running row = running; otherwise all passed = passed, all failed = failed, mixed = partial.
- */
-casesRoute.get('/solidify-batches/:id', async (req, res) => {
-  const batch = (await db.select().from(solidifyBatches).where(eq(solidifyBatches.id, req.params.id!)).limit(1))[0];
-  if (!batch) throw new HttpError(404, 'not_found', 'batch not found');
-  await assertProjectVisible(batch.projectId, req.user!);
-  const rows = await db
-    .select({
-      caseId: solidifyBatchCases.caseId,
-      status: solidifyBatchCases.status,
-      error: solidifyBatchCases.error,
-      title: testCases.title,
-    })
-    .from(solidifyBatchCases)
-    .innerJoin(testCases, eq(testCases.id, solidifyBatchCases.caseId))
-    .where(eq(solidifyBatchCases.batchId, batch.id));
-  res.json({ batchId: batch.id, ...deriveBatchSummary(rows), cases: rows });
 });
