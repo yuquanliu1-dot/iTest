@@ -145,7 +145,7 @@ export default function GroupsPage() {
 			const base = {
 				priority: priority || undefined,
 				scenarioId: scenarioId || undefined,
-				// Unsolidified only (the bulk-solidify entry's standard): has steps and all compiled empty, aggregated and filtered by the backend
+				// Unsolidified only: has steps and all compiled empty, aggregated and filtered by the backend
 				solidified: solidifiedSelected.length > 0 ? 'none' : undefined,
 			};
 			if (onLineScope && productLineId) {
