@@ -1,5 +1,5 @@
 /**
- * Trajectory distillation worker: locate the session JSONL → criterion verification (verify_case success chain) → LLM distillation → persist.
+ * Trajectory distillation worker: locate the session JSONL → criterion verification (stage_case execution-proof chain) → LLM distillation → persist.
  * Failure semantics (design §4.2): LLM timeout/invalid output/missing file/unre-homed project → drop + warn, no retry,
  * non-blocking (transcript stays on the volume; R3 can re-distill).
  */
