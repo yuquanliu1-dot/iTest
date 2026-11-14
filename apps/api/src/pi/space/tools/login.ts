@@ -6,7 +6,7 @@ import { buildCredentialSource, renderWebResourceManifest } from '../../../execu
 import { registerLiveView } from '../../../execute/liveView.js';
 import { resolveLlmClient } from '../../../agent/llmSettings.js';
 import { tryParseJson } from '../../../agent/llm-client.js';
-import { loginStateKey, saveLoginState } from './loginStateCache.js';
+import { loginStateKey, saveLoginState, type LoginStorageState } from './loginStateCache.js';
 import type { ToolExecutor } from '../../tools.js';
 import type { SpaceToolsContext } from './context.js';
 
@@ -34,6 +34,95 @@ ${manifestSection}
 ## 输出契约
 done.summary 必须是该 JSON 对象序列化后的文本：{"status":"passed"|"failed","reason":"<一句话中文>"}
 无法完成时直接输出 {"fail":"原因"}。`;
+}
+
+/** Pre-flight / final-wording login failure: the message is already user-rendered (missing-credential hint,
+ *  missing-target-URL hint, failed-summary reason) — the routine's catch must not re-prefix it. */
+class LoginPrepareRefusal extends Error {}
+
+/** Core login routine shared by the perform_login tool and the assistant-browser bootstrap:
+ *  resolve credentials → AI-driven login loop (live view + SSE login_progress) → warm the storageState cache.
+ *  Returns the storageState object; throws with the final failure reason (the tool layer renders it verbatim). */
+export async function runLoginPrepareInternal(
+  ctx: SpaceToolsContext,
+  opts: { webRef?: string | null; url?: string | null },
+): Promise<LoginStorageState> {
+  const webRef = opts.webRef ?? null;
+  let envCtx: Awaited<ReturnType<typeof resolveEnv>> | undefined;
+  let browser: Awaited<ReturnType<typeof chromium.launch>> | undefined;
+  let live: ReturnType<typeof registerLiveView> | undefined;
+  try {
+    envCtx = await resolveEnv({ versionId: ctx.versionId }, { expectedProjectId: ctx.projectId });
+    // A miss on an explicit webRef is an error — silently falling back to the default service would log the test into another system.
+    const cred = envCtx.resolveLogin(webRef);
+    if (!cred) {
+      throw new LoginPrepareRefusal(
+        webRef
+          ? `环境未配置 web 服务 ${webRef} 的登录凭据（可用：${[...envCtx.logins.keys()].join('、') || '无'}）`
+          : '当前默认环境未配置登录凭据(默认 web 服务未填用户名/密码)',
+      );
+    }
+    const targetUrl = opts.url || (cred.loginUrl?.startsWith('/') ? `${envCtx.baseUrl ?? ''}${cred.loginUrl}` : cred.loginUrl ?? '') || envCtx.baseUrl || '';
+    if (!targetUrl) {
+      throw new LoginPrepareRefusal('缺少登录目标 URL（未传 url，且环境未配置 loginUrl/baseUrl）');
+    }
+    // LLM unconfigured fails immediately (the user goes configure it in settings), without launching a browser
+    const client = (await resolveLlmClient()).client;
+    browser = await chromium.launch({
+      headless: true,
+      executablePath: process.env.CHROMIUM_PATH || undefined,
+    });
+    // Live view: the login process is visible to the user (form-filling/captcha/submit all appear in the stream).
+    // Same contract as verify_case/solidify_case — registerLiveView gets a random key,
+    // the start event hands the stream URL to the frontend LiveViewRail, and on end close() tears the stream down (the recording stays for replay).
+    // ctx.liveView === false is the batch background link: no view source registered, saving the 0.5fps screenshot-polling overhead.
+    try {
+      const context = await browser.newContext({ ignoreHTTPSErrors: true });
+      const page = await context.newPage();
+      if (ctx.liveView !== false) {
+        live = registerLiveView();
+        live.setPage(page);
+      }
+      ctx.emit({
+        type: 'login_progress', phase: 'start',
+        user: cred?.user ?? null,
+        targetUrl,
+        liveUrl: live ? `/api/assistant/threads/${ctx.threadId}/live/${live.key}` : undefined,
+      });
+      // Credential substitution reuses the execution layer's single implementation (the same ruler as verify_case/solidify_case/mechanical replay):
+      // explicit webRef takes priority; the default walks the "case web_service_ref → environment default web" chain.
+      const summary = await runAiTask(
+        page,
+        buildLoginInstruction(targetUrl, webRef, renderWebResourceManifest({ envCtx })),
+        client,
+        false,
+        {
+          maxTurns: 10,
+          lang: ctx.lang,
+          valueSub: makeCredentialValueSub(buildCredentialSource({ envCtx, caseWebServiceRef: webRef })),
+        },
+      );
+      const parsed = tryParseJson(summary);
+      if (parsed?.status === 'failed') {
+        const reason = typeof parsed.reason === 'string' ? parsed.reason : summary.slice(0, 200);
+        ctx.emit({ type: 'login_progress', phase: 'end', result: 'failed', reason });
+        throw new LoginPrepareRefusal(`登录失败: ${reason}`);
+      }
+      const storageState = await context.storageState();
+      // Warm the cache: verify_case and subsequent perform_login on the same environment+account reuse it directly (expiry self-heals)
+      saveLoginState(loginStateKey(envCtx.envId, cred?.user), storageState);
+      ctx.emit({ type: 'login_progress', phase: 'end', result: 'passed' });
+      return storageState;
+    } finally {
+      live?.close();
+      await browser.close().catch(() => {});
+    }
+  } catch (e) {
+    if (e instanceof LoginPrepareRefusal) throw e;
+    throw new Error(`登录失败:${(e as Error).message}`);
+  } finally {
+    if (envCtx) await envCtx.close().catch(() => {});
+  }
 }
 
 export function buildLoginTools(ctx: SpaceToolsContext): ToolExecutor[] {
@@ -84,83 +173,14 @@ export function buildLoginTools(ctx: SpaceToolsContext): ToolExecutor[] {
       ],
       execute: async (input) => {
         const { url, webRef: webRefInput } = input as { url?: string; webRef?: string };
-        const webRef = webRefInput?.trim() || null;
-        let envCtx: Awaited<ReturnType<typeof resolveEnv>> | undefined;
         try {
-          envCtx = await resolveEnv({ versionId: ctx.versionId }, { expectedProjectId: ctx.projectId });
-          // A miss on an explicit webRef is an error — silently falling back to the default service would log the test into another system.
-          const cred = envCtx.resolveLogin(webRef);
-          if (!cred) {
-            return {
-              ok: false,
-              error: webRef
-                ? `环境未配置 web 服务 ${webRef} 的登录凭据（可用：${[...envCtx.logins.keys()].join('、') || '无'}）`
-                : '当前默认环境未配置登录凭据(默认 web 服务未填用户名/密码)',
-            };
-          }
-          const targetUrl = url || (cred.loginUrl?.startsWith('/') ? `${envCtx.baseUrl ?? ''}${cred.loginUrl}` : cred.loginUrl ?? '') || envCtx.baseUrl || '';
-          if (!targetUrl) {
-            return { ok: false, error: '缺少登录目标 URL（未传 url，且环境未配置 loginUrl/baseUrl）' };
-          }
-          // LLM unconfigured fails immediately (the user goes configure it in settings), without launching a browser
-          const client = (await resolveLlmClient()).client;
-          const browser = await chromium.launch({
-            headless: true,
-            executablePath: process.env.CHROMIUM_PATH || undefined,
-          });
-          // Live view: the login process is visible to the user (form-filling/captcha/submit all appear in the stream).
-          // Same contract as verify_case/solidify_case — registerLiveView gets a random key,
-          // the start event hands the stream URL to the frontend LiveViewRail, and on end close() tears the stream down (the recording stays for replay).
-          // ctx.liveView === false is the batch background link: no view source registered, saving the 0.5fps screenshot-polling overhead.
-          let live: ReturnType<typeof registerLiveView> | undefined;
-          try {
-            const context = await browser.newContext({ ignoreHTTPSErrors: true });
-            const page = await context.newPage();
-            if (ctx.liveView !== false) {
-              live = registerLiveView();
-              live.setPage(page);
-            }
-            ctx.emit({
-              type: 'login_progress', phase: 'start',
-              user: cred?.user ?? null,
-              targetUrl,
-              liveUrl: live ? `/api/assistant/threads/${ctx.threadId}/live/${live.key}` : undefined,
-            });
-            // Credential substitution reuses the execution layer's single implementation (the same ruler as verify_case/solidify_case/mechanical replay):
-            // explicit webRef takes priority; the default walks the "case web_service_ref → environment default web" chain.
-            const summary = await runAiTask(
-              page,
-              buildLoginInstruction(targetUrl, webRef, renderWebResourceManifest({ envCtx })),
-              client,
-              false,
-              {
-                maxTurns: 10,
-                lang: ctx.lang,
-                valueSub: makeCredentialValueSub(buildCredentialSource({ envCtx, caseWebServiceRef: webRef })),
-              },
-            );
-            const parsed = tryParseJson(summary);
-            if (parsed?.status === 'failed') {
-              const reason = typeof parsed.reason === 'string' ? parsed.reason : summary.slice(0, 200);
-              ctx.emit({ type: 'login_progress', phase: 'end', result: 'failed', reason });
-              return { ok: false, error: `登录失败: ${reason}` };
-            }
-            const storageState = await context.storageState();
-            // Warm the cache: verify_case and subsequent perform_login on the same environment+account reuse it directly (expiry self-heals)
-            saveLoginState(loginStateKey(envCtx.envId, cred?.user), storageState);
-            ctx.emit({ type: 'login_progress', phase: 'end', result: 'passed' });
-            return {
-              ok: true,
-              data: JSON.stringify({ storageState, message: '登录成功' }),
-            };
-          } finally {
-            live?.close();
-            await browser.close().catch(() => {});
-          }
+          const storageState = await runLoginPrepareInternal(ctx, { webRef: webRefInput?.trim() || null, url });
+          return {
+            ok: true,
+            data: JSON.stringify({ storageState, message: '登录成功' }),
+          };
         } catch (e) {
-          return { ok: false, error: `登录失败:${(e as Error).message}` };
-        } finally {
-          if (envCtx) await envCtx.close().catch(() => {});
+          return { ok: false, error: (e as Error).message };
         }
       },
     },
