@@ -261,62 +261,6 @@ export async function extractPageElements(page: Page, url?: string): Promise<Pag
   };
 }
 
-/** Failure-page structural evidence: list of blocking overlays.
- *
- *  After the 2026-10-17 attribution rework, missingIds (expected-container-missing verdict) is retired:
- *  it extracted the expected container by parsing css strategy's #id/[id=] shapes and broke the moment
- *  text=/role/xpath/testId were used (a whack-a-mole path). Whether a container is absent is now probed
- *  live per locator candidate by failureDiagnosis.probeLocatorHits (shape-agnostic), jointly fed to the
- *  LLM with the element list for attribution. Only the overlay list remains here: role/class-name features
- *  only (role=dialog, class containing dialog/drawer/message-box/modal/popup/mask/overlay), bound to no
- *  specific system's copy — conditional overlays ("may pop, may not pop": draft recovery, permission
- *  confirmation) present as exactly these DOM features in any system.
- */
-export interface PageEvidence {
-  /** Overlays on the page that may block interaction (dialogs/drawers/masks). Each: tag + locatable selector + text snippet */
-  overlays: Array<{ tag: string; selector: string; text: string }>;
-}
-
-/** Overlay candidate selectors: cover common modal/drawer/message-box/mask implementations. DOM features only, no system-specific copy. */
-const EVIDENCE_OVERLAY_SELECTOR =
-  '[role="dialog"], [role="alertdialog"], [class*="dialog"], [class*="drawer"], [class*="message-box"], ' +
-  '[class*="modal"], [class*="popup"], [class*="mask"], [class*="overlay"]';
-
-/** keepNames constraint (same as EXTRACT_JS): the returned string expression is evaluated by the browser as-is, avoiding __name helper injection. */
-const EVIDENCE_JS = `(() => {
-  const nodes = document.querySelectorAll('${EVIDENCE_OVERLAY_SELECTOR}');
-  const seen = new Set();
-  const overlays = [];
-  for (const el of Array.from(nodes)) {
-    if (overlays.length >= 5) break;
-    const rects = el.getClientRects();
-    if (rects.length === 0) continue;
-    const r = rects[0];
-    if (r.width < 20 || r.height < 20) continue;
-    const style = window.getComputedStyle(el);
-    if (style.visibility === 'hidden' || style.display === 'none') continue;
-    const tag = el.tagName.toLowerCase();
-    const cls = (typeof el.className === 'string' ? el.className : '')
-      .split(/\\s+/).filter(Boolean).slice(0, 3).map((c) => '.' + CSS.escape(c)).join('');
-    const sel = tag + (el.id ? '#' + CSS.escape(el.id) : cls);
-    const text = (el.innerText || el.textContent || '').replace(/\\s+/g, ' ').trim().slice(0, 80);
-    const key = sel + '|' + text.slice(0, 20);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    overlays.push({ tag, selector: sel, text });
-  }
-  return { overlays };
-})()`;
-
-/** Collects structural evidence from an already-open page (historically the verify_case / solidify_case failure pages, retired 2026-11). Any exception silently degrades to empty evidence. */
-export async function extractPageEvidence(page: Page): Promise<PageEvidence> {
-  try {
-    return (await page.evaluate(EVIDENCE_JS)) as PageEvidence;
-  } catch {
-    return { overlays: [] };
-  }
-}
-
 export async function inspectPage(rawUrl: string, opts?: { storageState?: unknown }): Promise<string> {
   let url: URL;
   try {
