@@ -141,7 +141,7 @@ beforeEach(() => {
 
 describe('pi 探索工具层', () => {
   it('click 破坏性闸：默认拒（不点），显式授权才放行', async () => {
-    const { createClickTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createClickTool } = await import('../src/pi/browser-tools/browser.js');
     const fake = makeFakePage({ locatorEvaluateResult: { text: '删除该资产', placeholder: '', value: '' } });
 
     const denied = createClickTool({
@@ -166,7 +166,7 @@ describe('pi 探索工具层', () => {
   }, 20000);
 
   it('脆弱 selector 闸：XPath/位置链事前拒收（不碰页面）', async () => {
-    const { createClickTool, createFillTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createClickTool, createFillTool } = await import('../src/pi/browser-tools/browser.js');
     const fake = makeFakePage();
     const click = createClickTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
     const fill = createFillTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
@@ -181,7 +181,7 @@ describe('pi 探索工具层', () => {
   }, 20000);
 
   it('fill 凭据占位符：替换后写入真实值；回读不一致只报长度（不回显凭据）', async () => {
-    const { createFillTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createFillTool } = await import('../src/pi/browser-tools/browser.js');
     const fake = makeFakePage({ inputValue: 'wy' });
     const fill = createFillTool({
       page: fake.page,
@@ -211,7 +211,7 @@ describe('pi 探索工具层', () => {
   }, 20000);
 
   it('fill 缺凭据 → 终止性错误回调（onFatal）+ isError（工具不 throw）', async () => {
-    const { createFillTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createFillTool } = await import('../src/pi/browser-tools/browser.js');
     const fake = makeFakePage();
     const onFatal = vi.fn();
     const fill = createFillTool({
@@ -543,7 +543,7 @@ describe('pi 探索工具层', () => {
   }, 30000);
 
   it('trailStepOf：动作留痕形状对齐 legacy 词表（sql/repo/press/wait/fill 原值）', async () => {
-    const { trailStepOf } = await import('../src/pi/exploration/tools/index.js');
+    const { trailStepOf } = await import('../src/pi/browser-tools/trail.js');
     expect(trailStepOf('navigate', { url: 'http://x/a' })).toEqual({ type: 'navigate', target: 'http://x/a', ok: true });
     expect(trailStepOf('fill', { target: '#u', value: '__ITEST_USERNAME__' })).toEqual({
       type: 'fill',
@@ -570,7 +570,7 @@ describe('pi 探索工具层', () => {
 
 describe('aria-ref 友好标签（targetLabel → 留痕 label）', () => {
   it('click aria-ref → details.targetLabel 带中文角色+可见名；CSS target 不产生 label', async () => {
-    const { createClickTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createClickTool } = await import('../src/pi/browser-tools/browser.js');
     const fake = makeFakePage({
       locatorEvaluateResult: { tag: 'button', text: '保存', placeholder: '', value: '', ariaLabel: '' },
     });
@@ -586,7 +586,7 @@ describe('aria-ref 友好标签（targetLabel → 留痕 label）', () => {
   }, 20000);
 
   it('aria-label 优先于可见文本；点击失败（stale ref 超时）也带上 label', async () => {
-    const { createClickTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createClickTool } = await import('../src/pi/browser-tools/browser.js');
     const stale = makeFakePage({
       locatorEvaluateResult: { tag: 'button', text: '旧文案', placeholder: '', value: '', ariaLabel: '导出报表' },
       clickError: new Error('Timeout 5000ms exceeded waiting for locator("aria-ref=e99")'),
@@ -598,7 +598,7 @@ describe('aria-ref 友好标签（targetLabel → 留痕 label）', () => {
   }, 20000);
 
   it('fill aria-ref → placeholder 命中输入框角色标签；非 aria target 不查元素', async () => {
-    const { createFillTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createFillTool } = await import('../src/pi/browser-tools/browser.js');
     const fake = makeFakePage({
       inputValue: 'wy',
       locatorEvaluateResult: { tag: 'input', text: '', placeholder: '用户名', ariaLabel: '' },
@@ -616,7 +616,7 @@ describe('aria-ref 友好标签（targetLabel → 留痕 label）', () => {
   }, 20000);
 
   it('input type 决定角色词：checkbox → 复选框；关联 <label> 文本优先于 placeholder（升格 role 定位器拿真名）', async () => {
-    const { createClickTool, createFillTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createClickTool, createFillTool } = await import('../src/pi/browser-tools/browser.js');
     const cb = makeFakePage({
       locatorEvaluateResult: {
         tag: 'input',
@@ -654,7 +654,7 @@ describe('aria-ref 友好标签（targetLabel → 留痕 label）', () => {
   }, 20000);
 
   it('select 无 aria-label/关联 label → 裸 下拉框（不拿 option 文本拼接当名字，升格才编译不出垃圾 name）', async () => {
-    const { createSelectTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createSelectTool } = await import('../src/pi/browser-tools/browser.js');
     const fake = makeFakePage({
       locatorEvaluateResult: { tag: 'select', text: '待审核 已驳回 已通过', ariaLabel: '' },
     });
@@ -665,7 +665,7 @@ describe('aria-ref 友好标签（targetLabel → 留痕 label）', () => {
   }, 20000);
 
   it('role locator 执行验证：唯一命中（count=1）→ details.validatedRoleLocator；歧义（count=2）只留 label', async () => {
-    const { createClickTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createClickTool } = await import('../src/pi/browser-tools/browser.js');
     const info = { tag: 'button', text: '保存', placeholder: '', value: '', ariaLabel: '', labelText: '' };
 
     const unique = makeFakePage({ locatorEvaluateResult: info, roleLocatorCount: 1 });
@@ -685,7 +685,7 @@ describe('aria-ref 友好标签（targetLabel → 留痕 label）', () => {
   }, 20000);
 
   it('frame 前缀 ref（f1e32）跳过验证：getByRole 只看主 frame，主 frame 唯一证明不了 frame 内元素', async () => {
-    const { createClickTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createClickTool } = await import('../src/pi/browser-tools/browser.js');
     const fake = makeFakePage({
       locatorEvaluateResult: { tag: 'button', text: '保存', placeholder: '', value: '', ariaLabel: '', labelText: '' },
       roleLocatorCount: 1,
@@ -699,7 +699,7 @@ describe('aria-ref 友好标签（targetLabel → 留痕 label）', () => {
   }, 20000);
 
   it('fill aria-ref → 验证走通（textbox 角色）；getByRole 抛错 → 静默无验证（label 不丢）', async () => {
-    const { createFillTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createFillTool } = await import('../src/pi/browser-tools/browser.js');
     const info = { tag: 'input', inputType: 'text', gateText: '', text: '', ariaLabel: '', labelText: '用户名', placeholder: '', value: '' };
 
     const ok = makeFakePage({ locatorEvaluateResult: info, inputValue: 'wy', roleLocatorCount: 1 });
@@ -719,7 +719,7 @@ describe('aria-ref 友好标签（targetLabel → 留痕 label）', () => {
 
 describe('observe 语义树 + aria-ref 直点', () => {
   it('observe 返回语义树段：含 [ref=eN] 与 aria-ref 用法提示', async () => {
-    const { createObserveTool } = await import('../src/pi/exploration/tools/observe.js');
+    const { createObserveTool } = await import('../src/pi/browser-tools/observe.js');
     const fake = makeFakePage({
       evaluateResult: [],
       ariaSnapshotResult: '- banner\n  - button "保存" [ref=e7]\n- main\n  - textbox "用户名" [ref=e5]',
@@ -736,7 +736,7 @@ describe('observe 语义树 + aria-ref 直点', () => {
   }, 20000);
 
   it('语义树超长 → 6000 字符截断 + 截断标记', async () => {
-    const { createObserveTool } = await import('../src/pi/exploration/tools/observe.js');
+    const { createObserveTool } = await import('../src/pi/browser-tools/observe.js');
     const fake = makeFakePage({ evaluateResult: [], ariaSnapshotResult: 'x'.repeat(7000) });
     const tool = createObserveTool({ page: fake.page, vision: false, scopeOrigins: ['http://sut.example.com'] });
 
@@ -748,7 +748,7 @@ describe('observe 语义树 + aria-ref 直点', () => {
   }, 20000);
 
   it('ariaSnapshot 抛错 → 工具仍成功，无语义树段（镜像 dumpElements 降级）', async () => {
-    const { createObserveTool } = await import('../src/pi/exploration/tools/observe.js');
+    const { createObserveTool } = await import('../src/pi/browser-tools/observe.js');
     const fake = makeFakePage({ evaluateResult: [], ariaSnapshotResult: new Error('snapshot boom') });
     const tool = createObserveTool({ page: fake.page, vision: false, scopeOrigins: ['http://sut.example.com'] });
 
@@ -758,7 +758,7 @@ describe('observe 语义树 + aria-ref 直点', () => {
   }, 20000);
 
   it('click target=aria-ref=e12 → 脆弱闸放行，selector 直通 page.locator', async () => {
-    const { createClickTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createClickTool } = await import('../src/pi/browser-tools/browser.js');
     const fake = makeFakePage();
     const tool = createClickTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
 
@@ -769,7 +769,7 @@ describe('observe 语义树 + aria-ref 直点', () => {
   }, 20000);
 
   it('fill target=aria-ref=e5 → 全流程走通（占位符替换/回读不受影响）', async () => {
-    const { createFillTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createFillTool } = await import('../src/pi/browser-tools/browser.js');
     const fake = makeFakePage({ inputValue: 'wy' });
     const tool = createFillTool({
       page: fake.page,
@@ -785,7 +785,7 @@ describe('observe 语义树 + aria-ref 直点', () => {
   }, 20000);
 
   it('stale ref（点击超时）→ isError + 文案引导重新 observe', async () => {
-    const { createClickTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createClickTool } = await import('../src/pi/browser-tools/browser.js');
     const fake = makeFakePage({
       clickError: new Error('Timeout 5000ms exceeded waiting for locator("aria-ref=e99")'),
     });

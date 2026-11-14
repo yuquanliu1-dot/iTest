@@ -21,10 +21,10 @@
  */
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from '@earendil-works/pi-ai';
-import { isOpenDropdownFilter } from '../../../execute/dropdownFilter.js';
-import { brittleSelectorReason, destructiveActionReason, scopeViolationReason } from '../../../execute/gates.js';
+import { isOpenDropdownFilter } from '../../execute/dropdownFilter.js';
+import { brittleSelectorReason, destructiveActionReason, scopeViolationReason } from '../../execute/gates.js';
 import { toolErr, toolOk } from './result.js';
-import type { ToolDeps } from './index.js';
+import type { ToolDeps } from './observe.js';
 
 /** Brief settle after an action (same params as legacy settleAfterAction): let navigation/re-render land before the next action. */
 async function settleAfterAction(page: ToolDeps['page']): Promise<void> {

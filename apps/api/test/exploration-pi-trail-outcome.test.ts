@@ -13,7 +13,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { fallbackFailureReason, readToolSummary } from '../src/pi/exploration/trail.js';
-import { trailStepOf } from '../src/pi/exploration/tools/index.js';
+import { trailStepOf } from '../src/pi/browser-tools/trail.js';
 import { trailToSteps } from '../src/execute/explorationPrompt.js';
 
 /** The summary of a tool result (details field). */
@@ -45,7 +45,7 @@ describe('留痕结果摘要（outcome）', () => {
   }, 20000);
 
   it('navigate 工具：越界被拒的摘要写明原因（详情页要能看出「为什么没成」）', async () => {
-    const { createNavigateTool } = await import('../src/pi/exploration/tools/browser.js');
+    const { createNavigateTool } = await import('../src/pi/browser-tools/browser.js');
     const tool = createNavigateTool({
       page: {} as never,
       vision: true,

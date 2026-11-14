@@ -21,7 +21,7 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from '@earendil-works/pi-ai';
 import type { BrowserContext, Page } from 'playwright-core';
-import { toolErr, toolOk } from './result.js';
+import { toolErr, toolOk } from '../../browser-tools/result.js';
 
 export type FaultMode = 'offline' | 'slow_network' | 'cpu_throttle' | 'none';
 

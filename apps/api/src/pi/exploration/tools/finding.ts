@@ -13,7 +13,7 @@
  */
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from '@earendil-works/pi-ai';
-import { toolErr, toolOk, toolOkImage } from './result.js';
+import { toolErr, toolOk, toolOkImage } from '../../browser-tools/result.js';
 import type { ExplorationDeps } from './index.js';
 
 export function createReportFindingTool(deps: ExplorationDeps) {

@@ -13,12 +13,12 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from '@earendil-works/pi-ai';
 import type { Page } from 'playwright-core';
-import { dumpElements, type ElementInfo } from '../../../execute/elementDump.js';
-import { waitForPageSettled } from '../../../execute/pageSettle.js';
-import { captureLiveRegionMessages } from '../../../execute/liveRegion.js';
-import { brittleSelectorReason } from '../../../execute/gates.js';
+import { dumpElements, type ElementInfo } from '../../execute/elementDump.js';
+import { waitForPageSettled } from '../../execute/pageSettle.js';
+import { captureLiveRegionMessages } from '../../execute/liveRegion.js';
+import { brittleSelectorReason } from '../../execute/gates.js';
 import { toolErr, toolOk, toolOkImage } from './result.js';
-import { logger } from '../../../logger.js';
+import { logger } from '../../logger.js';
 
 /** Tool-set dependencies (injected by the runner at assembly; the factory shape makes page swappable in tests). */
 export interface ToolDeps {
