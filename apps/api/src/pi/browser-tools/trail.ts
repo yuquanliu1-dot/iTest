@@ -10,6 +10,8 @@ import type { ExplorationStep } from '../../execute/explorationPrompt.js';
  * cases (trailToCaseSteps) works unchanged; pi-specific actions (observe/read_text/
  * evaluate/report_finding/note_excluded/finish/select/scroll/back) use their own tool name as
  * type — the detail page renders by "tool name + target", and trailToSteps takes the default branch.
+ * http_probe returns null (no trail entry at all): its result carries the forensics output itself, and a
+ * default-branch entry would leak into collect_case_steps as a junk compiled:null step.
  * Note: fill's value keeps the model's raw input (placeholder literal) — substitution happens
  * inside the tool, so the trail never contains real credentials.
  * Malformed args always get target='-' — the trail is an audit aid and must not throw on arg drift.
@@ -47,6 +49,9 @@ export function trailStepOf(toolName: string, args: unknown): ExplorationStep | 
     }
     case 'evaluate':
       return { type: 'evaluate', target: '-', ok: true };
+    case 'http_probe':
+      // Probe results are consumed directly (compiledStep lives in the tool result); never a trail/case step.
+      return null;
     case 'sql_probe': {
       // Same semantics as legacy: normalize whitespace + cap length 1000 (audit must see "what was actually queried", without bloating on overlength).
       const q = typeof o.query === 'string' ? o.query : '';

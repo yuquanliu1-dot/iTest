@@ -9,8 +9,8 @@
  *   and rejects an empty trail;
  * - authorize_destructive gates on confirm:true.
  *
- * assistantBrowser is mocked (no real env/browser); sqlProbe is mocked (no DB touched — its
- * lazy-env path is exercised in exploration-pi-tools / http-probe style unit tests).
+ * assistantBrowser is mocked (no real env/browser); sqlProbe is mocked in the assembly suite
+ * (no DB touched) — the real tool's lazy-env rejection paths are unit-tested below via importActual.
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { Page } from 'playwright-core';
@@ -147,15 +147,25 @@ describe('buildSpaceNativeTools', () => {
     expect(text).toMatch(/真实|navigate|click/);
   });
 
-  it('authorize_destructive 必须显式 confirm:true 才授权', async () => {
-    const tools = buildSpaceNativeTools(makeCtx());
+  it('authorize_destructive 必须显式 confirm:true 才授权，且落写共享 deps.allowDestructive', async () => {
+    const ctx = makeCtx();
+    mockEnsure(makeFakePage('http://sut.example.com/app'));
+    const tools = buildSpaceNativeTools(ctx);
+    // Bootstrap once through any wrapped tool to capture the shared deps object — authorize writes
+    // deps.allowDestructive directly (load-bearing when the channel does not exist yet, because
+    // setDestructiveAllowed would silently no-op).
+    await tools.find((t) => t.name === 'navigate')!.execute('c0', { url: 'http://sut.example.com/app' });
+    const deps = vi.mocked(ensureAssistantBrowser).mock.calls[0]![1] as { allowDestructive: boolean };
+    expect(deps.allowDestructive).toBe(false);
     const auth = tools.find((t) => t.name === 'authorize_destructive')!;
     const denied = await auth.execute('c1', { confirm: false });
     expect(denied.isError).toBe(true);
     expect(setDestructiveAllowed).not.toHaveBeenCalled();
+    expect(deps.allowDestructive).toBe(false);
     const allowed = await auth.execute('c2', { confirm: true });
     expect(allowed.isError).toBeFalsy();
     expect(setDestructiveAllowed).toHaveBeenCalledWith('t-1', true);
+    expect(deps.allowDestructive).toBe(true);
   });
 
   it('http_probe 经 wrap 后也走 ensure（scope 白名单由引导填充后生效）', async () => {
@@ -169,5 +179,39 @@ describe('buildSpaceNativeTools', () => {
     expect(ensureAssistantBrowser).toHaveBeenCalled();
     const text = (r.content as Array<{ type: string; text: string }>).map((c) => c.text).join('');
     expect(text).toMatch(/越界|不在允许范围/);
+  });
+});
+
+describe('sql_probe lazy env (real tool via importActual — the module mock above covers assembly only)', () => {
+  const loadRealCreateSqlProbe = async () =>
+    (await vi.importActual<typeof import('../src/pi/browser-tools/sqlProbe.js')>(
+      '../src/pi/browser-tools/sqlProbe.js',
+    )).createSqlProbeTool;
+
+  /** Minimal SqlProbeEnv stub: nothing is called before the dbs.length check, so the resolvers never run. */
+  const minimalEnv = () => ({
+    dbs: [] as ReadonlyArray<{ label: string; dialect: string }>,
+    resolveDb: () => null,
+    resolveDbPool: async () => {
+      throw new Error('unreachable');
+    },
+  });
+
+  it('lazy env 解析为 null → 工具错误提示数据库未配置', async () => {
+    const create = await loadRealCreateSqlProbe();
+    const tool = create({ env: () => null, dbRefs: [] });
+    const r = await tool.execute('c1', { query: 'SELECT 1' });
+    expect(r.isError).toBe(true);
+    const text = (r.content as Array<{ type: string; text: string }>).map((c) => c.text).join('');
+    expect(text).toContain('数据库');
+  });
+
+  it('lazy env.dbs 为空 → 同样拒绝（数据库未配置）', async () => {
+    const create = await loadRealCreateSqlProbe();
+    const tool = create({ env: minimalEnv, dbRefs: [] });
+    const r = await tool.execute('c1', { query: 'SELECT 1' });
+    expect(r.isError).toBe(true);
+    const text = (r.content as Array<{ type: string; text: string }>).map((c) => c.text).join('');
+    expect(text).toContain('数据库');
   });
 });

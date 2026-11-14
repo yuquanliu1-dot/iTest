@@ -73,22 +73,24 @@ export function buildSpaceNativeTools(ctx: SpaceToolsContext): ToolDefinition[] 
 
   /**
    * Lazy-bootstrap wrapper + trail recorder (browser actions, http_probe, sql_probe).
-   * Bootstrap failure returns a tool error instead of throwing (pi tools never throw — a thrown
-   * exception breaks the agent loop). Trail enrichment covers only the fields trailToCaseSteps
-   * consumes (ok/label/validatedRoleLocator; see the file header for the runner-duplication note).
+   * Only the bootstrap is guarded: its failure is a channel-not-ready condition and returns a tool
+   * error (实测通道未就绪 prefix) instead of throwing. Inner tool errors propagate as-is — the tool
+   * layer reports its own failures via toolErr results, and a thrown exception is a genuine tool bug
+   * that must not be mislabeled as a bootstrap failure. Trail enrichment covers only the fields
+   * trailToCaseSteps consumes (ok/label/validatedRoleLocator; see the file header for the
+   * runner-duplication note).
    */
   const wrap = (t: ToolDefinition): ToolDefinition => ({
     ...t,
     executionMode: 'sequential',
     execute: async (callId, params, signal, onUpdate, tctx) => {
-      let r;
       try {
         await ensureAssistantBrowser(ctx, deps);
-        r = await t.execute(callId, params, signal, onUpdate, tctx);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        return toolErr(`实测通道未就绪：${msg.slice(0, 120)}`, `${t.name}: error ${msg.slice(0, 200)}`);
+        return toolErr(`实测通道未就绪：${msg.slice(0, 120)}`, `${t.name}: bootstrap error ${msg.slice(0, 200)}`);
       }
+      const r = await t.execute(callId, params, signal, onUpdate, tctx);
       const step = trailStepOf(t.name, params);
       if (step) {
         step.ok = !r.isError;
