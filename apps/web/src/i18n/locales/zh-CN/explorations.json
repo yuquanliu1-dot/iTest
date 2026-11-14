@@ -163,5 +163,16 @@
   "backToList": "返回列表",
   "zoomImage": "查看大图",
   "viewAll": "查看全部",
-  "emptySession": "（未命名会话）"
+  "emptySession": "（未命名会话）",
+  "list": {
+    "searchPlaceholder": "搜索标题或章程",
+    "columnTitle": "标题",
+    "columnCharter": "章程",
+    "columnStatus": "状态",
+    "columnCreatedAt": "创建时间",
+    "facetStatus": "状态",
+    "facetCreator": "创建人",
+    "emptyFilteredTitle": "没有符合条件的探索会话",
+    "emptyFilteredDesc": "调整搜索或筛选条件，或新建一个会话。"
+  }
 }

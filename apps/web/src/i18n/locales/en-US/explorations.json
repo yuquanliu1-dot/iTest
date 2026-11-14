@@ -163,5 +163,16 @@
   "backToList": "Back to list",
   "zoomImage": "Enlarge",
   "viewAll": "View all",
-  "emptySession": "(untitled session)"
+  "emptySession": "(untitled session)",
+  "list": {
+    "searchPlaceholder": "Search title or charter",
+    "columnTitle": "Title",
+    "columnCharter": "Charter",
+    "columnStatus": "Status",
+    "columnCreatedAt": "Created",
+    "facetStatus": "Status",
+    "facetCreator": "Creator",
+    "emptyFilteredTitle": "No matching exploration sessions",
+    "emptyFilteredDesc": "Adjust the search or filters, or start a new session."
+  }
 }

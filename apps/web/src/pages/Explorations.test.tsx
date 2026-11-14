@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { NuqsAdapter } from 'nuqs/adapters/react-router/v6';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 // api mocks only the endpoints used by the list and the card inline actions (creating a session/matrix is out of scope for this suite).
@@ -62,15 +63,17 @@ function renderList() {
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={['/p/p1/v/v1/explorations']}>
-        <Routes>
-          <Route path="/p/:projectId/v/:versionId/explorations" element={<Explorations />} />
-        </Routes>
+        <NuqsAdapter>
+          <Routes>
+            <Route path="/p/:projectId/v/:versionId/explorations" element={<Explorations />} />
+          </Routes>
+        </NuqsAdapter>
       </MemoryRouter>
     </QueryClientProvider>,
   );
 }
 
-describe('探索会话列表卡片', () => {
+describe('探索会话列表（表格视图）', () => {
   beforeEach(() => {
     explorationList.mockReset();
     explorationCancel.mockReset();
@@ -81,19 +84,19 @@ describe('探索会话列表卡片', () => {
     explorationCreate.mockResolvedValue({ ...base, id: 's-new' });
   });
 
-  it('卡片显示缺陷候选数徽标', async () => {
+  it('缺陷候选列：有候选记数（>0 警示色格带 title）', async () => {
     mockList([{ ...base, id: 's1', status: 'completed', findingsCount: 3 }]);
     renderList();
     await waitFor(() => expect(screen.getByText('资产页探索')).toBeTruthy());
-    const badge = screen.getByTitle('缺陷候选');
-    expect(badge.textContent).toContain('3');
+    expect(screen.getByTitle('缺陷候选').textContent).toContain('3');
   });
 
-  it('无缺陷候选 → 徽标记 0', async () => {
+  it('无缺陷候选 → 记 0（无 title，弱化为静音灰）', async () => {
     mockList([{ ...base, id: 's1', status: 'completed' }]);
     renderList();
     await waitFor(() => expect(screen.getByText('资产页探索')).toBeTruthy());
-    expect(screen.getByTitle('缺陷候选').textContent).toContain('0');
+    expect(screen.queryByTitle('缺陷候选')).toBeNull();
+    expect(screen.getByText('0')).toBeTruthy();
   });
 
   it('运行中会话：给取消按钮，不给删除（执行器还在写）', async () => {
