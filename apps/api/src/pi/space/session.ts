@@ -460,39 +460,46 @@ export function subscribeThread(
   fn: (e: unknown) => void,
   opts: { includeSnapshot?: boolean } = {},
 ): () => void {
+  // includeSnapshot=false is the react-pi live-stream wire contract ("?snapshot=false skips initial snapshot"):
+  // that client already holds the transcript via REST getThread and treats ANY snapshot frame's seq as the replay
+  // high-water mark — sending one makes it drop the entire buffered replay. The replay loop below must therefore
+  // run in BOTH modes: it is the only restore path for browser_live/login_progress/announce/stage state on a cold
+  // page open of an idle thread. Only the snapshot frame itself is conditional.
+  const wantSnapshot = opts.includeSnapshot !== false;
   const rec = records.get(threadId);
   if (!rec) {
-    if (opts.includeSnapshot === true) {
+    if (wantSnapshot) {
       fn(snapshotEventOf(threadId, 0, { metadata: { id: threadId, status: 'idle', messageCount: 0 }, messages: [] }));
     }
     return () => {};
   }
-  if (opts.includeSnapshot === true) {
-    // The snapshot must go through drainedSnapshotOf (watermark ≥ content, see its comment) and cannot be produced synchronously → register the listener
-    // synchronously first (the unsub contract of no-await between the closed check above and the assignment is unchanged), then deliver snapshot + buffered replay asynchronously:
-    // queued deliveries reach this listener first (the snapshot then replaces wholesale, its content necessarily includes these events and the watermark covers their seq,
-    // so the frontend won't double-append), followed by replaying buffered custom events and still-pending confirmation cards in publish order. The frontend store
-    // dedupes by seq: events already delivered live don't take effect twice via replay, and ones missed during disconnection are naturally filled in (state rebuild).
-    void (async () => {
-      try {
+  // The snapshot must go through drainedSnapshotOf (watermark ≥ content, see its comment) and cannot be produced synchronously → register the listener
+  // synchronously first (the unsub contract of no-await between the closed check above and the assignment is unchanged), then deliver snapshot + buffered replay asynchronously:
+  // queued deliveries reach this listener first (the snapshot then replaces wholesale, its content necessarily includes these events and the watermark covers their seq,
+  // so the frontend won't double-append), followed by replaying buffered custom events and still-pending confirmation cards in publish order. The frontend store
+  // dedupes by seq: events already delivered live don't take effect twice via replay, and ones missed during disconnection are naturally filled in (state rebuild).
+  // The add MUST precede the async block: in live mode (wantSnapshot=false) the replay loop has no await before it and would see an unregistered listener.
+  rec.listeners.add(fn);
+  void (async () => {
+    try {
+      if (wantSnapshot) {
         const snapshot = await drainedSnapshotOf(rec);
         if (!rec.listeners.has(fn)) return; // after unsubscribe, no more delivery (SSE closed; writing would only error)
         fn(snapshotEventOf(rec.threadId, snapshot.seq ?? 0, snapshot));
-        const now = Date.now();
-        for (const r of rec.customEvents) {
-          if (!rec.listeners.has(fn)) return;
-          if (now - r.publishedAt > CUSTOM_EVENT_REPLAY_TTL_MS) continue;
-          fn(r.ev);
-        }
-        for (const p of pendingConfirmPayloads()) {
-          if (p.threadId === threadId && rec.listeners.has(fn)) fn(p);
-        }
-      } catch (err) {
-        logger.warn({ err, threadId: rec.threadId }, 'thread snapshot emit failed');
       }
-    })();
-  }
-  rec.listeners.add(fn);
+      const now = Date.now();
+      for (const r of rec.customEvents) {
+        if (!rec.listeners.has(fn)) return;
+        if (now - r.publishedAt > CUSTOM_EVENT_REPLAY_TTL_MS) continue;
+        fn(r.ev);
+      }
+      for (const p of pendingConfirmPayloads()) {
+        if (p.threadId === threadId && rec.listeners.has(fn)) fn(p);
+      }
+    } catch (err) {
+      logger.warn({ err, threadId: rec.threadId }, 'thread snapshot emit failed');
+    }
+  })();
   return () => { rec.listeners.delete(fn); };
 }
 

@@ -414,7 +414,13 @@ spaceRoute.get('/threads/:id/events', async (req, res) => {
     // the in-session custom events buffered during disconnection (announce/stage/…) plus still-pending confirmation cards;
     // the frontend store dedupes by seq — reconnects lose no live state; confirm_request / stage events go through the same listeners channel via emitThreadEvent.
     // subscribeThread returns unsub synchronously: between the closed check above and the assignment there is no await, no race window.
-    unsub = subscribeThread(req.params.id!, send, { includeSnapshot: true });
+    // ?snapshot=false is react-pi's live-stream contract ("skips initial snapshot"): that client already holds the transcript
+    // via REST getThread and treats ANY snapshot frame's seq as the replay high-water mark — an unsolicited snapshot made
+    // it silently drop the whole buffered replay, so browser_live/login_progress/announce never restored the live-view
+    // rail on a cold page open of an idle thread. Honor the param: no snapshot frame, buffered replay still sent.
+    // Stream-failure reconnects switch to snapshotRecoveryUrl (no query) → snapshot again for the rebase — unchanged.
+    const includeSnapshot = req.query.snapshot !== 'false';
+    unsub = subscribeThread(req.params.id!, send, { includeSnapshot });
     // Cross-replica mirror: when the thread lives on another replica, events are relayed via Redis into the same response (origin filters this replica's loopback,
     // avoiding double-delivery of locally delivered events). When the thread runs on this replica, local listeners cover it and the mirror stays silent.
     unsubMirror = subscribeThreadMirror(req.params.id!, send);

@@ -286,6 +286,25 @@ describe('space session supervisor', () => {
     unsub();
   }, 30_000);
 
+  it('live-stream contract(includeSnapshot=false):不发 snapshot 帧,但仍按序回放缓冲 customEvents(冷开空闲线程恢复 live view 的唯一通路)', async () => {
+    const { versionId } = await seedProject(pool);
+    const threadId = await insertSpaceThread(versionId);
+    const { ensureSpaceRecord, emitThreadEvent, subscribeThread } = await import('../src/pi/space/session.js');
+    await ensureSpaceRecord(threadId);
+    // Buffer two custom events first, simulating a finished authoring round (browser_live start + idle-TTL end)
+    emitThreadEvent(threadId, { type: 'browser_live', phase: 'start', liveUrl: '/live/x' });
+    emitThreadEvent(threadId, { type: 'browser_live', phase: 'end' });
+    const events: Record<string, unknown>[] = [];
+    const unsub = subscribeThread(threadId, (e) => events.push(e as Record<string, unknown>), { includeSnapshot: false });
+    await vi.waitFor(() => expect(events.length).toBeGreaterThanOrEqual(2));
+    // react-pi treats ANY snapshot frame's seq as the replay high-water mark — a snapshot here would make it drop the whole buffered replay
+    expect(events.some((e) => e.type === 'snapshot')).toBe(false);
+    expect(events.map((e) => e.type)).toEqual(['browser_live', 'browser_live']);
+    expect(events[0]).toMatchObject({ phase: 'start', threadId });
+    expect(events[1]).toMatchObject({ phase: 'end', threadId });
+    unsub();
+  }, 30_000);
+
   it('毒快照回归:泵未盖戳时取快照须等投递完成,水位盖住 message_start(只输一次回显两次的根因)', async () => {
     const { projectId, versionId } = await seedProject(pool);
     const threadId = await insertSpaceThread(versionId);
