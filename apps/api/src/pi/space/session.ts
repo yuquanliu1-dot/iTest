@@ -124,9 +124,9 @@ interface CustomEventRecord {
   ev: Record<string, unknown>;
 }
 
-/** Buffer count cap: beyond it, drop from the oldest (a 20-step verify_case produces ~43 events; 100 holds two rounds). */
+/** Buffer count cap: beyond it, drop from the oldest (calibrated when a 20-step verify run produced ~43 events; 100 holds two rounds). */
 const MAX_CUSTOM_EVENT_BUFFER = 100;
-/** Replay TTL: only cover events within 60min (covers verify_case's global watchdog cap and confirm's 5min pending window). */
+/** Replay TTL: only cover events within 60min (covers long-running executions on the thread and confirm's 5min pending window). */
 const CUSTOM_EVENT_REPLAY_TTL_MS = 60 * 60_000;
 
 const records = new Map<string, ThreadRecord>();

@@ -73,7 +73,7 @@ export async function runLoginPrepareInternal(
       executablePath: process.env.CHROMIUM_PATH || undefined,
     });
     // Live view: the login process is visible to the user (form-filling/captcha/submit all appear in the stream).
-    // Same contract as verify_case/solidify_case — registerLiveView gets a random key,
+    // Same contract as the assistant browser channel — registerLiveView gets a random key,
     // the start event hands the stream URL to the frontend LiveViewRail, and on end close() tears the stream down (the recording stays for replay).
     // ctx.liveView === false is the batch background link: no view source registered, saving the 0.5fps screenshot-polling overhead.
     try {
@@ -89,7 +89,7 @@ export async function runLoginPrepareInternal(
         targetUrl,
         liveUrl: live ? `/api/assistant/threads/${ctx.threadId}/live/${live.key}` : undefined,
       });
-      // Credential substitution reuses the execution layer's single implementation (the same ruler as verify_case/solidify_case/mechanical replay):
+      // Credential substitution reuses the execution layer's single implementation (the same ruler as mechanical replay and the assistant browser channel):
       // explicit webRef takes priority; the default walks the "case web_service_ref → environment default web" chain.
       const summary = await runAiTask(
         page,
@@ -109,7 +109,7 @@ export async function runLoginPrepareInternal(
         throw new LoginPrepareRefusal(`登录失败: ${reason}`);
       }
       const storageState = await context.storageState();
-      // Warm the cache: verify_case and subsequent perform_login on the same environment+account reuse it directly (expiry self-heals)
+      // Warm the cache: the assistant browser bootstrap and subsequent perform_login on the same environment+account reuse it directly (expiry self-heals)
       saveLoginState(loginStateKey(envCtx.envId, cred?.user), storageState);
       ctx.emit({ type: 'login_progress', phase: 'end', result: 'passed' });
       return storageState;

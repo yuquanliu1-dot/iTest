@@ -1,5 +1,5 @@
 /**
- * In-process login-state cache: verify_case / perform_login reuse a logged-in storageState by `${envId}:${user}`,
+ * In-process login-state cache: perform_login / the assistant browser bootstrap reuse a logged-in storageState by `${envId}:${user}`,
  * saving the repeated login+captcha cost of every call (~2 minutes per visual-LLM round trip).
  * Memory only: storageState carries session cookies — never persisted, never fed into LLM context/tool returns/logs, cleared on process restart.
  * Expiry is not explicitly invalidated — when the cached state lands on a login page, the AI-driven flow re-logs-in with credentials and writes back (self-healing; worst case it degrades back to no cache).

@@ -9,7 +9,7 @@
  * (buttons/toasts containing 「提示」「需」 etc. were being dropped).
  *
  * Switched to letting the LLM judge: it understands natural-language semantics and can tell 「保存」 (real button copy)
- * from 「保存成功」 (a descriptive assertion). It runs once on verify_case's real page; the judgment basis is the copy
+ * from 「保存成功」 (a descriptive assertion). It runs once on the replay run's real page; the judgment basis is the copy
  * actually present on the page, not guessing.
  *
  * Key design: best-effort + never silently drop. When judged descriptive, return null and let the caller degrade,

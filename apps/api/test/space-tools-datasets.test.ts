@@ -278,11 +278,12 @@ describe('stage_case 文案：DB/API 步例外 + sql 变量绑定规则', () => 
 
     // (1) DB/API exception: compiled must be carried at the stage stage already (they don't go through the browser)
     expect(tool.description).toContain('查库/调接口的步——sql / httpRequest——必须给出');
-    expect(guidelines).toContain('唯一例外：查库/调接口的步骤（sql / httpRequest）必须在这一步就带上 compiled');
+    expect(guidelines).toContain('例外（两类，都必须在这一步就带上 compiled）');
+    expect(guidelines).toContain('①查库/调接口的步骤（sql / httpRequest）——它们不经浏览器执行');
     expect(guidelines).toContain('DB/API 步（sql / httpRequest）不经浏览器执行');
     // The original ban still exists (must not be deleted into unconditional allowance), but immediately followed by the exception
     const ban = guidelines.indexOf('stage_case 的 step 默认不输出 compiled 字段');
-    const exc = guidelines.indexOf('唯一例外：查库/调接口的步骤（sql / httpRequest）必须在这一步就带上 compiled');
+    const exc = guidelines.indexOf('例外（两类，都必须在这一步就带上 compiled）');
     expect(ban).toBeGreaterThanOrEqual(0);
     expect(exc).toBeGreaterThan(ban);
 

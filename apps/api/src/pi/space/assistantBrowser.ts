@@ -65,7 +65,7 @@ export function setDestructiveAllowed(threadId: string, v: boolean): void {
   if (ch) ch.deps.allowDestructive = v;
 }
 
-/** Frontend-playable MJPEG URL for a thread's live view (same construction as perform_login/verify_case). */
+/** Frontend-playable MJPEG URL for a thread's live view (same construction as perform_login's live view). */
 function liveUrlOf(threadId: string, key: string): string {
   return `/api/assistant/threads/${threadId}/live/${key}`;
 }
