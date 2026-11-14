@@ -48,70 +48,73 @@ describe('trajectoryParse：JSONL → 会话轮次', () => {
     expect(tr.timestamp).toBe(Date.parse('2026-11-01T08:02:00.000Z'));
   });
 
-  /** Production-shaped verify rdata body (session wrapper's ok:true → isError:false; text is a JSON string). */
-  const passedBody = (extra: Record<string, unknown> = {}) => JSON.stringify({ result: 'passed', basedOn: 'staged', steps: [], ...extra });
-  const failedBody = (extra: Record<string, unknown> = {}) => JSON.stringify({ result: 'failed', basedOn: 'staged', failure: { stepOrder: 1, error: '找不到按钮' }, ...extra });
-  const verifyLine = (callId: string, caseId: string, text: string, isError = false) => ([
-    msgLine('assistant', [toolCallBlock(callId, 'verify_case', { caseId })]),
-    msgLine('toolResult', [{ type: 'text', text }], { toolCallId: callId, toolName: 'verify_case', isError }),
+  /** stage_case fixtures: the evidence anchor is >=1 step carrying a non-empty compiled array + a non-error tool result (the result body text is no longer judged). */
+  const compiledStep = { action: '点击登录', compiled: [{ kind: 'click', locator: [{ strategy: 'css', value: '#loginBtn' }] }] };
+  const nlStep = { action: '输入错误密码' }; // pure natural-language draft: no compiled → no execution proof
+  const stageLine = (callId: string, localId: string, steps: unknown[], isError = false) => ([
+    msgLine('assistant', [toolCallBlock(callId, 'stage_case', { localId, title: '草稿用例', steps })]),
+    msgLine('toolResult', [{ type: 'text', text: '已暂存用例「草稿用例」' }], { toolCallId: callId, toolName: 'stage_case', isError }),
   ]);
 
-  it('findVerifiedLocalIds：passed+staged→收录；isError=true（infra）不收；只有别的 case 的成功不收', async () => {
+  it('findVerifiedLocalIds：≥1 步带非空 compiled + 非 error 结果 → 收录；isError=true（infra）不收；只有别的 localId 的证据不收', async () => {
     const { parseSessionJsonl, findVerifiedLocalIds } = await import('../src/scheduler/trajectoryParse.js');
     const jsonl = [
-      ...verifyLine('a', 'ok-1', passedBody()),
-      ...verifyLine('b', 'infra-1', '验证失败: browser crashed', true),
-      ...verifyLine('c', 'other', passedBody()),
+      ...stageLine('a', 'ok-1', [compiledStep]),
+      ...stageLine('b', 'infra-1', [compiledStep], true),
+      ...stageLine('c', 'other', [compiledStep]),
     ].join('\n');
     const verified = findVerifiedLocalIds(parseSessionJsonl(jsonl), ['ok-1', 'infra-1']);
     expect(Array.from(verified)).toEqual(['ok-1']);
   });
 
-  it('C1 负向：ok:true + result:"failed"（常规验证失败的生产形态）→ 不算证实', async () => {
+  it('负面：steps 全无 compiled（纯 NL 草稿）+ 非 error 结果 → 不算证据', async () => {
     const { parseSessionJsonl, findVerifiedLocalIds } = await import('../src/scheduler/trajectoryParse.js');
-    const jsonl = [...verifyLine('a', 'loc-9', failedBody())].join('\n');
+    const jsonl = [...stageLine('a', 'loc-9', [nlStep])].join('\n');
     expect(findVerifiedLocalIds(parseSessionJsonl(jsonl), ['loc-9']).size).toBe(0);
   });
 
-  it('C1 负向：result:"passed" 但 basedOn:"db"（验的是撞名真用例非暂存草稿）→ 不算证实', async () => {
+  it('负面：compiled 为空数组（[] 等价无证据）→ 不算', async () => {
     const { parseSessionJsonl, findVerifiedLocalIds } = await import('../src/scheduler/trajectoryParse.js');
-    const jsonl = [...verifyLine('a', 'loc-9', JSON.stringify({ result: 'passed', basedOn: 'db' }))].join('\n');
+    const jsonl = [...stageLine('a', 'loc-9', [{ action: '点击登录', compiled: [] }])].join('\n');
     expect(findVerifiedLocalIds(parseSessionJsonl(jsonl), ['loc-9']).size).toBe(0);
   });
 
-  it('I1 时序：passed 后同 localId 又 stage_case（改稿未复验）→ 不算；stage_case 是别的 localId → 不影响', async () => {
+  it('I1 reset：先带 compiled 暂存（证据成立）→ 同 localId 重暂存不带 compiled → 证据重置；重暂存的是别的 localId → 不影响', async () => {
     const { parseSessionJsonl, findVerifiedLocalIds } = await import('../src/scheduler/trajectoryParse.js');
     const jsonl = [
-      ...verifyLine('a1', 'loc-a', passedBody()),
-      msgLine('assistant', [toolCallBlock('a2', 'stage_case', { localId: 'loc-a', title: '改过的草稿' })]),
-      ...verifyLine('b1', 'loc-b', passedBody()),
-      msgLine('assistant', [toolCallBlock('b2', 'stage_case', { localId: 'loc-other', title: '别的草稿' })]),
+      ...stageLine('a1', 'loc-a', [compiledStep]),
+      ...stageLine('a2', 'loc-a', [nlStep]),
+      ...stageLine('b1', 'loc-b', [compiledStep]),
+      ...stageLine('b2', 'loc-other', [nlStep]),
     ].join('\n');
     const verified = findVerifiedLocalIds(parseSessionJsonl(jsonl), ['loc-a', 'loc-b']);
     expect(Array.from(verified)).toEqual(['loc-b']);
   });
 
-  it('I1 末次胜：failed(JSON,isError:false)→修正 stage_case→再 verify passed → 算', async () => {
+  it('I1 末次胜：先无 compiled 暂存 → 补 compiled 重暂存 → 算', async () => {
     const { parseSessionJsonl, findVerifiedLocalIds } = await import('../src/scheduler/trajectoryParse.js');
     const jsonl = [
-      ...verifyLine('d1', 'loc-1', failedBody()),
-      msgLine('assistant', [toolCallBlock('d2', 'stage_case', { localId: 'loc-1', title: '修正后的草稿' })]),
-      ...verifyLine('d3', 'loc-1', passedBody()),
+      ...stageLine('d1', 'loc-1', [nlStep]),
+      ...stageLine('d2', 'loc-1', [compiledStep]),
     ].join('\n');
     expect(findVerifiedLocalIds(parseSessionJsonl(jsonl), ['loc-1']).size).toBe(1);
   });
 
-  it('fail-closed：isError:false 但正文非 JSON（纯文本「通过」）→ 不算', async () => {
-    const { parseSessionJsonl, findVerifiedLocalIds } = await import('../src/scheduler/trajectoryParse.js');
-    const jsonl = [...verifyLine('a', 'plain-1', '通过：终态达成')].join('\n');
-    expect(findVerifiedLocalIds(parseSessionJsonl(jsonl), ['plain-1']).size).toBe(0);
-  });
-
-  it('stage_case 缺 localId 字段 → 不影响既有 passed 判定（不误杀）', async () => {
+  it('结果正文不再是判据：带 compiled + isError:false，正文非 JSON（纯文本「已暂存」）→ 照算', async () => {
     const { parseSessionJsonl, findVerifiedLocalIds } = await import('../src/scheduler/trajectoryParse.js');
     const jsonl = [
-      ...verifyLine('a', 'loc-1', passedBody()),
-      msgLine('assistant', [toolCallBlock('s', 'stage_case', { title: '缺 localId 的调用' })]),
+      msgLine('assistant', [toolCallBlock('a', 'stage_case', { localId: 'plain-1', title: '草稿', steps: [compiledStep] })]),
+      msgLine('toolResult', [{ type: 'text', text: '已暂存用例（非 JSON 文本）' }], { toolCallId: 'a', toolName: 'stage_case', isError: false }),
+    ].join('\n');
+    expect(findVerifiedLocalIds(parseSessionJsonl(jsonl), ['plain-1']).size).toBe(1);
+  });
+
+  it('stage_case 缺 localId 字段 → 不影响既有判定（不误杀）', async () => {
+    const { parseSessionJsonl, findVerifiedLocalIds } = await import('../src/scheduler/trajectoryParse.js');
+    const jsonl = [
+      ...stageLine('a', 'loc-1', [compiledStep]),
+      msgLine('assistant', [toolCallBlock('s', 'stage_case', { title: '缺 localId 的调用', steps: [compiledStep] })]),
+      msgLine('toolResult', [{ type: 'text', text: '已暂存' }], { toolCallId: 's', toolName: 'stage_case', isError: false }),
     ].join('\n');
     expect(findVerifiedLocalIds(parseSessionJsonl(jsonl), ['loc-1']).size).toBe(1);
   });
@@ -119,8 +122,8 @@ describe('trajectoryParse：JSONL → 会话轮次', () => {
   it('findVerifiedLocalIds：toolResult 缺 isError 字段——不算成功（fail-closed）', async () => {
     const { parseSessionJsonl, findVerifiedLocalIds } = await import('../src/scheduler/trajectoryParse.js');
     const jsonl = [
-      msgLine('assistant', [toolCallBlock('x', 'verify_case', { caseId: 'no-flag-1' })]),
-      msgLine('toolResult', [{ type: 'text', text: '结果未带错误标志' }], { toolCallId: 'x', toolName: 'verify_case' }), // no isError
+      msgLine('assistant', [toolCallBlock('x', 'stage_case', { localId: 'no-flag-1', title: '草稿', steps: [compiledStep] })]),
+      msgLine('toolResult', [{ type: 'text', text: '结果未带错误标志' }], { toolCallId: 'x', toolName: 'stage_case' }), // no isError
     ].join('\n');
     const verified = findVerifiedLocalIds(parseSessionJsonl(jsonl), ['no-flag-1']);
     expect(verified.size).toBe(0);

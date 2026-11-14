@@ -279,7 +279,7 @@ stageRoute.post('/threads/:id/stage/save', async (req, res) => {
     for (const lid of localIds) emitStageRemove(threadId, kind, lid);
   }
 
-  // R2 trajectory store: confirmed persisted cases get trajectory distillation enqueued (fire-and-forget; the verify verdict is checked by the worker
+  // R2 trajectory store: confirmed persisted cases get trajectory distillation enqueued (fire-and-forget; the execution-proof verdict is checked by the worker
   // against the transcript, so confirmed-but-never-executed cases produce no trajectory). Must never affect the persist main flow.
   if (createdCaseIds.size > 0) {
     try {

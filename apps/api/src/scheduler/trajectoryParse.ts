@@ -59,47 +59,52 @@ export function parseSessionJsonl(content: string): ParsedTurn[] {
   return turns;
 }
 
-/** Criterion verification (final-review semantics): which of the localIds are confirmed by "verify_case actually passed and verified the staged draft".
- *  The session wrapper's ok:true does not mean verification passed — verify_case ordinary failures also return ok:true (isError=false),
- *  so the body JSON must be judged: result==='passed' and basedOn==='staged' ('db' may be a real persisted case
- *  whose name collides with the localId; different UUID namespaces, so it does not confirm this draft). isError:true is an infra error, always discarded.
- *  Ordering: each localId is judged by its last verify (fail→fix→pass is the normal path; only the final passed counts);
- *  if a stage_case with the same localId appears again after passed (draft was edited, not re-verified), that localId no longer counts as confirmed. */
+/** Criterion verification (final-review semantics): which of the localIds are evidenced by an execution-proven stage_case call.
+ *  The session wrapper's ok:true is not the verdict — the anchor is the staged draft itself: a stage_case counts as evidence when
+ *  >=1 of its steps carries a non-empty compiled array (execution proof compiled into the draft) AND its matching tool result is
+ *  not an error (isError:true is an infra error, always discarded; a missing isError flag is fail-closed).
+ *  Ordering: each localId is judged by its last stage (re-staging the same localId resets the previous evidence until a qualifying
+ *  result arrives; a re-stage without compiled leaves the localId unevidenced).
+ *  stage_case with a missing/bad localId doesn't affect the criterion (avoids false kills). */
 export function findVerifiedLocalIds(turns: ParsedTurn[], localIds: string[]): Set<string> {
   const want = new Set(localIds);
-  const passState = new Map<string, boolean>(); // localId → currently confirmed or not (last verify result; a later stage invalidates it)
-  const callById = new Map<string, string>(); // toolCallId → localId (only verify_case with a caseId hit)
+  const pending = new Map<string, boolean>(); // localId → whether the latest stage_case call carried execution proof (>=1 non-empty compiled array)
+  const callById = new Map<string, string>(); // toolCallId → localId (only stage_case with a localId hit)
+  const verified = new Set<string>();
   for (const t of turns) {
     if (t.role === 'assistant') {
       for (const c of t.toolCalls) {
-        if (c.name === 'verify_case') {
-          const caseId = String(c.arguments.caseId ?? '');
-          if (caseId && want.has(caseId)) callById.set(c.id, caseId);
-        } else if (c.name === 'stage_case') {
+        if (c.name === 'stage_case') {
           // stage_case with a missing/bad localId doesn't affect the criterion (avoids false kills)
           const lid = typeof c.arguments.localId === 'string' ? c.arguments.localId : '';
-          if (lid && want.has(lid)) passState.set(lid, false); // draft was edited — must re-verify to count
+          if (lid && want.has(lid)) {
+            callById.set(c.id, lid);
+            pending.set(lid, stageHasProof(c.arguments));
+            verified.delete(lid); // re-staging resets the previous evidence until a qualifying result arrives
+          }
         }
       }
-    } else if (t.role === 'toolResult' && t.toolName === 'verify_case' && t.isError === false && t.toolCallId) {
+    } else if (t.role === 'toolResult' && t.toolName === 'stage_case' && t.toolCallId) {
       const localId = callById.get(t.toolCallId);
-      if (localId) passState.set(localId, verifyPassed(t.text));
+      if (!localId) continue;
+      if (t.isError === false && pending.get(localId) === true) verified.add(localId);
+      else verified.delete(localId); // error result or proof-less stage → stale entry must not survive
     }
   }
-  const verified = new Set<string>();
-  for (const [lid, ok] of passState) if (ok) verified.add(lid);
   return verified;
 }
 
-/** verify_case toolResult body check: JSON with result==='passed' and basedOn==='staged'. fail-closed. */
-function verifyPassed(text: string): boolean {
-  try {
-    const p = JSON.parse(text) as { result?: unknown; basedOn?: unknown };
-    return p.result === 'passed' && p.basedOn === 'staged';
-  } catch {
-    return false;
-  }
-}
+// Old anchor: verify_case success (result==='passed' && basedOn==='staged').
+// New anchor: stage_case whose steps carry >=1 non-empty compiled array + non-error tool result.
+// Re-staging the same localId resets the previous evidence until a qualifying result arrives.
+const stageHasProof = (args: Record<string, unknown>): boolean => {
+  const steps = Array.isArray(args.steps) ? args.steps : [];
+  // Transcript arguments are the raw LLM output (pre-zod), so step elements may be null/non-objects — guard before the property read.
+  return steps.some((s) => {
+    const compiled = s && typeof s === 'object' ? (s as { compiled?: unknown }).compiled : undefined;
+    return Array.isArray(compiled) && compiled.length > 0;
+  });
+};
 
 /** Conversation compression: user full text / assistant decision text (thinking dropped) / toolCall summary lines / toolResult truncated head.
  *  Tail is truncated wholesale when over budget (distillation weights recent context); the first user message is always kept at the head —

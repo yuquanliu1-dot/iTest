@@ -1,5 +1,5 @@
 /**
- * Trajectory distillation worker orchestration: evidence verification (verify_case success chain) → LLM distillation → idempotent persistence.
+ * Trajectory distillation worker orchestration: evidence verification (stage_case execution-proof chain) → LLM distillation → idempotent persistence.
  * The stub LLM client always returns valid distillation JSON; the three failure paths — evidence unmet /
  * file missing / output invalid — must all be silently discarded (design §4.2: no retry, no blocking).
  */
@@ -60,18 +60,18 @@ describe('R2 trajectories：蒸馏 worker', () => {
     const caseId = (await pool.query(`INSERT INTO test_cases (group_id, version_id, title, expected_outcome) VALUES ($1,$2,'登录-密码错误',$3) RETURNING id`, [gid, versionId, '提示密码错误'])).rows[0]!.id;
     await pool.query(`INSERT INTO test_steps (case_id, "order", source, instruction) VALUES ($1,0,'ai','输入错误密码'),($1,1,'ai','点击登录')`, [caseId]);
     const callId = 'c1';
-    // Production shape: verify_case's ordinary failures are also ok:true → isError:false; the evidence lives in the body JSON (C1).
-    const verifyText = opts.verified
-      ? JSON.stringify({ result: 'passed', basedOn: 'staged', caseId: 'loc-1', resumeFrom: 0, steps: [] })
-      : JSON.stringify({ result: 'failed', basedOn: 'staged', caseId: 'loc-1', failure: { stepOrder: 1, error: '找不到元素' } });
+    // Evidence anchor: stage_case whose steps carry >=1 non-empty compiled array (execution proof); the tool result must not be an error.
+    const stageArgs = opts.verified
+      ? { localId: 'loc-1', title: '登录-密码错误', steps: [{ action: '点击登录', compiled: [{ kind: 'click', locator: [{ strategy: 'css', value: '#loginBtn' }] }] }] }
+      : { localId: 'loc-1', title: '登录-密码错误', steps: [{ action: '输入错误密码' }, { action: '点击登录' }] }; // pure NL draft: no compiled → no evidence
     const jsonl = [
       JSON.stringify({ type: 'session', version: 3, id: piThreadId, timestamp: 'x', cwd: '/x' }),
       JSON.stringify({ type: 'message', id: 'm1', parentId: null, timestamp: 'x', message: { role: 'user', content: [{ type: 'text', text: '建一条登录失败提示用例' }] } }),
       JSON.stringify({ type: 'message', id: 'm2', parentId: 'm1', timestamp: 'x', message: { role: 'assistant', content: [
-        { type: 'text', text: '先暂存再实测验证' },
-        { type: 'toolCall', id: callId, name: 'verify_case', arguments: { caseId: 'loc-1' } },
+        { type: 'text', text: '先暂存草稿' },
+        { type: 'toolCall', id: callId, name: 'stage_case', arguments: stageArgs },
       ] } }),
-      JSON.stringify({ type: 'message', id: 'm3', parentId: 'm2', timestamp: 'x', message: { role: 'toolResult', toolCallId: callId, toolName: 'verify_case', isError: false, content: [{ type: 'text', text: verifyText }] } }),
+      JSON.stringify({ type: 'message', id: 'm3', parentId: 'm2', timestamp: 'x', message: { role: 'toolResult', toolCallId: callId, toolName: 'stage_case', isError: false, content: [{ type: 'text', text: '已暂存用例「登录-密码错误」' }] } }),
     ].join('\n');
     const sessionsRoot = mkdtempSync(join(tmpdir(), 'traj-sessions-'));
     tmpRoots.push(sessionsRoot);
@@ -98,7 +98,7 @@ describe('R2 trajectories：蒸馏 worker', () => {
     expect(row.source_version_id).toBe(fx.versionId);
   });
 
-  it('判据不满足（verify 失败）：不入库', async () => {
+  it('判据不满足（暂存步骤无 compiled）：不入库', async () => {
     const fx = await seedThreadWithFixture({ verified: false });
     const { processTrajectoryJob } = await import('../src/scheduler/trajectoryWorker.js');
     await processTrajectoryJob(
