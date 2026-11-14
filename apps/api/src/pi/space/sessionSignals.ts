@@ -37,13 +37,20 @@ export async function findSessionFile(sessionsRoot: string, piThreadId: string):
 
 // ── Metrics + suspicion score (pure functions) ──
 
+/** Authoring action tools (browser actions + http/sql probes; mirrors pi/browser-tools).
+ *  Local copy on purpose: this module must not import the browser-tools runtime (same loop-breaking precedent as DEFAULT_SESSIONS_ROOT). */
+const ACTION_TOOLS: ReadonlySet<string> = new Set([
+  'navigate', 'click', 'fill', 'press', 'select', 'scroll', 'back', 'wait', 'observe', 'screenshot', 'read_text', 'http_probe', 'sql_probe',
+]);
+
 export interface SessionMetrics {
   /** Last turn − first turn timestamp; <2 timestamps → null (unknown duration, not scored). */
   durationMs: number | null;
   turns: number;
   toolCallsByName: Record<string, number>;
   toolResultErrors: number;
-  verifyCalls: number;
+  /** Failed results of authoring action tools (ACTION_TOOLS with isError) — live-testing friction signal. */
+  actionFailures: number;
   /** Number of repeated calls with identical name+arguments (the sum of occurrences beyond each first occurrence). */
   repeatedIdenticalToolCalls: number;
 }
@@ -51,6 +58,7 @@ export interface SessionMetrics {
 export function computeSessionMetrics(turns: ParsedTurn[]): SessionMetrics {
   const toolCallsByName: Record<string, number> = {};
   let toolResultErrors = 0;
+  let actionFailures = 0;
   let stampCount = 0;
   let minTs: number | undefined;
   let maxTs: number | undefined;
@@ -69,6 +77,7 @@ export function computeSessionMetrics(turns: ParsedTurn[]): SessionMetrics {
       }
     } else if (t.role === 'toolResult' && t.isError === true) {
       toolResultErrors += 1;
+      if (t.toolName != null && ACTION_TOOLS.has(t.toolName)) actionFailures += 1;
     }
   }
   let repeatedIdenticalToolCalls = 0;
@@ -78,12 +87,13 @@ export function computeSessionMetrics(turns: ParsedTurn[]): SessionMetrics {
     turns: turns.length,
     toolCallsByName,
     toolResultErrors,
-    verifyCalls: toolCallsByName['verify_case'] ?? 0,
+    actionFailures,
     repeatedIdenticalToolCalls,
   };
 }
 
-/** Suspicion score (spec §4.3 weight table): tiers don't stack, errors ×2 capped, nlAiFail first +2 then +1 each, capped at 4. */
+/** Suspicion score (spec §4.3 weight table): tiers don't stack, errors ×2 capped, nlAiFail first +2 then +1 each, capped at 4.
+ *  Action failures replace the retired verify-round signal: action calls are cheaper than verify rounds, so thresholds widened (12/5 vs 6/3). */
 export function sessionSuspicionScore(
   m: SessionMetrics,
   ctx: { negativeFeedback: boolean; nlAiFailCount: number },
@@ -94,8 +104,8 @@ export function sessionSuspicionScore(
     if (min >= 30) s += 3;
     else if (min >= 10) s += 2;
   }
-  if (m.verifyCalls >= 6) s += 4;
-  else if (m.verifyCalls >= 3) s += 2;
+  if (m.actionFailures >= 12) s += 4;
+  else if (m.actionFailures >= 5) s += 2;
   s += Math.min(4, m.toolResultErrors * 2);
   if (m.repeatedIdenticalToolCalls >= 2) s += 2;
   if (m.turns >= 20) s += 1;
@@ -193,9 +203,9 @@ export async function collectSessionSignals(input: SessionSignalInput): Promise<
       key: refId,
       updatedAt: t.updatedAt,
       score,
-      title: `会话 ${metrics.turns} 轮${min != null ? `/${min}min` : ''} · verify ${metrics.verifyCalls} 次 · 工具错误 ${metrics.toolResultErrors}`,
+      title: `会话 ${metrics.turns} 轮${min != null ? `/${min}min` : ''} · 实测动作失败 ${metrics.actionFailures} 次 · 工具错误 ${metrics.toolResultErrors}`,
       excerpt: [
-        `时长=${min != null ? `${min}min` : '?'} 轮数=${metrics.turns} verify=${metrics.verifyCalls} 工具错误=${metrics.toolResultErrors} 重复调用=${metrics.repeatedIdenticalToolCalls} 嫌疑分=${score}`,
+        `时长=${min != null ? `${min}min` : '?'} 轮数=${metrics.turns} 实测动作失败=${metrics.actionFailures} 工具错误=${metrics.toolResultErrors} 重复调用=${metrics.repeatedIdenticalToolCalls} 嫌疑分=${score}`,
         compressConversation(turns, 2_000),
       ].join('\n'),
     });

@@ -41,14 +41,14 @@ const toolCallLine = (id: string, name: string, args: unknown, ts: string) =>
 const toolResultLine = (id: string, name: string, ts: string, isError = false) =>
   JSON.stringify({ type: 'message', timestamp: ts, message: { role: 'toolResult', content: [{ type: 'text', text: 'r' }], toolCallId: id, toolName: name, isError } });
 
-/** Suspicious session fixture: 3 consecutive verify loops (same args) + 30min duration → suspicion score 3+2+2=7. */
+/** Suspicious session fixture: 5 identical failing clicks (live action failures) + 36min duration → suspicion score 3(duration)+2(actionFailures)+4(tool errors, capped)+2(repeats)=11. */
 function suspiciousJsonl(firstUserText = '首条需求：核查SOC事件列表'): string {
   const t0 = Date.parse('2026-11-01T10:00:00Z');
   const at = (min: number) => new Date(t0 + min * MIN).toISOString();
   const lines = [userLine(firstUserText, at(0))];
-  for (let i = 1; i <= 3; i++) {
-    lines.push(toolCallLine(`c${i}`, 'verify_case', { caseId: 'loc-1' }, at(i * 10)));
-    lines.push(toolResultLine(`c${i}`, 'verify_case', at(i * 10 + 1), false));
+  for (let i = 1; i <= 5; i++) {
+    lines.push(toolCallLine(`c${i}`, 'click', { ref: 'e12' }, at(i * 7)));
+    lines.push(toolResultLine(`c${i}`, 'click', at(i * 7 + 1), true));
   }
   return lines.join('\n');
 }
@@ -86,10 +86,11 @@ describe('collectSessionSignals', () => {
     expect(s.refId).toBe(`session#${t.id}#${t.updatedAt.getTime()}`);
     expect(s.key).toBe(s.refId);
     expect(s.time).toBe(t.updatedAt.toISOString());
-    expect(s.title).toContain('会话 7 轮/31min');
-    expect(s.title).toContain('verify 3 次');
-    expect(s.excerpt).toContain('嫌疑分=7');
-    expect(s.excerpt).toContain('轮数=7');
+    expect(s.title).toContain('会话 11 轮/36min');
+    expect(s.title).toContain('实测动作失败 5 次');
+    expect(s.excerpt).toContain('嫌疑分=11');
+    expect(s.excerpt).toContain('轮数=11');
+    expect(s.excerpt).toContain('实测动作失败=5');
     expect(s.excerpt).toContain('首条需求：核查SOC事件列表');
   });
 

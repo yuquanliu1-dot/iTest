@@ -6,7 +6,7 @@ import { DEFAULT_SESSIONS_ROOT, computeSessionMetrics, sessionSuspicionScore } f
 const turn = (p: Partial<ParsedTurn>): ParsedTurn => ({ role: 'user', text: '', toolCalls: [], ...p });
 const asstCall = (id: string, name: string, args: Record<string, unknown>) =>
   turn({ role: 'assistant', toolCalls: [{ id, name, arguments: args }] });
-const trErr = (err: boolean) => turn({ role: 'toolResult', isError: err });
+const trErr = (name: string, err: boolean) => turn({ role: 'toolResult', toolName: name, isError: err });
 
 describe('sessionSignals 纯函数', () => {
   it('DEFAULT_SESSIONS_ROOT 与 session.ts 同源（DATA_DIR/pi-sessions）', () => {
@@ -15,21 +15,23 @@ describe('sessionSignals 纯函数', () => {
 });
 
 describe('computeSessionMetrics', () => {
-  it('turns/toolCallsByName/verifyCalls/toolResultErrors 基础计数', () => {
+  it('turns/toolCallsByName/actionFailures/toolResultErrors 基础计数', () => {
     const turns = [
       turn({ role: 'user', text: 'u' }),
-      asstCall('c1', 'verify_case', { caseId: 'a' }),
-      trErr(false),
-      asstCall('c2', 'query_db', {}),
-      trErr(true),
-      asstCall('c3', 'verify_case', { caseId: 'a' }),
-      trErr(true),
+      asstCall('c1', 'click', { ref: 'e1' }),
+      trErr('click', true),
+      asstCall('c2', 'manage_cases', {}),
+      trErr('manage_cases', true), // non-action tool error: counts toolResultErrors only
+      asstCall('c3', 'click', { ref: 'e1' }),
+      trErr('click', true),
+      asstCall('c4', 'navigate', { url: 'http://x' }),
+      trErr('navigate', false), // successful action result: not counted
     ];
     const m = computeSessionMetrics(turns);
-    expect(m.turns).toBe(7);
-    expect(m.toolCallsByName).toEqual({ verify_case: 2, query_db: 1 });
-    expect(m.verifyCalls).toBe(2);
-    expect(m.toolResultErrors).toBe(2);
+    expect(m.turns).toBe(9);
+    expect(m.toolCallsByName).toEqual({ click: 2, navigate: 1, manage_cases: 1 });
+    expect(m.actionFailures).toBe(2);
+    expect(m.toolResultErrors).toBe(3);
   });
 
   it('durationMs=max-min timestamp；<2 个 timestamp → null', () => {
@@ -44,10 +46,10 @@ describe('computeSessionMetrics', () => {
 
   it('repeatedIdenticalToolCalls：同 name+arguments 重复出现计数（超出首现的次数）', () => {
     const turns = [
-      asstCall('a', 'verify_case', { caseId: 'x' }),
-      asstCall('b', 'verify_case', { caseId: 'x' }), // same-args repeat, 1
-      asstCall('c', 'verify_case', { caseId: 'x' }), // repeat again → total 2
-      asstCall('d', 'verify_case', { caseId: 'y' }), // different args don't count
+      asstCall('a', 'click', { ref: 'x' }),
+      asstCall('b', 'click', { ref: 'x' }), // same-args repeat, 1
+      asstCall('c', 'click', { ref: 'x' }), // repeat again → total 2
+      asstCall('d', 'click', { ref: 'y' }), // different args don't count
     ];
     expect(computeSessionMetrics(turns).repeatedIdenticalToolCalls).toBe(2);
     expect(computeSessionMetrics([asstCall('a', 't', {})]).repeatedIdenticalToolCalls).toBe(0);
@@ -55,7 +57,7 @@ describe('computeSessionMetrics', () => {
 });
 
 describe('sessionSuspicionScore', () => {
-  const base = { durationMs: null, turns: 0, toolCallsByName: {}, toolResultErrors: 0, verifyCalls: 0, repeatedIdenticalToolCalls: 0 };
+  const base = { durationMs: null, turns: 0, toolCallsByName: {}, toolResultErrors: 0, actionFailures: 0, repeatedIdenticalToolCalls: 0 };
   const noCtx = { negativeFeedback: false, nlAiFailCount: 0 };
 
   it('时长：≥30min +3；≥10min +2；<10min 0；null 0', () => {
@@ -64,10 +66,11 @@ describe('sessionSuspicionScore', () => {
     expect(sessionSuspicionScore({ ...base, durationMs: 9 * 60_000 }, noCtx)).toBe(0);
   });
 
-  it('verify：≥6 +4；≥3 +2；<3 0（分档不叠加）', () => {
-    expect(sessionSuspicionScore({ ...base, verifyCalls: 6 }, noCtx)).toBe(4);
-    expect(sessionSuspicionScore({ ...base, verifyCalls: 3 }, noCtx)).toBe(2);
-    expect(sessionSuspicionScore({ ...base, verifyCalls: 2 }, noCtx)).toBe(0);
+  it('实测动作失败：≥12 +4；≥5 +2；<5 0（分档不叠加）', () => {
+    expect(sessionSuspicionScore({ ...base, actionFailures: 12 }, noCtx)).toBe(4);
+    expect(sessionSuspicionScore({ ...base, actionFailures: 11 }, noCtx)).toBe(2);
+    expect(sessionSuspicionScore({ ...base, actionFailures: 5 }, noCtx)).toBe(2);
+    expect(sessionSuspicionScore({ ...base, actionFailures: 4 }, noCtx)).toBe(0);
   });
 
   it('工具错误 ×2 封顶 4；重复调用 ≥2 +2；轮数 ≥20 +1', () => {
@@ -86,9 +89,9 @@ describe('sessionSuspicionScore', () => {
     expect(sessionSuspicionScore(base, { negativeFeedback: false, nlAiFailCount: 10 })).toBe(4);
   });
 
-  it('组合样本：长会话+verify 死循环+错误+重复+轮数+负反馈 逐项相加', () => {
-    const m = { durationMs: 35 * 60_000, turns: 25, toolCallsByName: {}, toolResultErrors: 2, verifyCalls: 7, repeatedIdenticalToolCalls: 3 };
-    // 3(duration) + 4(verify) + 4(error cap) + 2(repeats) + 1(turns) + 3(negative feedback) = 17
+  it('组合样本：长会话+实测动作连续失败+错误+重复+轮数+负反馈 逐项相加', () => {
+    const m = { durationMs: 35 * 60_000, turns: 25, toolCallsByName: {}, toolResultErrors: 2, actionFailures: 12, repeatedIdenticalToolCalls: 3 };
+    // 3(duration) + 4(actionFailures ≥12) + 4(error cap) + 2(repeats) + 1(turns) + 3(negative feedback) = 17
     expect(sessionSuspicionScore(m, { negativeFeedback: true, nlAiFailCount: 0 })).toBe(17);
   });
 });

@@ -16,7 +16,9 @@ describe('buildOutcomeNote · expectedOutcome 自洽体检', () => {
     expect(note).toBeTruthy();
     expect(note!).toContain('预期体检');
     expect(note!).toContain('蒙混通过');
-    expect(note!).toContain('verify_case');
+    expect(note!).toContain('实测缺失');
+    expect(note!).toContain('collect_case_steps');
+    expect(note!).not.toContain('verify');
   });
 
   it('「处置」等观察语境高频词不算操作动词（否则观察型用例被误判为会造数）', () => {

@@ -1,8 +1,9 @@
 /**
  * expectedOutcome self-consistency check (shared by stage_case creation / stage_case_op expectation changes):
  *
- * verify's final-state judgment (VisionAssertionFailed) has only one soft spot — when expectedOutcome asserts a business
- * state the steps can never produce, the final-state judgment is guaranteed to miss, the AI has no better way to pass,
+ * The live terminal-state judgment has only one soft spot — when expectedOutcome asserts a business
+ * state the steps can never produce, the final-state judgment is guaranteed to miss (the live-testing
+ * flow can never surface the expected evidence), the AI has no better way to pass,
  * and so it waters down the expectation to sneak through. Measured on prod228 2026-10-13: the case only did "open the page
  * and look at the list", yet expectedOutcome said 「自动启动处置成功」; the auto-disposition tab stayed at 0 rows, and after
  * three failed verification rounds the AI changed the expectation to 「页面正常加载」 to pass — the case was rewritten into
@@ -78,8 +79,8 @@ export function buildOutcomeNote(input: OutcomeNoteInput): string | null {
   )) return null;
   return [
     '预期体检:expectedOutcome 断言了业务结果「终态已达成」，但本用例步骤里没有会产生该结果的操作动作。',
-    'verify_case 的终态判定必然落空，届时极易被「弱化 expectedOutcome 蒙混通过」——例如把「自动启动处置成功」改成「页面正常加载」，用例就此测不出东西。',
-    '请二选一：(1) 补一步「先造出会触发该结果的数据」（如新建一条会自动触发处置的事件，可用 httpRequest 直接造数），再 verify_case；',
+    '实测缺失时终态判定必然落空，届时极易被「弱化 expectedOutcome 蒙混通过」——例如把「自动启动处置成功」改成「页面正常加载」，用例就此测不出东西。',
+    '请二选一：(1) 补一步「先造出会触发该结果的数据」（如新建一条会自动触发处置的事件，可用 httpRequest 直接造数），并用 collect_case_steps 实测补执行证明；',
     '(2) 若本用例本质上只是观察、不产生该状态，就如实把 expectedOutcome 改成它真正能验证的东西。',
   ].join('');
 }

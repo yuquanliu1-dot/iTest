@@ -134,27 +134,29 @@ describe('collectUnconsumedSignals', () => {
 
 // ── R3.6 S4 session signals ──
 
-/** Suspicious session JSONL (same style as the collector test: 3 consecutive verify dead loops + 31min duration → suspicion score 7). */
+/** Suspicious session JSONL (same style as the collector test: 5 identical failing clicks + 36min duration → suspicion score 11). */
 function suspiciousJsonl(firstUserText = '首条需求：核查SOC事件列表'): string {
   const t0 = Date.parse('2026-11-01T10:00:00Z');
   const at = (min: number) => new Date(t0 + min * 60_000).toISOString();
   const line = (role: string, content: unknown[], extra: Record<string, unknown> = {}, ts = at(0)) =>
     JSON.stringify({ type: 'message', timestamp: ts, message: { role, content, ...extra } });
   const lines = [line('user', [{ type: 'text', text: firstUserText }])];
-  for (let i = 1; i <= 3; i++) {
-    lines.push(line('assistant', [{ type: 'toolCall', id: `c${i}`, name: 'verify_case', arguments: { caseId: 'loc-1' } }], {}, at(i * 10)));
-    lines.push(line('toolResult', [{ type: 'text', text: 'r' }], { toolCallId: `c${i}`, toolName: 'verify_case', isError: false }, at(i * 10 + 1)));
+  for (let i = 1; i <= 5; i++) {
+    lines.push(line('assistant', [{ type: 'toolCall', id: `c${i}`, name: 'click', arguments: { ref: 'e12' } }], {}, at(i * 7)));
+    lines.push(line('toolResult', [{ type: 'text', text: 'r' }], { toolCallId: `c${i}`, toolName: 'click', isError: true }, at(i * 7 + 1)));
   }
   return lines.join('\n');
 }
 
-/** Insert a chat thread + write JSONL (updated_at as a UTC wall-clock string — same semantics as the drizzle write path, see the collector test). */
+/** Insert a chat thread + write JSONL (updated_at as a UTC wall-clock string — same semantics as the drizzle write path, see the collector test).
+ *  updated_at must be "now"-ish: collectSessionSignals filters by a 7-day window from the real clock (a hardcoded date rots out of the window). */
 async function seedChatThread(firstUserText?: string): Promise<{ id: string; refIdPrefix: string }> {
   const file = join(sessionsRoot, `sess_${randomUUID()}.jsonl`);
   await writeFile(file, suspiciousJsonl(firstUserText));
+  const nowWall = new Date().toISOString().slice(0, 19).replace('T', ' ');
   const id = (await pool.query(
     `INSERT INTO ai_threads (pi_thread_id, purpose, updated_at, created_at) VALUES ($1, 'chat', $2, $2) RETURNING id`,
-    [file, '2026-11-01 12:00:00'])).rows[0]!.id as string;
+    [file, nowWall])).rows[0]!.id as string;
   return { id, refIdPrefix: `session#${id}#` };
 }
 
@@ -170,7 +172,7 @@ describe('R3.6 session 信号', () => {
     expect(s.excerpt).toContain('首条需求：核查SOC事件列表');
     // Flows through distillation: the LLM references the session signal key → lesson persisted and the signal booked as session
     const stub = sequentialStub([{
-      lessons: [{ attribution: 'prompt', title: 'verify 死循环教训', lesson: 'l', signalRefs: [s.refId] }],
+      lessons: [{ attribution: 'prompt', title: '实测动作反复失败教训', lesson: 'l', signalRefs: [s.refId] }],
       notes: [],
     }]);
     const n = await distillLessons(stub as never, signals, 5_000);
@@ -210,6 +212,17 @@ describe('R3.6 session 信号', () => {
 });
 
 describe('distillLessons', () => {
+  it('系统提示词锚定「实测动作连续失败/反复重试」话术，不再提 verify', async () => {
+    const { distillLessons } = await import('../src/pi/space/failureLessons.js');
+    const stub = sequentialStub([{ lessons: [], notes: [] }]);
+    await distillLessons(stub as never, [], 5_000);
+    const sys = String((stub.calls[0] as { systemPrompt: string }).systemPrompt);
+    expect(sys).toContain('实测动作连续失败');
+    expect(sys).toContain('反复重试');
+    expect(sys).toContain('实测动作失败次数');
+    expect(sys).not.toContain('verify');
+  });
+
   it('产出入库：attribution/title/lesson/signals(refId 溯源)/distillModel', async () => {
     const { collectUnconsumedSignals, distillLessons } = await import('../src/pi/space/failureLessons.js');
     const seq = await seedRollback('space.style.zh', '坏', 'rollback', '好');
