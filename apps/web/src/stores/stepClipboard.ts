@@ -10,6 +10,8 @@ export interface StepClip {
   /** 2026-10-06: executable DSL array; empty array = uncompiled (a blocker at save time).
    *  Typed as unknown[], aligned with TestStep; the dispatcher and AI compilation ultimately resolve it as StepAction[]. */
   compiled?: unknown[] | null;
+  /** Step-level assertion (canonical jsonb shape from GET). Carried through edits so replaceSteps round-trips don't wipe it. */
+  assertion?: Record<string, unknown> | null;
 }
 
 interface StepClipboardState {

@@ -471,7 +471,7 @@ export const api = {
         method: 'POST',
         body: JSON.stringify({ caseIds, targetGroupId, targetVersionId }),
       }),
-    appendSteps: (id: string, steps: Array<{ order: number; source: string; action: unknown; instruction?: string; compiled?: unknown[] }>) =>
+    appendSteps: (id: string, steps: Array<{ order: number; source: string; action: unknown; instruction?: string; compiled?: unknown[]; assertion?: unknown }>) =>
       request<{ count: number; steps: TestStep[]; failedAi: number; variableReport?: VariableReport }>(
         `/cases/${id}/steps`,
         {
@@ -488,7 +488,7 @@ export const api = {
       request<{ ok: boolean }>(`/cases/${id}/steps/${stepId}`, { method: 'DELETE' }),
     replaceSteps: (
       id: string,
-      steps: Array<{ action: unknown; source: string; delayMs?: number; instruction?: string; compiled?: unknown[] }>,
+      steps: Array<{ action: unknown; source: string; delayMs?: number; instruction?: string; compiled?: unknown[]; assertion?: unknown }>,
     ) =>
       request<{ steps: TestStep[]; failedAi: number; variableReport?: VariableReport }>(`/cases/${id}/steps`, {
         method: 'PUT',
@@ -1725,6 +1725,8 @@ export interface TestStep {
   /** 2026-10-06: executable DSL array StepAction[]; the sole basis for replay. Empty array/null = not compiled.
    *  2026-10-07: the old action column was DROPped; the DSL lives only here. */
   compiled?: unknown[] | null;
+  /** Step-level assertion (canonical jsonb shape, e.g. assertText); the row-level replay judgment input. */
+  assertion?: Record<string, unknown> | null;
 }
 export interface TestCaseDetail extends TestCase {
   description?: string;

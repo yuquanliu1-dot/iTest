@@ -103,7 +103,7 @@ export default function CaseDetail() {
 
   /** StepClip.action is the client-side mirror of compiled[0] (the server-side action column was DROPped, no longer sent down).
    *  Non-empty compiled → action = compiled[0]; empty/missing → placeholder {}, DrawerForm falls back via buildAction. */
-  const toClip = (s: { source: string; delayMs?: number | null; instruction?: string | null; compiled?: unknown[] | null }): StepClip => {
+  const toClip = (s: { source: string; delayMs?: number | null; instruction?: string | null; compiled?: unknown[] | null; assertion?: Record<string, unknown> | null }): StepClip => {
     const compiledFirst = Array.isArray(s.compiled) && s.compiled.length > 0 ? s.compiled[0] : null;
     return {
       action: compiledFirst ?? {},
@@ -111,6 +111,7 @@ export default function CaseDetail() {
       delayMs: s.delayMs ?? undefined,
       instruction: s.instruction ?? undefined,
       compiled: s.compiled ?? undefined,
+      assertion: s.assertion ?? undefined,
     };
   };
 

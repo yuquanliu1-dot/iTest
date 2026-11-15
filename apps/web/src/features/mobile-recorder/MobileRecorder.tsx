@@ -117,6 +117,7 @@ export default function MobileRecorder({ caseId, defaultTargetId, projectId, onC
           delayMs: s.delayMs ?? undefined,
           instruction: s.instruction ?? undefined,
           compiled: s.compiled ?? undefined,
+          assertion: s.assertion ?? undefined,
         })),
         ...recordedSteps.map((s) => ({
           action: s.action,

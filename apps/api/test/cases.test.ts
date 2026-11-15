@@ -522,4 +522,33 @@ describe('steps PUT migration', () => {
     expect(detail.body.steps[0].compiled[0].target).toBe('page');
     expect(detail.body.steps[0].compiled[0].match).toBe('regex');
   });
+
+  // Step-level assertion jsonb: PUT is the unified maintenance write entry (web edit/undo/drag/clipboard/recorder) —
+  // historically the field was stripped by zod + absent from insert values, so every full replace silently wiped it.
+  it('PUT accepts and persists step assertion (string→canonical, object passthrough, absent→null)', async () => {
+    const { groupId, versionId } = await seedProject(pool);
+    const c = await request(app).post('/api/cases').send({ title: 'A1', groupId, versionId });
+    const r = await request(app)
+      .put(`/api/cases/${c.body.id}/steps`)
+      .send({
+        steps: [
+          { source: 'manual', compiled: [{ kind: 'navigate', url: '/x' }], assertion: '  页面包含登录成功  ' },
+          { source: 'manual', compiled: [{ kind: 'navigate', url: '/y' }],
+            assertion: { kind: 'assertText', locator: [], target: 'page', match: 'contains', equals: '已有断言' } },
+          { source: 'manual', compiled: [{ kind: 'navigate', url: '/z' }] },
+          { source: 'manual', compiled: [{ kind: 'navigate', url: '/w' }], assertion: '   ' },
+        ],
+      });
+    expect(r.status).toBe(200);
+    expect(r.body.steps[0].assertion).toEqual({ kind: 'assertText', locator: [], target: 'page', match: 'contains', equals: '页面包含登录成功' });
+    expect(r.body.steps[1].assertion).toEqual({ kind: 'assertText', locator: [], target: 'page', match: 'contains', equals: '已有断言' });
+    expect(r.body.steps[2].assertion).toBeNull();
+    expect(r.body.steps[3].assertion).toBeNull();
+    // Full-replace semantics: an edit that omits assertion means the user cleared it — persisted as null
+    const r2 = await request(app)
+      .put(`/api/cases/${c.body.id}/steps`)
+      .send({ steps: [{ source: 'manual', compiled: [{ kind: 'navigate', url: '/x' }] }] });
+    expect(r2.status).toBe(200);
+    expect(r2.body.steps[0].assertion).toBeNull();
+  });
 });

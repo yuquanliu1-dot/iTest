@@ -6,7 +6,7 @@ import { eq, asc, and, inArray, sql } from 'drizzle-orm';
 import { StepAction } from '@itest/shared';
 import { HttpError } from '../middleware/errorHandler.js';
 import { encrypt, ensureKeyLoaded } from '../lib/secret-crypto.js';
-import { migrateAction, sanitizeAssertion } from '../lib/step-migration.js';
+import { migrateAction, normalizeAssertionInput, sanitizeAssertion } from '../lib/step-migration.js';
 import { buildVariableReport } from '../lib/variable-report.js';
 import { assertCaseVisible } from '../services/projectAccess.js';
 import { invalidateCasesCacheForCase } from '../services/cases.service.js';
@@ -188,6 +188,8 @@ stepsRoute.put('/:caseId/steps', async (req, res) => {
           instruction: z.string().max(2000).optional(),
           /** Compiled DSL array; treated as "unsolidified" when absent (the dispatcher blocks execution). */
           compiled: z.array(z.unknown()).optional(),
+          /** Step-level assertion (row-level replay judgment). Canonical jsonb object, natural-language string, or null — normalized on write; absent = no assertion (full-replace semantics). */
+          assertion: z.unknown().optional(),
         }),
       ),
     })
@@ -318,6 +320,7 @@ stepsRoute.put('/:caseId/steps', async (req, res) => {
             source: s.source,
             instruction,
             compiled,
+            assertion: normalizeAssertionInput(s.assertion),
             delayMs: s.delayMs ?? null,
             sensitive: kind === 'fill' && !!sensitive,
             secretCiphertext,

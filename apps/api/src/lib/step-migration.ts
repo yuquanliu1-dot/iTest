@@ -75,6 +75,25 @@ export function sanitizeAssertion(raw: unknown): string | null {
   return text.length === 0 ? null : text;
 }
 
+/**
+ * Normalizes an assertion *write input* (PUT /steps full replace, updateCaseStep, case-op update_step/insert_step)
+ * into the stored jsonb shape. Three input families:
+ *  - string → trim/sanitize → migrateAssertion({kind:'assertText', text}) (canonical page-contains shape)
+ *  - object → migrateAssertion passthrough (legacy {kind:'assertText',text} migrates; canonical shapes return as-is)
+ *  - null/undefined/anything else → null (no assertion; never throws — the caller persists null)
+ */
+export function normalizeAssertionInput(raw: unknown): Record<string, unknown> | null {
+  if (raw === null || raw === undefined) return null;
+  if (typeof raw === 'string') {
+    const clean = sanitizeAssertion(raw);
+    return clean === null ? null : (migrateAssertion({ kind: 'assertText', text: clean }) as Record<string, unknown>);
+  }
+  if (typeof raw === 'object' && !Array.isArray(raw)) {
+    return migrateAssertion(raw) as Record<string, unknown>;
+  }
+  return null;
+}
+
 /** Treats unknown as a StepAction type assertion; only for paths that already passed Zod. */
 export function asStepAction(a: unknown): StepAction {
   return a as StepAction;
