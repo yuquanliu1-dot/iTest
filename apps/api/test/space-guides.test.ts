@@ -43,7 +43,7 @@ beforeEach(async () => {
 });
 
 describe('S1 guides：seed 幂等 + loadActiveGuides 语义 + CRUD/鉴权', () => {
-  it('seedAssistantGuides 跑两遍仍是 5 行（意图分诊·any + REQ_DESIGN_METHOD·any + FLOW·zh/en + 能力边界·any）', async () => {
+  it('seedAssistantGuides 跑两遍仍是 5 行（意图理解·any + REQ_DESIGN_METHOD·any + FLOW·zh/en + 能力边界·any）', async () => {
     const { seedAssistantGuides } = await import('../src/db/seed.js');
     await seedAssistantGuides(pool);
     const first = (await pool.query(`SELECT count(*)::int n FROM assistant_guides`)).rows[0]!.n as number;
