@@ -7,6 +7,8 @@
   "healedTooltip": "存在 aiTask 步骤缓存分叉后 AI 自愈通过——通过但不够稳定",
   "healedBadge": "自愈",
   "healedPassed": "自愈通过",
+  "degradedBadge": "降级",
+  "degradedTooltip": "机械/DSL 步骤执行失败，由 AI 按步骤指令兜底执行通过——通过但非纯机械回放",
   "truncated": "（截断）",
   "list": {
     "status": "状态",

@@ -103,5 +103,18 @@
   "solidifyColumn": "固化",
   "solidifyLabel": "固化状态",
   "unsolidified": "未固化",
-  "unsolidifiedOnly": "仅看未固化"
+  "unsolidifiedOnly": "仅看未固化",
+  "lastRunColumn": "最近执行",
+  "lastRunFacet": "执行结果",
+  "lastRunBucketPassed": "正常通过",
+  "lastRunBucketDegraded": "降级通过",
+  "lastRunBucketHealed": "自愈通过",
+  "lastRunBucketFailed": "失败",
+  "lastRunBucketRepairing": "修复中",
+  "lastRunBadgePassed": "通过",
+  "lastRunBadgeDegraded": "降级通过",
+  "lastRunBadgeHealed": "自愈",
+  "lastRunBadgeFailed": "失败",
+  "lastRunBadgeRunning": "执行中",
+  "lastRunBadgeRepairing": "修复中"
 }

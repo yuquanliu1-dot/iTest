@@ -7,6 +7,8 @@
   "healedTooltip": "AI self-healed after a cached aiTask step diverged — passed but not stable",
   "healedBadge": "Healed",
   "healedPassed": "Self-healed",
+  "degradedBadge": "Degraded",
+  "degradedTooltip": "A mechanical/DSL step failed and the AI fallback executed it from the step instruction — passed but not a pure mechanical replay",
   "truncated": " (truncated)",
   "list": {
     "status": "Status",

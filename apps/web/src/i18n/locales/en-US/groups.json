@@ -109,5 +109,18 @@
   "solidifyColumn": "Solidified",
   "solidifyLabel": "Solidify status",
   "unsolidified": "Unsolidified",
-  "unsolidifiedOnly": "Unsolidified only"
+  "unsolidifiedOnly": "Unsolidified only",
+  "lastRunColumn": "Last run",
+  "lastRunFacet": "Result",
+  "lastRunBucketPassed": "Passed",
+  "lastRunBucketDegraded": "Degraded pass",
+  "lastRunBucketHealed": "Healed pass",
+  "lastRunBucketFailed": "Failed",
+  "lastRunBucketRepairing": "Repairing",
+  "lastRunBadgePassed": "Passed",
+  "lastRunBadgeDegraded": "Degraded",
+  "lastRunBadgeHealed": "Healed",
+  "lastRunBadgeFailed": "Failed",
+  "lastRunBadgeRunning": "Running",
+  "lastRunBadgeRepairing": "Repairing"
 }

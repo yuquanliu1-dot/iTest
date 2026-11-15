@@ -46,6 +46,14 @@ import {
 
 const MAX_TAG_CHIPS = 3;
 
+/** RCA category chip colors (mirrors RcaBlock's CATEGORY_STYLE; local copy since that one is not exported). */
+const RCA_CHIP_STYLE: Record<string, { bg: string; fg: string }> = {
+	system_defect: { bg: 'var(--destructive-soft)', fg: 'var(--destructive)' },
+	environment: { bg: 'var(--warning-soft)', fg: 'var(--warning)' },
+	case_issue: { bg: 'var(--muted)', fg: 'var(--muted-foreground)' },
+	other: { bg: 'var(--muted)', fg: 'var(--muted-foreground)' },
+};
+
 const STATUS_FILTER_VALUES = ['', 'draft', 'review', 'ready', 'deprecated'] as const;
 const TAB_VALUES = ['all', 'draft', 'review', 'ready', 'deprecated'] as const;
 const PRIORITY_VALUES = ['', 'P0', 'P1', 'P2', 'P3'] as const;
@@ -63,6 +71,7 @@ const caseParsers = {
 	tag: parseAsArrayOf(parseAsString).withDefault([]),
 	versions: parseAsArrayOf(parseAsString).withDefault([]),
 	solidified: parseAsArrayOf(parseAsString).withDefault([]),
+	lastRun: parseAsArrayOf(parseAsString).withDefault([]),
 	tab: parseAsStringEnum([...TAB_VALUES]).withDefault('all'),
 	// tab is already taken by status filtering, so the scope tab gets its own key
 	scope: parseAsStringEnum([...SCOPE_VALUES]).withDefault('version'),
@@ -96,6 +105,7 @@ export default function GroupsPage() {
 	const projectsSelected = raw.projects;
 	const versionsSelected = raw.versions;
 	const solidifiedSelected = raw.solidified;
+	const lastRunSelected = raw.lastRun;
 	const tab = raw.tab;
 	const scope = raw.scope;
 	const onLineScope = scope === 'line';
@@ -140,13 +150,15 @@ export default function GroupsPage() {
 	// otherwise the left rail's "all cases" count would shrink to this group's count (hit in practice), and every group switch would burn a request wait;
 	// the "product line" scope fetches everything across projects and versions.
 	const { data: cases, isLoading: casesLoading, isError: casesError, error: casesErrorObj } = useQuery({
-		queryKey: ['cases', projectId, scope, priority, scenarioId, productLineId, onLineScope ? versionsSelected : [], solidifiedSelected],
+		queryKey: ['cases', projectId, scope, priority, scenarioId, productLineId, onLineScope ? versionsSelected : [], solidifiedSelected, lastRunSelected],
 		queryFn: () => {
 			const base = {
 				priority: priority || undefined,
 				scenarioId: scenarioId || undefined,
 				// Unsolidified only: has steps and all compiled empty, aggregated and filtered by the backend
 				solidified: solidifiedSelected.length > 0 ? 'none' : undefined,
+				// Latest-execution bucket filter, applied server-side (failed/degraded/healed/passed/repairing)
+				lastRun: lastRunSelected.length > 0 ? lastRunSelected : undefined,
 			};
 			if (onLineScope && productLineId) {
 				return api.cases.list({ ...base, productLineId, versionIds: versionsSelected.length ? versionsSelected : undefined });
@@ -411,6 +423,7 @@ export default function GroupsPage() {
 	};
 	const setVersionsFilter = (next: string[]) => void setRaw({ versions: next, page: '1' });
 	const setSolidifiedFilter = (next: string[]) => void setRaw({ solidified: next, page: '1' });
+	const setLastRunFilter = (next: string[]) => void setRaw({ lastRun: next, page: '1' });
 	const setPage = (next: number) => void setRaw({ page: String(next) });
 	const setPageSize = (next: number) => void setRaw({ pageSize: String(next), page: '1' });
 	const setTabFilter = (next: typeof tab) => void setRaw({ tab: next, page: '1' });
@@ -430,12 +443,13 @@ export default function GroupsPage() {
 		!!priority ||
 		!!scenarioId ||
 		solidifiedSelected.length > 0 ||
+		lastRunSelected.length > 0 ||
 		(onLineScope && versionsSelected.length > 0);
 	// Single navigation instead of setRaw + goGroup: goGroup reads window.location.search, which could race
 	// with setRaw's replaceState. Dropping the params returns them to nuqs defaults; scope/pageSize are kept.
 	const clearAllFilters = () => {
 		const sp = new URLSearchParams(window.location.search);
-		for (const key of ['q', 'page', 'tab', 'status', 'tag', 'projects', 'priority', 'scenario', 'solidified', 'versions']) sp.delete(key);
+		for (const key of ['q', 'page', 'tab', 'status', 'tag', 'projects', 'priority', 'scenario', 'solidified', 'lastRun', 'versions']) sp.delete(key);
 		const qs = sp.toString();
 		navigate({
 			pathname: versionId ? `/p/${projectId}/v/${versionId}/groups` : `/`,
@@ -494,6 +508,17 @@ export default function GroupsPage() {
 			id: 'solidified',
 			label: t('groups:solidifyLabel'),
 			options: [{ value: 'none', label: t('groups:unsolidifiedOnly') }],
+		},
+		{
+			id: 'lastRun',
+			label: t('groups:lastRunFacet'),
+			options: [
+				{ value: 'passed', label: t('groups:lastRunBucketPassed') },
+				{ value: 'degraded', label: t('groups:lastRunBucketDegraded') },
+				{ value: 'healed', label: t('groups:lastRunBucketHealed') },
+				{ value: 'failed', label: t('groups:lastRunBucketFailed') },
+				{ value: 'repairing', label: t('groups:lastRunBucketRepairing') },
+			],
 		},
 	];
 
@@ -615,6 +640,39 @@ export default function GroupsPage() {
 				header: t('groups:statusLabel'),
 				width: 'w-[9%]',
 				cell: (c) => <CaseStatusMenu caseId={c.id} status={c.status} projectId={projectId} />,
+			},
+			// Latest-execution column: bucket badge (degraded/healed warning tones, mirroring Reports' healed badge),
+			// failed rows additionally carry the latest RCA attribution chip (RcaBlock category colors)
+			{
+				id: 'lastRun',
+				header: t('groups:lastRunColumn'),
+				width: 'w-[130px]',
+				hideBelow: 'md',
+				cell: (c) => {
+					const lr = c.lastRun;
+					if (!lr) return <EmptyCellValue />;
+					const chip = (label: string, bg: string, fg: string, title?: string) => (
+						<span className="px-1.5 py-px text-[10px] rounded-full whitespace-nowrap" style={{ background: bg, color: fg }} title={title}>
+							{label}
+						</span>
+					);
+					if (lr.status === 'failed') {
+						const rcaStyle = c.lastRcaCategory ? RCA_CHIP_STYLE[c.lastRcaCategory] : undefined;
+						return (
+							<span className="inline-flex items-center gap-1 min-w-0">
+								{chip(t('groups:lastRunBadgeFailed'), 'var(--destructive-soft)', 'var(--destructive)')}
+								{rcaStyle && chip(t(`reports:rca.category.${c.lastRcaCategory}`), rcaStyle.bg, rcaStyle.fg)}
+							</span>
+						);
+					}
+					if (lr.status === 'running') {
+						return <span className="status-pulse px-1.5 py-px text-[10px] rounded-full" style={{ background: 'var(--muted)', color: 'var(--muted-foreground)' }}>{t('groups:lastRunBadgeRunning')}</span>;
+					}
+					if (lr.status !== 'passed') return <span className="text-xs text-muted-foreground">{lr.status}</span>;
+					if (lr.degraded) return chip(t('groups:lastRunBadgeDegraded'), 'var(--warning-soft)', 'var(--warning)', t('reports:degradedTooltip'));
+					if (lr.healed) return chip(t('groups:lastRunBadgeHealed'), 'var(--warning-soft)', 'var(--warning)', t('reports:healedTooltip'));
+					return chip(t('groups:lastRunBadgePassed'), 'var(--muted)', 'var(--muted-foreground)');
+				},
 			},
 			{
 				id: 'createdBy',
@@ -853,6 +911,7 @@ export default function GroupsPage() {
 											else if (id === 'status') setStatusFilter(values);
 											else if (id === 'tag') setTagFilter(values);
 											else if (id === 'solidified') setSolidifiedFilter(values);
+											else if (id === 'lastRun') setLastRunFilter(values);
 										},
 										filters: {
 											priority: priority ? [priority] : [],
@@ -862,6 +921,7 @@ export default function GroupsPage() {
 											status: statusSelected,
 											tag: tagSelected,
 											solidified: solidifiedSelected,
+											lastRun: lastRunSelected,
 										},
 									}}
 								columns={columnsDef}

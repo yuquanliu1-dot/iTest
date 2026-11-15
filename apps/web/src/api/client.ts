@@ -404,7 +404,7 @@ export const api = {
     },
   },
   cases: {
-    list: (params?: string | { priority?: string; groupId?: string; projectId?: string; productLineId?: string; scenarioId?: string; versionIds?: string[]; solidified?: string }) => {
+    list: (params?: string | { priority?: string; groupId?: string; projectId?: string; productLineId?: string; scenarioId?: string; versionIds?: string[]; solidified?: string; lastRun?: string[] }) => {
       const p = typeof params === 'string' ? { priority: params } : params;
       const qs = new URLSearchParams();
       if (p?.priority) qs.set('priority', p.priority);
@@ -414,6 +414,7 @@ export const api = {
       if (p?.scenarioId) qs.set('scenarioId', p.scenarioId);
       if (p?.versionIds?.length) qs.set('versionIds', p.versionIds.join(','));
       if (p?.solidified) qs.set('solidified', p.solidified);
+      if (p?.lastRun?.length) qs.set('lastRun', p.lastRun.join(','));
       const s = qs.toString();
       return request<TestCase[]>(`/cases${s ? `?${s}` : ''}`);
     },
@@ -1364,6 +1365,8 @@ export type ExecutionEntry =
       lastAssertion?: string | null;
       /** Self-heal passed flag: passed and the AI self-heal succeeded after the aiTask cache diverged. */
       healed?: boolean;
+      /** Degraded pass flag: passed but some mechanical/DSL step failed and the AI fallback executed it. */
+      degraded?: boolean;
       /** Dataset batch id (shared by all rows of one dataset execution); null for non-dataset executions. */
       datasetBatchId?: string | null;
       /** Number of batch members this record stands for (1 for non-dataset executions). */
@@ -1445,6 +1448,10 @@ export interface TestCase {
   /** Step solidification progress (backfilled by the list API): total = step count, compiled = solidified step count. */
   stepsTotal?: number;
   stepsCompiled?: number;
+  /** Latest execution per case (backfilled by the list API via DISTINCT ON): null = never executed. */
+  lastRun?: { reportId: string; status: string; healed: boolean; degraded: boolean; at: string } | null;
+  /** Latest RCA attribution category (system_defect/case_issue/environment/other); null = never analyzed. */
+  lastRcaCategory?: string | null;
 }
 export interface Scenario {
   id: string;

@@ -339,6 +339,15 @@ export default function Executions() {
 							{t('reports:healedBadge')}
 						</span>
 					)}
+					{r.kind === 'case' && r.status === 'passed' && (r as { degraded?: boolean }).degraded && (
+						<span
+							className="px-1.5 py-px text-[10px] rounded-full"
+							style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}
+							title={t('reports:degradedTooltip')}
+						>
+							{t('reports:degradedBadge')}
+						</span>
+					)}
 				</span>
 			),
 		},
