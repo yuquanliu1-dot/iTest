@@ -1195,12 +1195,12 @@ describe('runCase — 相对 url 与环境 web 服务', () => {
     return r.rows[0]!.id as string;
   };
 
-  const latestReport = async (caseId: string): Promise<{ status: string; step_results: Array<{ failureReason?: string }> } | undefined> => {
-    const r = await pool.query(`SELECT status, step_results FROM reports WHERE case_id=$1 ORDER BY created_at DESC, id DESC LIMIT 1`, [caseId]);
-    return r.rows[0] as { status: string; step_results: Array<{ failureReason?: string }> } | undefined;
+  const latestReport = async (caseId: string): Promise<{ status: string; healed: boolean; degraded: boolean; step_results: Array<{ failureReason?: string }> } | undefined> => {
+    const r = await pool.query(`SELECT status, healed, degraded, step_results FROM reports WHERE case_id=$1 ORDER BY created_at DESC, id DESC LIMIT 1`, [caseId]);
+    return r.rows[0] as { status: string; healed: boolean; degraded: boolean; step_results: Array<{ failureReason?: string }> } | undefined;
   };
 
-  const waitReportDone = async (caseId: string, timeoutMs = 10000): Promise<{ status: string; step_results: Array<{ status?: string; failureReason?: string; error?: string }> }> => {
+  const waitReportDone = async (caseId: string, timeoutMs = 10000): Promise<{ status: string; healed: boolean; degraded: boolean; step_results: Array<{ status?: string; failureReason?: string; error?: string }> }> => {
     const deadline = Date.now() + timeoutMs;
     while (Date.now() < deadline) {
       const row = await latestReport(caseId);
@@ -1241,10 +1241,13 @@ describe('runCase — 相对 url 与环境 web 服务', () => {
     mocked.__page.goto.mockClear();
     const { runCase } = await import('../src/execute/runCase.js');
     const res = await runCase(caseId);
-    await waitReportDone(caseId);
+    const done = await waitReportDone(caseId);
 
     expect(res.status).toBe('passed');
     expect(mocked.__page.goto.mock.calls.some((c) => c[0] === 'http://10.0.0.1:8080/login')).toBe(true);
+    // Final-state write carries the dual markers: a clean pass has both healed/degraded false
+    expect(done.healed).toBe(false);
+    expect(done.degraded).toBe(false);
   });
 
   it('web_<name> 系统变量注入 → navigate 步骤 {{web_frontend}} 替换为服务 origin,报告 passed', async () => {

@@ -327,6 +327,8 @@ export const reports = pgTable('reports', {
   // Double pass-rate convention: passed with healed=true = passed via self-heal (aiTask cache diverged and the AI fallback succeeded);
   // passed with healed=false = passed on first attempt; failed is always false.
   healed: boolean('healed').notNull().default(false),
+  // Degraded pass: passed but some mechanical/DSL step failed and the AI fallback executed it instead (step_results[].degraded).
+  degraded: boolean('degraded').notNull().default(false),
   /** Creator = the person who triggered execution (single case = requesting user; plan runs reuse plan_runs.triggered_by_user_id) */
   createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
   // Real execution phase start/end moments: started_at = when steps began running (after environment/URL resolution, same baseline as duration_ms);

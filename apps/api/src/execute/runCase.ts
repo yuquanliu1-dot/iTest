@@ -563,6 +563,8 @@ async function runCaseOnceInner(
       ...(deviceName ? { deviceName } : {}),
       // Dual pass-rate criterion: passed and some step healed (AI self-heal succeeded after the aiTask cache divergence)
       healed: status === 'passed' && stepResults.some((r) => r.healed === true),
+      // Degraded pass: passed but some mechanical step needed the AI fallback
+      degraded: status === 'passed' && stepResults.some((r) => r.degraded === true),
     })
     .where(eq(reports.id, reportId));
 

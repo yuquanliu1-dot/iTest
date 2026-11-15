@@ -153,6 +153,11 @@ DO $$ BEGIN
   ALTER TABLE reports ADD COLUMN healed boolean NOT NULL DEFAULT false;
 EXCEPTION WHEN duplicate_column THEN null;
 END $$;
+-- 降级通过标识（机械步失败 AI 兜底执行后通过；对齐 schema.ts degraded）
+DO $$ BEGIN
+  ALTER TABLE reports ADD COLUMN degraded boolean NOT NULL DEFAULT false;
+EXCEPTION WHEN duplicate_column THEN null;
+END $$;
 -- 报告执行起止时刻（对齐 schema.ts startedAt/finishedAt；可空，老报告无值）
 DO $$ BEGIN
   ALTER TABLE reports ADD COLUMN started_at timestamp;

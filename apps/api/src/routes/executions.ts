@@ -45,6 +45,8 @@ interface CaseEntry {
   lastAssertion: string | null;
   /** Self-heal passed marker: passed and AI self-heal succeeded after the aiTask cache forked; failed is always false. */
   healed: boolean;
+  /** Degraded pass marker: passed but some mechanical/DSL step failed and the AI fallback executed it; failed is always false. */
+  degraded: boolean;
   createdAt: Date | string;
   /** Executor (i.e. the report creator = the user who triggered execution); lists uniformly return createdBy. */
   createdById: string | null;
@@ -71,6 +73,7 @@ interface HitRow {
   lastAssertion: string | null;
   createdAt: Date;
   healed: boolean;
+  degraded: boolean;
   createdById: string | null;
   datasetBatchId: string | null;
   datasetRowIndex: number | null;
@@ -84,6 +87,7 @@ interface MemberRow {
   durationMs: number | null;
   createdAt: Date;
   healed: boolean;
+  degraded: boolean;
   createdById: string | null;
   datasetBatchId: string | null;
   datasetRowIndex: number | null;
@@ -181,6 +185,7 @@ executionsRoute.get('/', async (req, res) => {
             end`,
           createdAt: reports.createdAt,
           healed: reports.healed,
+          degraded: reports.degraded,
           createdById: reports.createdByUserId,
           datasetBatchId: reports.datasetBatchId,
           datasetRowIndex: reports.datasetRowIndex,
@@ -206,6 +211,7 @@ executionsRoute.get('/', async (req, res) => {
           durationMs: reports.durationMs,
           createdAt: reports.createdAt,
           healed: reports.healed,
+          degraded: reports.degraded,
           createdById: reports.createdByUserId,
           datasetBatchId: reports.datasetBatchId,
           datasetRowIndex: reports.datasetRowIndex,
@@ -268,6 +274,7 @@ executionsRoute.get('/', async (req, res) => {
         // Single-row batches keep the assertion text; a single assertion is meaningless for a multi-row batch, expressed via passed/failed counts instead
         lastAssertion: multi ? null : h.lastAssertion,
         healed: rolledStatus === 'passed' && members.some((m) => m.healed),
+        degraded: rolledStatus === 'passed' && members.some((m) => m.degraded),
         createdAt: members.reduce((mx, m) => (new Date(m.createdAt).getTime() > new Date(mx).getTime() ? m.createdAt : mx), anchor.createdAt),
         createdById: anchor.createdById ?? h.createdById,
         datasetBatchId: h.datasetBatchId,

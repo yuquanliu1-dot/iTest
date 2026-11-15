@@ -470,6 +470,67 @@ describe('cases + steps', () => {
     const r = await request(app).get(`/api/cases/${c.body.id}/steps/secrets/${stepId}`);
     expect(r.status).toBe(403);
   });
+
+  it('GET /api/cases backfills lastRun/lastRcaCategory and filters by ?lastRun= buckets', async () => {
+    const { projectId, groupId, versionId } = await seedProject(pool);
+    const mkCase = async (title: string) =>
+      (await request(app).post('/api/cases').send({ title, groupId, versionId })).body.id as string;
+    const degradedId = await mkCase('降级通过');
+    const failedId = await mkCase('失败带归因');
+    const healedId = await mkCase('自愈通过');
+    const passedId = await mkCase('正常通过');
+    await mkCase('从未执行');
+
+    // DISTINCT ON ordering probe: the degraded case first got an older failed report, then a newer passed+degraded
+    // one — the latest must win (bucket degraded, not failed). Degraded+healed co-present → degraded precedence.
+    await pool.query(
+      `INSERT INTO reports(case_id, status, duration_ms, step_results, healed, degraded, created_at) VALUES
+        ($1, 'failed', 100, '[{"status":"failed"}]'::jsonb, false, false, now() - interval '10 min'),
+        ($1, 'passed', 100, '[{"status":"passed","degraded":true,"healed":true}]'::jsonb, true, true, now() - interval '5 min'),
+        ($2, 'failed', 200, '[{"status":"failed"}]'::jsonb, false, false, now() - interval '5 min'),
+        ($3, 'passed', 150, '[{"status":"passed","healed":true}]'::jsonb, true, false, now() - interval '5 min'),
+        ($4, 'passed', 120, '[{"status":"passed"}]'::jsonb, false, false, now() - interval '5 min')`,
+      [degradedId, failedId, healedId, passedId],
+    );
+    // Two plan runs carrying different RCA categories on the failed case — the newest (4 min ago) must win
+    const plan = (await pool.query(
+      `INSERT INTO execution_plans(project_id, name) VALUES ($1, '自愈种子计划') RETURNING id`,
+      [projectId],
+    )).rows[0]!.id as string;
+    const olderRun = (await pool.query(
+      `INSERT INTO plan_runs(plan_id, project_id, status, strategy, started_at) VALUES ($1, $2, 'failed', 'run_all', now() - interval '10 min') RETURNING id`,
+      [plan, projectId],
+    )).rows[0]!.id as string;
+    const newerRun = (await pool.query(
+      `INSERT INTO plan_runs(plan_id, project_id, status, strategy, started_at) VALUES ($1, $2, 'failed', 'run_all', now() - interval '4 min') RETURNING id`,
+      [plan, projectId],
+    )).rows[0]!.id as string;
+    await pool.query(
+      `INSERT INTO plan_run_cases(plan_run_id, case_id, "order", status, step_kind, rca) VALUES
+        ($1, $2, 1, 'failed', 'business', '{"category":"environment"}'::jsonb),
+        ($3, $2, 1, 'failed', 'business', '{"category":"case_issue"}'::jsonb)`,
+      [olderRun, failedId, newerRun],
+    );
+
+    const list = await request(app).get(`/api/cases?projectId=${projectId}`);
+    expect(list.status).toBe(200);
+    const byTitle = new Map((list.body as Array<{ id: string; title: string; lastRun: { reportId: string; status: string; healed: boolean; degraded: boolean; at: string } | null; lastRcaCategory: string | null }>).map((c) => [c.title, c]));
+    expect(byTitle.get('降级通过')!.lastRun).toMatchObject({ status: 'passed', degraded: true, healed: true });
+    expect(byTitle.get('降级通过')!.lastRcaCategory).toBeNull();
+    expect(byTitle.get('失败带归因')!.lastRun).toMatchObject({ status: 'failed' });
+    expect(byTitle.get('失败带归因')!.lastRcaCategory).toBe('case_issue');
+    expect(byTitle.get('自愈通过')!.lastRun).toMatchObject({ status: 'passed', healed: true, degraded: false });
+    expect(byTitle.get('正常通过')!.lastRun).toMatchObject({ status: 'passed', healed: false, degraded: false });
+    expect(byTitle.get('从未执行')!.lastRun).toBeNull();
+
+    const titlesOf = async (v: string) =>
+      ((await request(app).get(`/api/cases?projectId=${projectId}&lastRun=${v}`)).body as Array<{ title: string }>).map((c) => c.title).sort();
+    expect(await titlesOf('degraded')).toEqual(['降级通过']);
+    expect(await titlesOf('failed')).toEqual(['失败带归因']);
+    expect(await titlesOf('healed')).toEqual(['自愈通过']);
+    expect(await titlesOf('passed')).toEqual(['正常通过']);
+    expect(await titlesOf('degraded,failed')).toEqual(['失败带归因', '降级通过']);
+  });
 });
 
 describe('steps PUT migration', () => {

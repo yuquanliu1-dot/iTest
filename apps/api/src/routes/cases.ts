@@ -1,8 +1,8 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/client.js';
-import { testCases, groups, scenarios, projectVersions, projects, testSteps } from '../db/schema.js';
-import { eq, inArray, sql } from 'drizzle-orm';
+import { testCases, groups, scenarios, projectVersions, projects, testSteps, reports, planRunCases, planRuns } from '../db/schema.js';
+import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { HttpError } from '../middleware/errorHandler.js';
 import { assertCaseVisible, assertProductLineVisible, assertProjectVisible, assertVersionVisible, visibleProjectIds } from '../services/projectAccess.js';
 import { copyCaseCore, createCase, deleteCase, getCaseDetail, groupProjectId, invalidateCasesCache, tagsForCases, updateCase } from '../services/cases.service.js';
@@ -83,6 +83,29 @@ const CASES_LIST_TTL_MS = 30_000;
 
 type RawCaseRow = typeof testCases.$inferSelect;
 
+export type CaseLastRun = {
+  reportId: string;
+  status: string;
+  healed: boolean;
+  degraded: boolean;
+  at: Date;
+};
+
+/** Execution-result bucket for the list "最近执行" column and the ?lastRun= filter.
+ *  Precedence: failed > degraded > healed > passed (degraded wins when co-present with healed on a passed row);
+ *  the repairing bucket is layered on by the repair routes (case_repairs) on top of these. */
+export function lastRunBucket(r: { lastRun: CaseLastRun | null }): 'failed' | 'degraded' | 'healed' | 'passed' | null {
+  const lr = r.lastRun;
+  if (!lr) return null;
+  if (lr.status === 'failed') return 'failed';
+  if (lr.status === 'passed') {
+    if (lr.degraded) return 'degraded';
+    if (lr.healed) return 'healed';
+    return 'passed';
+  }
+  return null;
+}
+
 /** Enrichment + mapping: scenarioTitle/versionName/tags/step solidification progress/project ownership/createdBy.
  *  The project branch's output goes into the cache as a whole (priority/scenarioId/versionIds/solidified filters are
  *  applied after the cache; the fields all four need are kept on the mapped rows). */
@@ -135,6 +158,37 @@ async function mapCaseRows(rows: RawCaseRow[]) {
       .where(inArray(groups.id, gidsAll));
     for (const g of gs) projectByGroup.set(g.id, { id: g.projectId, name: g.projectName });
   }
+  // Batch-backfill the latest execution per case (DISTINCT ON + idx_reports_case_created): drives the "最近执行" column and the ?lastRun= filter
+  const lastRunByCase = new Map<string, CaseLastRun>();
+  if (caseIds.length > 0) {
+    const lastRuns = await db
+      .selectDistinctOn([reports.caseId], {
+        caseId: reports.caseId,
+        reportId: reports.id,
+        status: reports.status,
+        healed: reports.healed,
+        degraded: reports.degraded,
+        at: reports.createdAt,
+      })
+      .from(reports)
+      .where(inArray(reports.caseId, caseIds))
+      .orderBy(reports.caseId, desc(reports.createdAt));
+    for (const r of lastRuns) lastRunByCase.set(r.caseId, r);
+  }
+  // Latest RCA attribution per case (same DISTINCT ON pattern as overview.ts): drives the failure-attribution chip on failed rows
+  const lastRcaByCase = new Map<string, string>();
+  if (caseIds.length > 0) {
+    const rcaRows = await db
+      .selectDistinctOn([planRunCases.caseId], {
+        caseId: planRunCases.caseId,
+        category: sql<string | null>`${planRunCases.rca}->>'category'`,
+      })
+      .from(planRunCases)
+      .innerJoin(planRuns, eq(planRuns.id, planRunCases.planRunId))
+      .where(and(inArray(planRunCases.caseId, caseIds), isNotNull(planRunCases.rca)))
+      .orderBy(planRunCases.caseId, desc(planRuns.startedAt));
+    for (const r of rcaRows) if (r.category) lastRcaByCase.set(r.caseId, r.category);
+  }
   return attachCreators(
     rows.map((r) => {
       const p = projectByGroup.get(r.groupId);
@@ -147,6 +201,8 @@ async function mapCaseRows(rows: RawCaseRow[]) {
         stepsCompiled: stepsByCase.get(r.id)?.compiled ?? 0,
         projectId: p?.id ?? null,
         projectName: p?.name ?? null,
+        lastRun: lastRunByCase.get(r.id) ?? null,
+        lastRcaCategory: lastRcaByCase.get(r.id) ?? null,
       };
     }),
   );
@@ -164,6 +220,11 @@ casesRoute.get('/', async (req, res) => {
   // versionIds filter: comma-separated or repeated params both work; narrowed only within visible projects, no extra visibility assertion needed
   const rawVersionIds = (req.query as Record<string, string | string[] | undefined>).versionIds;
   const versionIds = (Array.isArray(rawVersionIds) ? rawVersionIds : rawVersionIds != null ? [rawVersionIds] : [])
+    .flatMap((v) => v.split(','))
+    .filter((v) => v.length > 0);
+  // lastRun filter: comma-separated buckets (failed/degraded/healed/passed; repairing added by the repair routes)
+  const rawLastRun = (req.query as Record<string, string | string[] | undefined>).lastRun;
+  const lastRunValues = (Array.isArray(rawLastRun) ? rawLastRun : rawLastRun != null ? [rawLastRun] : [])
     .flatMap((v) => v.split(','))
     .filter((v) => v.length > 0);
   let rows;
@@ -218,6 +279,14 @@ casesRoute.get('/', async (req, res) => {
   // Only unsolidified: has steps and none solidified (cases without steps don't count as "unsolidified")
   if (solidified === 'none') {
     rows = rows.filter((r) => r.stepsTotal > 0 && r.stepsCompiled === 0);
+  }
+  // Execution-result bucket filter (after cache, JS filter): matches rows whose latest-run bucket is selected
+  if (lastRunValues.length > 0) {
+    const buckets = new Set(lastRunValues);
+    rows = rows.filter((r) => {
+      const b = lastRunBucket(r);
+      return b !== null && buckets.has(b);
+    });
   }
   res.json(rows);
 });
