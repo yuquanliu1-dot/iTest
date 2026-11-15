@@ -61,6 +61,14 @@ const UpdateCasePatchShape = z.object({
   datasetId: z.string().uuid().nullable().optional(),
   /** Dataset row selection: array of enabled-row indexes (0-based, renumbered after disabled rows are removed). [] = all enabled rows. */
   datasetRowIndexes: z.array(z.number().int().min(0)).max(500).nullable().optional(),
+  /** Free-text external requirement number (e.g. REQ-2024-001); verbatim from the user, null clears. */
+  requirementNo: z.string().max(64).nullable().optional(),
+  /** Tag ids; full-set replace (service validates membership). */
+  tagIds: z.array(z.string().uuid()).max(50).optional(),
+  /** Web service identifier inside the bound environment (case.url joins against it). */
+  webServiceRef: z.string().max(64).nullable().optional(),
+  /** Scenario membership; must belong to the case's requirement (validated in the service). */
+  scenarioId: z.string().uuid().nullable().optional(),
 });
 
 const CaseOpBase = {
@@ -107,7 +115,8 @@ export const STAGE_CASE_OP_GUIDELINES = [
   'compiled 是 JSON 数组（元素形如 {kind, ...}），允许 kind：navigate / click / fill / hover / waitFor / assertText / assertVisible / check / select / extract / aiTask（动态验证码/弹窗等用 aiTask，不要用普通 fill）/ httpRequest {method, url, headers[], body?, timeoutMs?, carryLoginState?, saveAs?, assertion?}（REST API 请求步骤：saveAs 提取响应值为 {{var}} 供后续步骤消费,carryLoginState 转发浏览器登录态；url/headers 值/body 支持 {{变量}}）。禁止输出 aiStep。',
   'case.url 只存相对路径(如 /admin/login),执行时由环境 web 服务拼接;update_case 的 patch.url 传相对;patch.webServiceRef 可指定环境内 web 服务标识(缺省用默认)。',
   '若判断无法可靠编译（指令过于模糊），把 compiled 设为 null 表示「已放弃」。空数组也会被映射为 null（回放里等价于「什么都不做」会隐藏失败）。',
-  'stage_case_op 的 action 与字段一一对应：update_case {caseId, patch={...UpdateCasePatch 形状字段}}、delete_case {caseId}、move_case {caseId, targetGroupId}、update_step {stepId, caseId, instruction?, compiled?, assertion?}、insert_step {caseId, instruction, afterOrder?, compiled?, assertion?}、delete_step {stepId, caseId}、move_step {caseId, stepIds}。move_step 的 stepIds 必须恰好覆盖该 case 全部步骤并按目标顺序排列。',
+  'stage_case_op 的 action 与字段一一对应：update_case {caseId, patch={title/description/priority/status/url/expectedOutcome/defaultEnvId/datasetId/datasetRowIndexes/requirementNo/tagIds/webServiceRef/scenarioId}}、delete_case {caseId}、move_case {caseId, targetGroupId}、update_step {stepId, caseId, instruction?, compiled?, assertion?}、insert_step {caseId, instruction, afterOrder?, compiled?, assertion?}、delete_step {stepId, caseId}、move_step {caseId, stepIds}。move_step 的 stepIds 必须恰好覆盖该 case 全部步骤并按目标顺序排列。update_case 的 patch.tagIds 是全量替换（先 manage_cases get 拿现有 ids 再拼全集）；requirementNo 原样转写用户给出的需求编号（写 null 清除）；scenarioId 必须属于该用例已挂的需求（服务层校验，跨需求会被拒绝）；webServiceRef 是绑定环境内的 web 服务标识。',
+  'update_case 只传要改的字段：patch 与 HTTP PUT 同语义（缺省字段不动），不要为「顺便」重复回传没变化的值。',
   '步骤级 assertion（update_step / insert_step 可写）：该步机械回放的逐步判定依据，写自然语言即可（如「列表出现新行」「提示包含成功」），回放时按真实页面判；assertion=null 清除断言，缺省=不改动。改断言不受「只读 instruction/compiled」限制——断言写在步骤上,与用例级 expectedOutcome（终态判定）分工。',
   'localId 由你（LLM）用 UUID v4 自生成；同 localId 重复 stage 是幂等 UPSERT，可放心重发。',
   '用例绑定/解绑数据集走 update_case(patch.datasetId)（跨项目数据集会被拒绝）；数据集列名即回放初始变量 {{列名}}，insert_step/update_step 响应会附「变量体检」反馈，引用未定义变量时请修正 compiled 或先确认数据集列名（manage_datasets list / get）。',
@@ -294,6 +303,10 @@ export function buildCaseOpsTools(ctx: SpaceToolsContext): ToolExecutor[] {
           defaultEnvId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
           datasetId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
           datasetRowIndexes: Type.Optional(Type.Array(Type.Number())),
+          requirementNo: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])),
+          tagIds: Type.Optional(Type.Array(Type.String())),
+          webServiceRef: Type.Optional(Type.Union([Type.String({ maxLength: 64 }), Type.Null()])),
+          scenarioId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
         })),
         stepId: Type.Optional(Type.String()),
         stepIds: Type.Optional(Type.Array(Type.String())),

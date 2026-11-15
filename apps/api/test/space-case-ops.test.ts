@@ -195,4 +195,36 @@ describe('stage_case_op 工具', () => {
     const inserted = (await pool.query(`SELECT assertion FROM test_steps WHERE case_id=$1 ORDER BY "order" DESC LIMIT 1`, [caseId])).rows[0]!;
     expect(inserted.assertion).toEqual({ kind: 'assertText', locator: [], target: 'page', match: 'contains', equals: '出现成功提示' });
   }, 30_000);
+
+  it('update_case patch 扩容:requirementNo/webServiceRef/tagIds/scenarioId 落库;跨需求 scenarioId 由服务层拒绝', async () => {
+    const seed = await seedProject(pool);
+    // requirement + scenario under the same project; tag under the project's org
+    const reqId = (await pool.query(`INSERT INTO requirements(project_id, title, content) VALUES ($1,'需求','内容') RETURNING id`, [seed.projectId])).rows[0]!.id as string;
+    const scId = (await pool.query(`INSERT INTO scenarios(requirement_id, title) VALUES ($1,'场景') RETURNING id`, [reqId])).rows[0]!.id as string;
+    const orgId = (await pool.query(`SELECT pl.organization_id FROM projects p JOIN product_lines pl ON pl.id = p.product_line_id WHERE p.id=$1`, [seed.projectId])).rows[0]!.organization_id as string;
+    const tagId = (await pool.query(`INSERT INTO tags(organization_id, name, color) VALUES ($1,'冒烟','34c759') RETURNING id`, [orgId])).rows[0]!.id as string;
+    const caseId = await insertCase(seed.groupId, seed.versionId, '扩容用例');
+    await pool.query(`UPDATE test_cases SET requirement_id=$1 WHERE id=$2`, [reqId, caseId]);
+    const { ctx } = makeCtx({ projectId: seed.projectId, versionId: seed.versionId });
+    const tool = await buildStageCaseOpTool(ctx);
+    const { applyCaseOp } = await import('../src/pi/space/tools/case-ops-tools.js');
+
+    const patch = { requirementNo: 'REQ-2024-001', tagIds: [tagId], webServiceRef: 'web', scenarioId: scId };
+    const staged = await tool.execute({ localId: randomUUID(), action: 'update_case', caseId, patch });
+    expect(staged.ok).toBe(true);
+    await applyCaseOp('update_case', JSON.parse(JSON.stringify({ action: 'update_case', caseId, patch })), ctx);
+    const row = (await pool.query(`SELECT requirement_no, web_service_ref, scenario_id FROM test_cases WHERE id=$1`, [caseId])).rows[0]!;
+    expect(row.requirement_no).toBe('REQ-2024-001');
+    expect(row.web_service_ref).toBe('web');
+    expect(row.scenario_id).toBe(scId);
+    const tagRow = (await pool.query(`SELECT tag_id FROM case_tags WHERE case_id=$1`, [caseId])).rows[0]!;
+    expect(tagRow.tag_id).toBe(tagId);
+
+    // scenarioId from another requirement passes zod but the service rejects it (readable error, not swallowed)
+    const req2 = (await pool.query(`INSERT INTO requirements(project_id, title, content) VALUES ($1,'需求2','内容') RETURNING id`, [seed.projectId])).rows[0]!.id as string;
+    const sc2 = (await pool.query(`INSERT INTO scenarios(requirement_id, title) VALUES ($1,'场景2') RETURNING id`, [req2])).rows[0]!.id as string;
+    await expect(
+      applyCaseOp('update_case', JSON.parse(JSON.stringify({ action: 'update_case', caseId, patch: { scenarioId: sc2 } })), ctx),
+    ).rejects.toMatchObject({ code: 'scenario_mismatch' });
+  }, 30_000);
 });
