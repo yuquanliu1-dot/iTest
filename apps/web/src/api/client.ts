@@ -510,6 +510,21 @@ export const api = {
       speed && speed !== 1 ? `/api/cases/${id}/live?replay=1&speed=${speed}` : `/api/cases/${id}/live?replay=1`,
     replayMetaUrl: (id: string) => `/api/cases/${id}/live?replay=meta`,
   },
+  caseRepairs: {
+    create: (body: { caseIds: string[]; versionId: string }) =>
+      request<{ batchId: string; repairs: CaseRepairRow[] }>('/case-repairs', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    list: (query: { batchId?: string; caseIds?: string[] }) => {
+      const qs = new URLSearchParams();
+      if (query.batchId) qs.set('batchId', query.batchId);
+      if (query.caseIds?.length) qs.set('caseIds', query.caseIds.join(','));
+      const s = qs.toString();
+      return request<CaseRepairRow[]>(`/case-repairs${s ? `?${s}` : ''}`);
+    },
+    rollback: (id: string) => request<{ ok: boolean }>(`/case-repairs/${id}/rollback`, { method: 'POST' }),
+  },
   tags: {
     list: (projectId: string) => request<Tag[]>(`/projects/${projectId}/tags`),
     create: (projectId: string, body: { name: string; color: string; description?: string | null }) =>
@@ -1452,6 +1467,36 @@ export interface TestCase {
   lastRun?: { reportId: string; status: string; healed: boolean; degraded: boolean; at: string } | null;
   /** Latest RCA attribution category (system_defect/case_issue/environment/other); null = never analyzed. */
   lastRcaCategory?: string | null;
+}
+/** One case-repair row (the beforeSnapshot never leaves the server; exposed as hasSnapshot). */
+export interface CaseRepairRow {
+  id: string;
+  caseId: string;
+  caseTitle?: string | null;
+  versionId: string;
+  batchId: string;
+  threadId: string | null;
+  status: 'queued' | 'running' | 'fixed' | 'no_fix' | 'failed' | 'timeout';
+  /** Verdict payload persisted by save_repair_result (shape mirrors the tool args). */
+  result?: {
+    status: 'fixed' | 'no_fix' | 'failed';
+    category: 'system_defect' | 'case_issue' | 'environment' | 'other';
+    summary: string;
+    evidence?: Array<{ file: string; lines?: string; note?: string }>;
+    replayVerified?: boolean;
+    appliedOpLocalIds?: string[];
+    verifyNotes?: string;
+    savedAt?: string;
+  } | null;
+  category?: string | null;
+  appliedAt?: string | null;
+  rolledBackAt?: string | null;
+  error?: string | null;
+  trigger: string;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  createdAt: string;
+  hasSnapshot: boolean;
 }
 export interface Scenario {
   id: string;

@@ -7,7 +7,7 @@
  */
 import { Router } from 'express';
 import { randomUUID } from 'node:crypto';
-import { and, desc, eq, gt, inArray } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, ne } from 'drizzle-orm';
 import { z } from 'zod';
 import { db } from '../db/client.js';
 import { caseRepairs, projectVersions, testCases, testSteps } from '../db/schema.js';
@@ -104,9 +104,12 @@ caseRepairsRoute.post('/:id/rollback', async (req, res) => {
   if (!row.beforeSnapshot) throw new HttpError(409, 'no_snapshot', '该修复没有快照，无法回滚');
   if (row.rolledBackAt) throw new HttpError(409, 'already_rolled_back', '该修复已回滚过');
   // A later repair already applied on top → rolling this one back would stomp the newer state; refuse.
+  // ne(id): exclude self — applied_at carries sub-second precision and a JS Date round-trip can
+  // mis-order identical timestamps (only hit with raw-SQL seeded rows, but the guard should not
+  // rely on that being unreachable).
   if (row.appliedAt) {
     const newer = await db.select({ id: caseRepairs.id }).from(caseRepairs)
-      .where(and(eq(caseRepairs.caseId, row.caseId), gt(caseRepairs.appliedAt, row.appliedAt)))
+      .where(and(eq(caseRepairs.caseId, row.caseId), gt(caseRepairs.appliedAt, row.appliedAt), ne(caseRepairs.id, row.id)))
       .limit(1);
     if (newer.length > 0) throw new HttpError(409, 'superseded', '该用例之后已有更新的修复落库，不能再回滚这次');
   }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import { localizeApiError } from '../i18n';
@@ -10,7 +10,7 @@ import {
 } from 'nuqs';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { Search } from 'lucide-react';
-import { api, type CaseStatus, type TestCase } from '../api/client';
+import { api, type CaseRepairRow, type CaseStatus, type TestCase } from '../api/client';
 import { useProjectStore } from '../stores/project';
 import { useUIStore } from '../stores/ui';
 import Icon from '../components/Icon';
@@ -122,6 +122,8 @@ export default function GroupsPage() {
 	const [confirmBatchDelete, setConfirmBatchDelete] = useState(false);
 	const [aiForm, setAiForm] = useState<AiForm>(EMPTY_AI_FORM);
 	const [caseForm, setCaseForm] = useState<CaseForm>(EMPTY_CASE_FORM);
+	const [repairModal, setRepairModal] = useState<{ caseIds: string[] } | null>(null);
+	const [repairDetail, setRepairDetail] = useState<{ caseId: string; title: string } | null>(null);
 
 	const { data: scopeProject } = useQuery({
 		queryKey: ['project', projectId],
@@ -340,6 +342,32 @@ export default function GroupsPage() {
 		onError: (e: Error) => toast(localizeApiError(e), 'error'),
 	});
 
+	// AI repair: all selected cases must be one version (server rejects mixed-version batches with 400)
+	const createRepair = useMutation({
+		mutationFn: (caseIds: string[]) => {
+			const first = (cases ?? []).find((c) => c.id === caseIds[0]);
+			const vid = first?.versionId ?? versionId;
+			if (!vid) return Promise.reject(new Error('version unknown'));
+			return api.caseRepairs.create({ caseIds, versionId: vid });
+		},
+		onSuccess: (r) => {
+			toast(t('groups:repairStarted', { count: r.repairs.length }), 'success');
+			setRepairModal(null);
+			qc.invalidateQueries({ queryKey: ['cases', projectId] });
+		},
+		onError: (e: Error) => toast(localizeApiError(e), 'error'),
+	});
+
+	const rollbackRepair = useMutation({
+		mutationFn: (id: string) => api.caseRepairs.rollback(id),
+		onSuccess: () => {
+			toast(t('groups:repairRollbackDone'), 'success');
+			qc.invalidateQueries({ queryKey: ['caseRepairs'] });
+			qc.invalidateQueries({ queryKey: ['cases', projectId] });
+		},
+		onError: (e: Error) => toast(localizeApiError(e), 'error'),
+	});
+
 	// status / tag are filtered locally on the frontend (the cases API does not take them); tab and status mean the same thing, so dedupe the two and take the union.
 	const filteredCases = useMemo(() => {
 		let list = cases ?? [];
@@ -378,6 +406,42 @@ export default function GroupsPage() {
 
 	// Clear the selection when switching tabs (avoids cross-tab misselection), keeping the old useEffect behavior
 	useEffect(() => { selection.clear(); }, [tab]);
+
+	// Live repair progress: rows masked to lastRun.status==='repairing' are actively-repairing cases (the server
+	// synthesizes that bucket from queued/running case_repairs). Poll their repair rows; once the whole set is
+	// terminal, invalidate the cases list so the badge flips immediately instead of waiting out the 30s cache.
+	const repairingIds = useMemo(
+		() => rows.filter((r) => r.lastRun?.status === 'repairing').map((r) => r.id),
+		[rows],
+	);
+	const { data: activeRepairs } = useQuery({
+		queryKey: ['caseRepairs', projectId, repairingIds],
+		queryFn: () => api.caseRepairs.list({ caseIds: repairingIds }),
+		enabled: repairingIds.length > 0,
+		refetchInterval: 5000,
+	});
+	const hadActiveRepairsRef = useRef(false);
+	useEffect(() => {
+		const active = (activeRepairs ?? []).some((r) => r.status === 'queued' || r.status === 'running');
+		if (active) {
+			hadActiveRepairsRef.current = true;
+		} else if (hadActiveRepairsRef.current) {
+			hadActiveRepairsRef.current = false;
+			qc.invalidateQueries({ queryKey: ['cases', projectId] });
+		}
+	}, [activeRepairs, qc, projectId]);
+
+	// Result dialog: latest repair row for the opened case (rows come back newest-first); keep polling while it is still active.
+	const { data: detailRepairs, isSuccess: detailSettled } = useQuery({
+		queryKey: ['caseRepairs', 'detail', repairDetail?.caseId],
+		queryFn: () => api.caseRepairs.list({ caseIds: repairDetail ? [repairDetail.caseId] : [] }),
+		enabled: !!repairDetail,
+		refetchInterval: (q) => {
+			const row = (q.state.data as CaseRepairRow[] | undefined)?.[0];
+			return row && (row.status === 'queued' || row.status === 'running') ? 3000 : false;
+		},
+	});
+	const detailRow = detailRepairs?.[0];
 
 	// Export XMind/Word: no longer an HTTP blob download; uniformly jumps to the AI assistant (rendered by the export-cases skill, delivered as a download card).
 	// Selection takes priority (≤500, matching the dump_cases_payload cap); with no selection the scope is the group filter / all cases in the current version, as described.
@@ -665,6 +729,9 @@ export default function GroupsPage() {
 							</span>
 						);
 					}
+					if (lr.status === 'repairing') {
+						return <span className="status-pulse px-1.5 py-px text-[10px] rounded-full" style={{ background: 'var(--muted)', color: 'var(--muted-foreground)' }}>{t('groups:lastRunBadgeRepairing')}</span>;
+					}
 					if (lr.status === 'running') {
 						return <span className="status-pulse px-1.5 py-px text-[10px] rounded-full" style={{ background: 'var(--muted)', color: 'var(--muted-foreground)' }}>{t('groups:lastRunBadgeRunning')}</span>;
 					}
@@ -712,6 +779,14 @@ export default function GroupsPage() {
 							icon="reportView"
 							title={t('groups:viewReport')}
 							onClick={() => navigate(versionId ? `/p/${projectId}/v/${versionId}/reports?caseId=${c.id}&tab=case` : `/`)}
+						/>
+						{/* AI repair: always opens the result dialog (latest repair row); an actively-repairing case shows live progress there.
+						    The never-repaired state carries the contract hints + a start button, so rollback/results stay reachable after completion. */}
+						<IconButton
+							icon="sparkles"
+							title={c.lastRun?.status === 'repairing' ? t('groups:repairRunningView') : t('groups:aiRepair')}
+							tone="accent"
+							onClick={() => setRepairDetail({ caseId: c.id, title: c.title })}
 						/>
 						{/* Under line scope, cases already in the current version need no extra copy */}
 						{(!onLineScope || c.projectId !== projectId || c.versionId !== versionId) && (
@@ -942,6 +1017,16 @@ export default function GroupsPage() {
 											<Icon name="play" size={12} />
 												{t('groups:addToPlan')}
 										</Button>
+										<Button
+											size="sm"
+											variant="ghost"
+											disabled={selection.ids.length > 50}
+											title={selection.ids.length > 50 ? t('groups:repairTooMany') : undefined}
+											onClick={() => setRepairModal({ caseIds: selection.ids })}
+										>
+											<Icon name="sparkles" size={12} />
+												{t('groups:batchRepair')}
+										</Button>
 										<select
 											aria-label={t('groups:batchStatusAria')}
 											className="h-7 rounded-md border border-border bg-background px-2 text-xs outline-none cursor-pointer"
@@ -1128,6 +1213,145 @@ export default function GroupsPage() {
 						>
 							{addToPlan.isPending ? t('groups:adding') : t('groups:add')}
 						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+
+			{/* AI repair confirm: the auto-apply contract + triage behavior, stated before the batch is kicked off */}
+			<Dialog open={!!repairModal} onOpenChange={(open) => { if (!open) setRepairModal(null); }}>
+				<DialogContent>
+					<DialogHeader><DialogTitle>{t('groups:repairConfirmTitle', { count: repairModal?.caseIds.length ?? 0 })}</DialogTitle></DialogHeader>
+					<div className="px-5 py-4 text-[13px] flex flex-col gap-2" style={{ color: 'var(--muted-foreground)' }}>
+						<ul className="list-disc pl-5 flex flex-col gap-1 text-[12px]">
+							<li>{t('groups:repairConfirmReplay')}</li>
+							<li>{t('groups:repairConfirmAutoApply')}</li>
+							<li>{t('groups:repairConfirmSnapshot')}</li>
+							<li>{t('groups:repairConfirmNoFix')}</li>
+						</ul>
+					</div>
+					<DialogFooter>
+						<Button variant="ghost" onClick={() => setRepairModal(null)}>{t('common:cancel')}</Button>
+						<Button disabled={createRepair.isPending} onClick={() => repairModal && createRepair.mutate(repairModal.caseIds)}>
+							{createRepair.isPending ? t('groups:repairStarting') : t('groups:repairStart', { count: repairModal?.caseIds.length ?? 0 })}
+						</Button>
+					</DialogFooter>
+				</DialogContent>
+			</Dialog>
+
+			{/* AI repair result: status + triage category + summary + evidence (file:line) + verify notes; footer = thread jump + rollback */}
+			<Dialog open={!!repairDetail} onOpenChange={(open) => { if (!open) setRepairDetail(null); }}>
+				<DialogContent>
+					<DialogHeader><DialogTitle>{t('groups:repairResultTitle', { title: repairDetail?.title })}</DialogTitle></DialogHeader>
+					<div className="flex flex-col gap-3 px-5 py-4 text-[13px]">
+						{!detailSettled ? (
+							<div className="flex justify-center py-4" style={{ color: 'var(--muted-foreground)' }}>
+								<Icon name="loader" size={14} className="animate-spin" />
+							</div>
+						) : !detailRow ? (
+							<div className="flex flex-col gap-2" style={{ color: 'var(--muted-foreground)' }}>
+								<p>{t('groups:repairEmptyHint')}</p>
+								<ul className="list-disc pl-5 flex flex-col gap-1 text-[12px]">
+									<li>{t('groups:repairConfirmReplay')}</li>
+									<li>{t('groups:repairConfirmAutoApply')}</li>
+									<li>{t('groups:repairConfirmSnapshot')}</li>
+									<li>{t('groups:repairConfirmNoFix')}</li>
+								</ul>
+							</div>
+						) : (
+							<>
+								<div className="flex items-center gap-2 flex-wrap">
+									{(detailRow.status === 'queued' || detailRow.status === 'running') && (
+										<span className="status-pulse px-1.5 py-px text-[10px] rounded-full" style={{ background: 'var(--muted)', color: 'var(--muted-foreground)' }}>
+											{t('groups:repairStatusRunning')}
+										</span>
+									)}
+									{detailRow.status === 'fixed' && (
+										<span className="px-1.5 py-px text-[10px] rounded-full" style={{ background: 'var(--success-soft)', color: 'var(--success)' }}>
+											{t('groups:repairStatusFixed')}
+										</span>
+									)}
+									{detailRow.status === 'no_fix' && (
+										<span className="px-1.5 py-px text-[10px] rounded-full" style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}>
+											{t('groups:repairStatusNoFix')}
+										</span>
+									)}
+									{(detailRow.status === 'failed' || detailRow.status === 'timeout') && (
+										<span className="px-1.5 py-px text-[10px] rounded-full" style={{ background: 'var(--destructive-soft)', color: 'var(--destructive)' }}>
+											{t(detailRow.status === 'failed' ? 'groups:repairStatusFailed' : 'groups:repairStatusTimeout')}
+										</span>
+									)}
+									{detailRow.rolledBackAt && (
+										<span className="px-1.5 py-px text-[10px] rounded-full" style={{ background: 'var(--muted)', color: 'var(--muted-foreground)' }}>
+											{t('groups:repairStatusRolledBack')}
+										</span>
+									)}
+									{detailRow.result?.category && RCA_CHIP_STYLE[detailRow.result.category] && (
+										<span
+											className="px-1.5 py-px text-[10px] rounded-full"
+											style={{ background: RCA_CHIP_STYLE[detailRow.result.category]!.bg, color: RCA_CHIP_STYLE[detailRow.result.category]!.fg }}
+										>
+											{t(`reports:rca.category.${detailRow.result.category}`)}
+										</span>
+									)}
+								</div>
+								{detailRow.result?.summary && <p>{detailRow.result.summary}</p>}
+								{detailRow.result?.verifyNotes && (
+									<div className="flex flex-col gap-1">
+										<span className="text-[11px] font-medium" style={{ color: 'var(--muted-foreground)' }}>{t('groups:repairVerifyNotes')}</span>
+										<p style={{ color: 'var(--muted-foreground)' }}>{detailRow.result.verifyNotes}</p>
+									</div>
+								)}
+								{(detailRow.result?.evidence?.length ?? 0) > 0 && (
+									<div className="flex flex-col gap-1">
+										<span className="text-[11px] font-medium" style={{ color: 'var(--muted-foreground)' }}>{t('reports:rca.evidence')}</span>
+										<ul className="list-disc pl-5 flex flex-col gap-0.5">
+											{detailRow.result!.evidence!.map((ev, i) => (
+												<li key={i} className="font-mono text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
+													{ev.file}{ev.lines ? `:${ev.lines}` : ''}{ev.note ? ` — ${ev.note}` : ''}
+												</li>
+											))}
+										</ul>
+									</div>
+								)}
+								{!detailRow.result && detailRow.error && (
+									<p className="text-[12px]" style={{ color: 'var(--muted-foreground)' }}>{detailRow.error}</p>
+								)}
+							</>
+						)}
+					</div>
+					<DialogFooter>
+						<Button variant="ghost" onClick={() => setRepairDetail(null)}>{t('common:close')}</Button>
+						{!detailRow && detailSettled && repairDetail && (
+							<Button disabled={createRepair.isPending} onClick={() => createRepair.mutate([repairDetail.caseId])}>
+								{createRepair.isPending ? t('groups:repairStarting') : t('groups:repairStart', { count: 1 })}
+							</Button>
+						)}
+						{detailRow && detailRow.threadId && versionId && (
+							<Button
+								variant="ghost"
+								onClick={() => {
+									setRepairDetail(null);
+									// Thread jump follows RcaBlock's precedent: land on the assistant page, the user picks the repair thread from the list
+									navigate(`/p/${projectId}/v/${versionId}/assistant`);
+								}}
+							>
+								<Icon name="sparkles" size={12} />
+								{t('groups:repairOpenThread')}
+							</Button>
+						)}
+						{detailRow && detailRow.status === 'fixed' && detailRow.hasSnapshot && !detailRow.rolledBackAt && (
+							<Button disabled={rollbackRepair.isPending} onClick={() => rollbackRepair.mutate(detailRow.id)}>
+								{rollbackRepair.isPending ? t('groups:repairRollingBack') : t('groups:repairRollback')}
+							</Button>
+						)}
+						{detailRow && detailRow.status !== 'queued' && detailRow.status !== 'running' && (
+							<Button
+								disabled={createRepair.isPending}
+								onClick={() => createRepair.mutate([detailRow.caseId])}
+							>
+								{createRepair.isPending ? t('groups:repairStarting') : t('groups:repairAgain')}
+							</Button>
+						)}
 					</DialogFooter>
 				</DialogContent>
 			</Dialog>

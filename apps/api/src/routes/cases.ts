@@ -97,7 +97,9 @@ export type CaseLastRun = {
 export function lastRunBucket(r: { lastRun: CaseLastRun | null }): 'repairing' | 'failed' | 'degraded' | 'healed' | 'passed' | null {
   const lr = r.lastRun;
   if (!lr) return null;
-  if (lr.status === 'running') return 'repairing';
+  // 'repairing' is the synthesized mask status for actively-repairing cases; a real in-flight report
+  // (status 'running') carries no result yet, so it matches no bucket.
+  if (lr.status === 'repairing') return 'repairing';
   if (lr.status === 'failed') return 'failed';
   if (lr.status === 'passed') {
     if (lr.degraded) return 'degraded';
@@ -190,7 +192,8 @@ async function mapCaseRows(rows: RawCaseRow[]) {
       .orderBy(planRunCases.caseId, desc(planRuns.startedAt));
     for (const r of rcaRows) if (r.category) lastRcaByCase.set(r.caseId, r.category);
   }
-  // Active AI repairs (queued/running) mask the bucket with "running": the list shows a 修复中 badge and the
+  // Active AI repairs (queued/running) mask the bucket with "repairing" (distinct from a real in-flight
+  // report's 'running' so the UI can render 修复中 instead of 执行中): the list shows the badge and the
   // ?lastRun=repairing filter matches — even for cases that never ran (synthesized lastRun).
   const repairingCaseIds = new Set<string>();
   if (caseIds.length > 0) {
@@ -205,7 +208,7 @@ async function mapCaseRows(rows: RawCaseRow[]) {
       const lastRun = repairingCaseIds.has(r.id)
         ? {
           reportId: baseLastRun?.reportId ?? '',
-          status: 'running',
+          status: 'repairing',
           healed: false,
           degraded: false,
           at: baseLastRun?.at ?? new Date(),

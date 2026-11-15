@@ -65,6 +65,7 @@
   "upload_unknown_file": "无法识别该上传文件",
   "variable_regex_unsafe": "变量正则不安全，请检查提取规则",
   "version_mismatch": "版本不匹配",
+  "repair_in_progress": "所选用例已有进行中的自愈，请等其结束再试（列表中「修复中」徽标即进行中的用例）",
   "version_name_taken": "同名版本已存在",
   "version_not_empty": "版本下仍有内容，不能删除",
   "version_not_found": "版本行不存在",

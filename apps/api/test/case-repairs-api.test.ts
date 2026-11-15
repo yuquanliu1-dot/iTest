@@ -99,10 +99,10 @@ describe('case-repairs API', () => {
     expect(byCase.status).toBe(200);
     expect(byCase.body).toHaveLength(1);
 
-    // The case list must see the repairing bucket (active queued row → lastRun masked to running)
+    // The case list must see the repairing bucket (active queued row → lastRun masked to repairing)
     const cases = await request(app).get(`/api/cases?projectId=${projectId}&lastRun=repairing`);
     const row = (cases.body as Array<{ title: string; lastRun: { status: string } | null }>).find((c) => c.title === '待自愈用例');
-    expect(row?.lastRun?.status).toBe('running');
+    expect(row?.lastRun?.status).toBe('repairing');
   }, 30_000);
 
   it('POST rejects mixed versions with 400', async () => {

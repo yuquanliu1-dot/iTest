@@ -64,6 +64,7 @@
   "upload_unbound": "Uploaded file is not linked to a record",
   "upload_unknown_file": "Unable to recognize the uploaded file",
   "variable_regex_unsafe": "Variable regex is unsafe, check the extraction pattern",
+  "repair_in_progress": "Selected cases already have a repair in progress — wait for it to finish (the \"Repairing\" badge marks those rows)",
   "version_mismatch": "Version mismatch",
   "version_name_taken": "A version with the same name already exists",
   "version_not_empty": "The version still has content and cannot be deleted",
