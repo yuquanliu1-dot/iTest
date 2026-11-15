@@ -216,14 +216,17 @@ describe('space session supervisor', () => {
     // ZH flow: the probe happens at live-testing start (browser isomorphic to the replay context)
     expect(CASE_AUTHORING_FLOW_ZH).toContain('深链探测（入口判据）');
     expect(CASE_AUTHORING_FLOW_ZH).toContain('被弹回的那次深链 navigate 不编进步骤');
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('不写入口导航');
     expect(CASE_AUTHORING_FLOW_EN).toContain('Deep-link probe (entry criterion)');
-    expect(CASE_AUTHORING_FLOW_EN).toContain('is not staged');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('bounced deep-link navigate itself is not staged');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('no entrance navigation steps are written');
     // stage guideline: the url-field decision rule with both branches
     const { STAGE_PROMPT_GUIDELINES } = await import('../src/pi/space/tools/stage-tools.js');
     const g = STAGE_PROMPT_GUIDELINES.join('\n');
     expect(g).toContain('入口路径纪律');
     expect(g).toContain('冷启动可靠落地的入口');
     expect(g).toContain('被弹回的那次深链 navigate 不要编进步骤');
+    expect(g).toContain('url 字段写该深链');
     // the old unconditional "fold navigation into the url field" wording must not come back — it caused 4a39c9b9
     expect(g).not.toContain('steps 里不要再写一条 {kind:"navigate", url: case.url}');
   });
