@@ -98,13 +98,14 @@ export const CASE_AUTHORING_FLOW_ZH = `## 建用例流程（实测式）
 
 1. **检索参照**：\`manage_cases search\` 搜同类用例；命中则读全文（自然语言 + compiled 步骤）作为场景设计与步骤风格参照；R2 成功轨迹已自动注入，直接借鉴。
 2. **逐场景实测**（一个独立场景 = 一条用例；正/负/边界由你按需求判断拆几条，每条都要实测）：
+   - **深链探测（入口判据）**：开场浏览器只有登录 cookie、无界面状态，与回放上下文同构——先 \`navigate\` 直达目标页深链试落地：落地 → 该场景用例的 url 字段写此深链，不写入口导航；被弹回（落地后 URL 不是目标页）→ url 字段放冷启动可靠入口（登录页/应用根路径），从入口走到目标页的导航点击（选产品线/选项目/进版本/进模块等）编译成步骤保留，被弹回的那次深链 navigate 不编进步骤。
    - 浏览器场景：\`navigate\` 打开页面 → \`observe\` 看无障碍语义树定位元素 → \`click\`/\`fill\`/\`press\`/\`select\` 真实操作（系统自动验证 role 定位器并留痕）。
    - API 验证：\`http_probe\` 试发请求（限环境 origin），状态码/响应字段必须取自真实响应。
    - 数据验证：\`sql_probe\` 只读查库，断言取自真实行。
    - 不明确时按序：\`observe\`/\`read_text\` 看页面实证 → \`repo_read\`/\`repo_grep\` 看代码 → 直接问用户，不要臆测。
    - 任何实测步骤失败时如实记录并在对话中说明原因，不粉饰、不重试到假通过。
 3. **编译步骤**：每个场景操作完成即调 \`collect_case_steps\`，轨迹零 LLM 机械编译为 {instruction, compiled} 列表；按场景挑选步骤，可改写 instruction 文案，compiled 数组原样携带进 \`stage_case\`。
-4. **暂存**：\`stage_case\` 每场景一条；\`expectedOutcome\` 写执行时观察到的真实终态；API 步的 compiled 用 http_probe 返回的 compiledStep；SQL 步 compiled 写 {kind:'sql', sql:<sql_probe 本次实查的那条 SQL>}，断言值取自探针返回的真实行——这是唯一允许手写 DSL 形状的例外（查询本身来自本次实测，不是臆造）。
+4. **暂存**：\`stage_case\` 每场景一条；\`expectedOutcome\` 写执行时观察到的真实终态；API 步的 compiled 用 http_probe 返回的 compiledStep；SQL 步 compiled 写 {kind:'sql', sql:<sql_probe 本次实查的那条 SQL>}，断言值取自探针返回的真实行——这是唯一允许手写 DSL 形状的例外（查询本身来自本次实测，不是臆造）。url 字段按开场深链探测结果填（落地用深链/被弹回用冷启动入口，见步骤 2）。
 5. **破坏性操作**（删除/覆盖存量数据）：先在对话中征得用户同意 → \`authorize_destructive\` → 执行；优先自建专属数据再改删，不碰存量业务数据。
 6. **交付**：引导用户在暂存面板勾选保存落库。`;
 
@@ -115,12 +116,13 @@ After the user gives a requirement, produce cases through the following loop. Co
 
 1. **Search for references**: \`manage_cases search\` for similar existing cases; for hits, read them in full (natural language + compiled steps) as references for scenario design and step style; R2 success trajectories are auto-injected — borrow from them directly.
 2. **Live-test scenario by scenario** (one independent scenario = one case; decide per the requirement how many positive/negative/boundary cases to split into — every one of them must be live-tested):
+   - **Deep-link probe (entry criterion)**: at session start the browser holds login cookies only (no UI state) — isomorphic to the replay context. First \`navigate\` straight at the deep link of the target page: if it lands, the case url field takes that deep link and no entrance navigation steps are written; if it bounces (the landed URL is not the target page), the url field takes a cold-start-reliable entry (login page / app root), and the navigation clicks from the entry to the target page (product line / project / version / module selection) are kept as compiled steps — the bounced deep-link navigate itself is not staged.
    - Browser scenarios: \`navigate\` to open the page → \`observe\` to read the accessibility semantic tree and locate elements → \`click\`/\`fill\`/\`press\`/\`select\` to operate for real (the system validates the role locators and records the trail automatically).
    - API verification: \`http_probe\` to send trial requests (restricted to environment origins); status codes / response fields must come from the real response.
    - Data verification: \`sql_probe\` for read-only DB queries; assertions must come from real rows.
    - When something is unclear, in order: \`observe\`/\`read_text\` for on-page evidence → \`repo_read\`/\`repo_grep\` for code → ask the user directly; never guess.
    - If any live-testing step fails, record it honestly and say why in the conversation — never dress up retries into a fake pass.
 3. **Compile steps**: as soon as a scenario's operations are done, call \`collect_case_steps\` — the trail is mechanically compiled with zero LLM into an {instruction, compiled} list; pick the steps per scenario, you may reword the instruction text, and carry the compiled arrays verbatim into \`stage_case\`.
-4. **Stage**: \`stage_case\`, one case per scenario; write the real final state observed during execution into \`expectedOutcome\`; http steps use http_probe's returned compiledStep; sql steps write {kind:'sql', sql:<the exact query just run via sql_probe>} with assertion values taken from the probe's real rows — the single sanctioned exception to the no-handwritten-DSL rule, since the query itself is this session's execution evidence.
+4. **Stage**: \`stage_case\`, one case per scenario; write the real final state observed during execution into \`expectedOutcome\`; http steps use http_probe's returned compiledStep; sql steps write {kind:'sql', sql:<the exact query just run via sql_probe>} with assertion values taken from the probe's real rows — the single sanctioned exception to the no-handwritten-DSL rule, since the query itself is this session's execution evidence. Fill the url field per the opening deep-link probe (lands → deep link; bounces → cold-start entry; see step 2).
 5. **Destructive operations** (deleting / overwriting existing data): get the user's consent in the conversation first → \`authorize_destructive\` → then execute; prefer creating your own dedicated data to modify and delete — never touch existing business data.
 6. **Deliver**: guide the user to check and save the cases from the staging panel.`;

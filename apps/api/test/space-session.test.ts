@@ -211,6 +211,23 @@ describe('space session supervisor', () => {
     expect(REQ_DESIGN_METHOD).not.toContain('断言前先触发对应操作:inspect_page');
   });
 
+  it('入口路径纪律：开场深链探测为判据，落地用深链/被弹回用冷入口+导航步骤（4a39c9b9 事故纪律反转）', async () => {
+    const { CASE_AUTHORING_FLOW_ZH, CASE_AUTHORING_FLOW_EN } = await import('../src/pi/space/reqDesign.js');
+    // ZH flow: the probe happens at live-testing start (browser isomorphic to the replay context)
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('深链探测（入口判据）');
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('被弹回的那次深链 navigate 不编进步骤');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('Deep-link probe (entry criterion)');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('is not staged');
+    // stage guideline: the url-field decision rule with both branches
+    const { STAGE_PROMPT_GUIDELINES } = await import('../src/pi/space/tools/stage-tools.js');
+    const g = STAGE_PROMPT_GUIDELINES.join('\n');
+    expect(g).toContain('入口路径纪律');
+    expect(g).toContain('冷启动可靠落地的入口');
+    expect(g).toContain('被弹回的那次深链 navigate 不要编进步骤');
+    // the old unconditional "fold navigation into the url field" wording must not come back — it caused 4a39c9b9
+    expect(g).not.toContain('steps 里不要再写一条 {kind:"navigate", url: case.url}');
+  });
+
   it('DB/API 步 compiled 来源：guide 0001 保持「必须带上 compiled」；0002/0003 http 步用 http_probe 的 compiledStep，sql 步手写 {kind:\'sql\'} 是唯一例外', async () => {
     const { CASE_AUTHORING_FLOW_ZH, CASE_AUTHORING_FLOW_EN, REQ_DESIGN_METHOD } = await import('../src/pi/space/reqDesign.js');
 
