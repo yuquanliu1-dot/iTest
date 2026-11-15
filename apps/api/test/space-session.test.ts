@@ -161,8 +161,11 @@ describe('space session supervisor', () => {
     const zh = buildSpaceSystemPrompt(null, undefined, []);
     expect(zh).toContain('结论先行');
     expect(zh).toContain('杜绝胡编乱造');
+    // Narration discipline: refs are internal tool-argument addressing; user-facing prose uses element names (11-15 实录: chat text leaked raw e177/e217 refs)
+    expect(zh).toContain('话术里不写 aria-ref 编号');
     const en = buildSpaceSystemPrompt(null, 'en-US', []);
     expect(en).toContain('Never fabricate');
+    expect(en).toContain('never write aria-ref numbers');
     // Methodology §6 addition: page controls are governed by the live observe semantic tree
     expect(REQ_DESIGN_METHOD).toContain('禁臆造控件');
     expect(REQ_DESIGN_METHOD).toContain('无障碍语义树');
