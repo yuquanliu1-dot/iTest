@@ -268,6 +268,10 @@ async function buildSpaceRecord(threadId: string): Promise<ThreadRecord> {
   // Background checkout: the repo directory sits in the version workspace's repo/ subdirectory (path unified in versionWorkspaceDir;
   // exploratory testing's "code commit scope" resolution reuses the same directory → shares the same checkout lock).
   const repoDir = versionWorkspaceDir(row.versionId);
+  // Warm start: a previous checkout already left a usable clone on disk → expose it immediately instead of blocking repo tools
+  // behind the background refresh. Content may lag a few commits until fetch+reset lands; reads during the refresh are acceptable
+  // (refresh updates in place under the checkout lock; repo_ls/repo_read take no lock).
+  if (await fs.stat(path.join(repoDir, '.git')).then((s) => s.isDirectory()).catch(() => false)) repo.cwd = repoDir;
   void checkoutInBackground(row.versionId, repoDir, repo);
   return rec;
 }
@@ -301,6 +305,10 @@ async function checkoutInBackground(versionId: string, repoDir: string, repo: Re
       return;
     }
   }
+  // Lock-wait retries exhausted and no usable clone on disk (warm start did not fire): record an honest failure
+  // instead of leaving the state "pending", which would make every repo tool call report "checkout in progress"
+  // forever while nothing is actually running. Typical holder: a sibling session's checkout or exploration deepen.
+  if (!repo.cwd) repo.issue = 'checkout lock busy: retries exhausted (another checkout/deepen holds the lock)';
 }
 
 /** Minimal mapping of Pi AgentSession events → react-pi body. */
