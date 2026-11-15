@@ -16,6 +16,11 @@ beforeAll(async () => {
   process.env.ENCRYPTION_KEY = process.env.ENCRYPTION_KEY ?? Buffer.alloc(32, 1).toString('base64');
   pool = new Pool({ connectionString: pgDb.uri });
   await pool.query(SCHEMA_SQL);
+  // ai_stage_environments / ai_stage_plans are absent from SCHEMA_SQL (like ai_stage_case_ops in space-case-ops.test.ts,
+  // self-created here with the same shapes as src/db/schema.ts / space-router.test.ts)
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS ai_stage_environments (thread_id text NOT NULL, local_id text NOT NULL, version_id uuid NOT NULL, name varchar(120) NOT NULL, base_url text, objects jsonb NOT NULL DEFAULT '[]', staged_at timestamp NOT NULL DEFAULT now(), CONSTRAINT ai_stage_environments_pk PRIMARY KEY(thread_id, local_id));
+    CREATE TABLE IF NOT EXISTS ai_stage_plans (thread_id text NOT NULL, local_id text NOT NULL, version_id uuid NOT NULL, name varchar(200) NOT NULL, environment_id uuid, case_local_ids text[] NOT NULL DEFAULT '{}', staged_at timestamp NOT NULL DEFAULT now(), CONSTRAINT ai_stage_plans_pk PRIMARY KEY(thread_id, local_id));`);
   const { default: exp } = await import('express');
   const { spaceRoute } = await import('../src/pi/space/router.js');
   const { errorHandler } = await import('../src/middleware/errorHandler.js');
@@ -38,7 +43,8 @@ afterAll(async () => {
 
 beforeEach(async () => {
   // Only clear this test domain's tables; org/project rows stay for seedOrg/seedProject reuse (the org cache stays valid)
-  await pool.query(`TRUNCATE ai_threads, ai_stage_cases, ai_stage_case_ops, test_steps, test_cases RESTART IDENTITY CASCADE`);
+  await pool.query(`TRUNCATE ai_threads, ai_stage_cases, ai_stage_case_ops, ai_stage_environments, ai_stage_plans,
+    test_steps, test_cases, test_environments, execution_plans, plan_case_groups, plan_cases RESTART IDENTITY CASCADE`);
 });
 
 /** Create a version thread + one staged case draft, returning threadId/localId/groupId. */
@@ -248,5 +254,72 @@ describe('POST /threads/:id/stage/save — caseOps 落库前预检', () => {
     expect(row.rows[0]!.compiled).toEqual([{ kind: 'click', locator: [{ strategy: 'css', value: '#del' }] }]);
     const stageRows = await pool.query(`SELECT count(*)::int n FROM ai_stage_case_ops WHERE local_id = 'ok-1'`);
     expect(stageRows.rows[0]!.n).toBe(0);
+  });
+});
+
+// stage_plan stages environmentId, but the save route used to drop it silently (the plan-level field is retired; the
+// plan_case_groups row is the live config). The default group created for a staged plan must inherit the binding.
+describe('POST /threads/:id/stage/save — staged plan environmentId 绑定默认分组', () => {
+  /** Stage a batch of one compiled case + one environment + one plan referencing both; returns ids. */
+  async function seedPlanBatch(planEnvId: string | null): Promise<{ threadId: string; caseLocalId: string; envLocalId: string; planLocalId: string; groupId: string; projectId: string; versionId: string }> {
+    const { projectId, versionId, groupId } = await seedProject(pool);
+    const threadId = randomUUID();
+    await pool.query(`INSERT INTO ai_threads(id, kind, version_id, pi_thread_id) VALUES ($1,'version',$2,'')`, [threadId, versionId]);
+    const caseLocalId = randomUUID();
+    await pool.query(
+      `INSERT INTO ai_stage_cases(thread_id, local_id, version_id, title, steps) VALUES ($1,$2,$3,'冒烟用例',$4::jsonb)`,
+      [threadId, caseLocalId, versionId, JSON.stringify([{ action: '点击登录', compiled: [{ kind: 'click', locator: [{ strategy: 'css', value: '#login' }] }], assertion: null }])],
+    );
+    const envLocalId = randomUUID();
+    await pool.query(
+      `INSERT INTO ai_stage_environments(thread_id, local_id, version_id, name, objects) VALUES ($1,$2,$3,'冒烟环境','[]'::jsonb)`,
+      [threadId, envLocalId, versionId],
+    );
+    const planLocalId = randomUUID();
+    await pool.query(
+      `INSERT INTO ai_stage_plans(thread_id, local_id, version_id, name, environment_id, case_local_ids) VALUES ($1,$2,$3,'冒烟计划',$4,$5::text[])`,
+      [threadId, planLocalId, versionId, planEnvId, [caseLocalId]],
+    );
+    return { threadId, caseLocalId, envLocalId, planLocalId, groupId, projectId, versionId };
+  }
+
+  it('同批暂存环境的 localId → 默认分组 environment_id 落值', async () => {
+    const b = await seedPlanBatch(null);
+    // Overwrite the plan's environment_id with the staged env localId (kept nullable in the helper for the ghost test below)
+    await pool.query(`UPDATE ai_stage_plans SET environment_id = $1 WHERE local_id = $2`, [b.envLocalId, b.planLocalId]);
+    const r = await request(app).post(`/api/assistant/threads/${b.threadId}/stage/save`)
+      .send({
+        cases: [{ localId: b.caseLocalId, groupId: b.groupId }],
+        environments: [{ localId: b.envLocalId }],
+        plans: [{ localId: b.planLocalId }],
+      });
+    expect(r.status).toBe(200);
+    expect(r.body.savedPlans).toBe(1);
+    const g = (await pool.query(
+      `SELECT g.environment_id, e.id env_id FROM plan_case_groups g
+       JOIN execution_plans p ON p.id = g.plan_id
+       LEFT JOIN test_environments e ON e.project_id = p.project_id
+       WHERE p.name = '冒烟计划'`,
+    )).rows[0]!;
+    expect(g.environment_id).toBe(g.env_id);
+  });
+
+  it('environmentId 指向不存在环境 → 保存成功 + warnings 点名，分组不绑环境', async () => {
+    const b = await seedPlanBatch(randomUUID());
+    const r = await request(app).post(`/api/assistant/threads/${b.threadId}/stage/save`)
+      .send({
+        cases: [{ localId: b.caseLocalId, groupId: b.groupId }],
+        environments: [{ localId: b.envLocalId }],
+        plans: [{ localId: b.planLocalId }],
+      });
+    expect(r.status).toBe(200);
+    expect(r.body.savedPlans).toBe(1);
+    expect(Array.isArray(r.body.warnings)).toBe(true);
+    expect(String(r.body.warnings.join(';'))).toContain('冒烟计划');
+    expect(String(r.body.warnings.join(';'))).toContain('环境');
+    const g = (await pool.query(
+      `SELECT g.environment_id FROM plan_case_groups g JOIN execution_plans p ON p.id = g.plan_id WHERE p.name = '冒烟计划'`,
+    )).rows[0]!;
+    expect(g.environment_id).toBeNull();
   });
 });

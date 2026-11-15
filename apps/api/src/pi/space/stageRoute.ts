@@ -12,6 +12,7 @@ import { logger } from '../../logger.js';
 import { db } from '../../db/client.js';
 import {
   aiStageCaseOps, aiStageCases, aiStageDatasets, aiStageEnvironments, aiStagePlans, aiStageScenarios, groups, testCases,
+  testEnvironments,
 } from '../../db/schema.js';
 import { HttpError } from '../../middleware/errorHandler.js';
 import * as casesSvc from '../../services/cases.service.js';
@@ -178,6 +179,7 @@ stageRoute.post('/threads/:id/stage/save', async (req, res) => {
   }
 
   // 1d. environments: name conflict → 409 (other failure paths already throw HttpError inside the service)
+  const createdEnvIds = new Map<string, string>();
   const stageEnvRows = environments.length
     ? await db.select().from(aiStageEnvironments)
         .where(and(eq(aiStageEnvironments.threadId, threadId), inArray(aiStageEnvironments.localId, environments.map((e) => e.localId))))
@@ -195,6 +197,7 @@ stageRoute.post('/threads/:id/stage/save', async (req, res) => {
           return { objectType: x.objectType, label: x.label, payload: x.payload, isDefault: x.isDefault };
         }),
     }, creatorId);
+    if (insertedEnv) createdEnvIds.set(sel.localId, insertedEnv.id);
     // staged.baseUrl absolute address → derive a default web service object (best-effort: skip on parse failure, don't block save).
     // After case urls become relative they're joined against the web object's origin; staged environments whose old data still lives in baseUrl need this fallback.
     if (insertedEnv && row.baseUrl && /^https?:\/\//.test(row.baseUrl)) {
@@ -249,10 +252,25 @@ stageRoute.post('/threads/:id/stage/save', async (req, res) => {
       versionId,
       // Environment config has sunk to group level (the plan-level field is retired); wiring staged single-group environments to the group endpoint is a follow-up task
     }, creatorId);
+    // Staged plan environmentId → the default group's environmentId (the plan-level field is retired; the plan_case_groups
+    // row is the live config). Sources: batch-staged env localId (1d) or a real environment id in this project.
+    // Unresolvable → warning, no binding (the save must not fail over a binding; the group env stays settable in the UI).
+    const stagedEnvId = row.environmentId ?? null;
+    let groupEnvId: string | undefined;
+    if (stagedEnvId) {
+      const resolved = createdEnvIds.get(stagedEnvId)
+        ?? (await db.select({ id: testEnvironments.id }).from(testEnvironments)
+            .where(and(eq(testEnvironments.id, stagedEnvId), eq(testEnvironments.projectId, pid))))[0]?.id;
+      if (resolved) groupEnvId = resolved;
+      else saveWarnings.push(`计划「${row.name}」引用的环境未解析成功，分组未绑定环境`);
+    }
     if (realCaseIds.length > 0) {
       // Temporary bridge (replacePlanCases retired, closed out by Task 9): a new plan has no groups, so create a default group first then write the full case set
-      const g = await plansSvc.createPlanGroup(plan.id, { name: '默认分组' });
+      const g = await plansSvc.createPlanGroup(plan.id, { name: '默认分组', ...(groupEnvId ? { environmentId: groupEnvId } : {}) });
       await plansSvc.setPlanGroupCases(plan.id, g.id, realCaseIds);
+    } else if (stagedEnvId) {
+      // Degenerate batch (a plan with no resolvable cases creates no group): name the dropped binding instead of staying silent
+      saveWarnings.push(`计划「${row.name}」没有可解析的用例，未创建分组，环境绑定未生效`);
     }
   }
 
