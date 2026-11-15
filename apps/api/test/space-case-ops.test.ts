@@ -162,4 +162,37 @@ describe('stage_case_op 工具', () => {
     expect(up.ok).toBe(true);
     expect((up as { ok: true; data: string }).data).toContain('变量体检:通过');
   }, 30_000);
+
+  it('update_step/insert_step 支持断言字段:字符串归一化落库/null 清除/缺省不动', async () => {
+    const seed = await seedProject(pool);
+    const caseId = await insertCase(seed.groupId, seed.versionId, '断言用例');
+    await insertStep(caseId, 1, '打开页面', [{ kind: 'navigate', locator: [{ strategy: 'css', value: 'body' }], url: 'https://x/' }]);
+    const { ctx } = makeCtx({ projectId: seed.projectId, versionId: seed.versionId });
+    const tool = await buildStageCaseOpTool(ctx);
+    const { applyCaseOp } = await import('../src/pi/space/tools/case-ops-tools.js');
+    const stepId = (await pool.query(`SELECT id FROM test_steps WHERE case_id=$1 ORDER BY "order" LIMIT 1`, [caseId])).rows[0]!.id as string;
+
+    // update_step with a natural-language assertion string → staging accepted (summary names assertion) + persistence canonicalizes
+    const staged = await tool.execute({ localId: randomUUID(), action: 'update_step', caseId, stepId, assertion: '列表出现新行' });
+    expect(staged.ok).toBe(true);
+    expect((staged as { ok: true; data: string }).data).toContain('assertion');
+    await applyCaseOp('update_step', JSON.parse(JSON.stringify({ action: 'update_step', caseId, stepId, assertion: '列表出现新行' })), ctx);
+    const withAssertion = (await pool.query(`SELECT assertion FROM test_steps WHERE id=$1`, [stepId])).rows[0]!;
+    expect(withAssertion.assertion).toEqual({ kind: 'assertText', locator: [], target: 'page', match: 'contains', equals: '列表出现新行' });
+
+    // Omitted assertion = no change (stays)
+    await applyCaseOp('update_step', JSON.parse(JSON.stringify({ action: 'update_step', caseId, stepId, instruction: '换个说法' })), ctx);
+    const unchanged = (await pool.query(`SELECT assertion FROM test_steps WHERE id=$1`, [stepId])).rows[0]!;
+    expect(unchanged.assertion).toEqual({ kind: 'assertText', locator: [], target: 'page', match: 'contains', equals: '列表出现新行' });
+
+    // assertion null = explicit clear
+    await applyCaseOp('update_step', JSON.parse(JSON.stringify({ action: 'update_step', caseId, stepId, assertion: null })), ctx);
+    const cleared = (await pool.query(`SELECT assertion FROM test_steps WHERE id=$1`, [stepId])).rows[0]!;
+    expect(cleared.assertion).toBeNull();
+
+    // insert_step carries assertion too
+    await applyCaseOp('insert_step', JSON.parse(JSON.stringify({ action: 'insert_step', caseId, instruction: '新步骤', assertion: '出现成功提示' })), ctx);
+    const inserted = (await pool.query(`SELECT assertion FROM test_steps WHERE case_id=$1 ORDER BY "order" DESC LIMIT 1`, [caseId])).rows[0]!;
+    expect(inserted.assertion).toEqual({ kind: 'assertText', locator: [], target: 'page', match: 'contains', equals: '出现成功提示' });
+  }, 30_000);
 });

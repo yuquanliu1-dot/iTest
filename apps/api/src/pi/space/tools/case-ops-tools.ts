@@ -77,6 +77,8 @@ const StageCaseOpInput = z.discriminatedUnion('action', [
     caseId: z.string().uuid(),
     instruction: z.string().min(1).max(2000).optional(),
     compiled: CompiledNullableArray.optional(),
+    /** Natural-language assertion (row-level replay judgment); null clears; omitted = no change. */
+    assertion: z.union([z.string().max(2000), z.null()]).optional(),
   }),
   z.object({
     action: z.literal('insert_step'),
@@ -84,6 +86,8 @@ const StageCaseOpInput = z.discriminatedUnion('action', [
     instruction: z.string().min(1).max(2000),
     afterOrder: z.number().int().nonnegative().optional(),
     compiled: CompiledNullableArray.optional(),
+    /** Natural-language assertion (row-level replay judgment); null = no assertion; omitted = none. */
+    assertion: z.union([z.string().max(2000), z.null()]).optional(),
   }),
   z.object({ action: z.literal('delete_step'), stepId: z.string().uuid(), caseId: z.string().uuid() }),
   z.object({ action: z.literal('move_step'), ...CaseOpBase, stepIds: z.array(z.string().uuid()).min(1) }),
@@ -103,7 +107,8 @@ export const STAGE_CASE_OP_GUIDELINES = [
   'compiled 是 JSON 数组（元素形如 {kind, ...}），允许 kind：navigate / click / fill / hover / waitFor / assertText / assertVisible / check / select / extract / aiTask（动态验证码/弹窗等用 aiTask，不要用普通 fill）/ httpRequest {method, url, headers[], body?, timeoutMs?, carryLoginState?, saveAs?, assertion?}（REST API 请求步骤：saveAs 提取响应值为 {{var}} 供后续步骤消费,carryLoginState 转发浏览器登录态；url/headers 值/body 支持 {{变量}}）。禁止输出 aiStep。',
   'case.url 只存相对路径(如 /admin/login),执行时由环境 web 服务拼接;update_case 的 patch.url 传相对;patch.webServiceRef 可指定环境内 web 服务标识(缺省用默认)。',
   '若判断无法可靠编译（指令过于模糊），把 compiled 设为 null 表示「已放弃」。空数组也会被映射为 null（回放里等价于「什么都不做」会隐藏失败）。',
-  'stage_case_op 的 action 与字段一一对应：update_case {caseId, patch={...UpdateCasePatch 形状字段}}、delete_case {caseId}、move_case {caseId, targetGroupId}、update_step {stepId, caseId, instruction?, compiled?}、insert_step {caseId, instruction, afterOrder?, compiled?}、delete_step {stepId, caseId}、move_step {caseId, stepIds}。move_step 的 stepIds 必须恰好覆盖该 case 全部步骤并按目标顺序排列。',
+  'stage_case_op 的 action 与字段一一对应：update_case {caseId, patch={...UpdateCasePatch 形状字段}}、delete_case {caseId}、move_case {caseId, targetGroupId}、update_step {stepId, caseId, instruction?, compiled?, assertion?}、insert_step {caseId, instruction, afterOrder?, compiled?, assertion?}、delete_step {stepId, caseId}、move_step {caseId, stepIds}。move_step 的 stepIds 必须恰好覆盖该 case 全部步骤并按目标顺序排列。',
+  '步骤级 assertion（update_step / insert_step 可写）：该步机械回放的逐步判定依据，写自然语言即可（如「列表出现新行」「提示包含成功」），回放时按真实页面判；assertion=null 清除断言，缺省=不改动。改断言不受「只读 instruction/compiled」限制——断言写在步骤上,与用例级 expectedOutcome（终态判定）分工。',
   'localId 由你（LLM）用 UUID v4 自生成；同 localId 重复 stage 是幂等 UPSERT，可放心重发。',
   '用例绑定/解绑数据集走 update_case(patch.datasetId)（跨项目数据集会被拒绝）；数据集列名即回放初始变量 {{列名}}，insert_step/update_step 响应会附「变量体检」反馈，引用未定义变量时请修正 compiled 或先确认数据集列名（manage_datasets list / get）。',
   '用例只跑数据集的部分行：update_case(patch.datasetRowIndexes=[下标,...])。下标是「启用行下标」（0 基，剔除禁用行后重新编号，与 manage_cases get 回带的 dataset.rowIndexes 同一空间）；[] = 所有启用行（默认）。换数据集或解绑会清空选择。注意 manage_datasets get 只回前 10 行，因此 AI 只能可靠地选择可见范围内的行；行数更多时宁可省略该字段（=所有行）也不猜下标。',
@@ -153,9 +158,18 @@ function summaryFor(input: StageCaseOpInput, before: Awaited<ReturnType<typeof s
       const willChange: string[] = [];
       if (input.instruction !== undefined) willChange.push('instruction');
       if (input.compiled !== undefined) willChange.push('compiled');
+      if (input.assertion !== undefined) willChange.push('assertion');
       const summary = st(lang, 'step.updated', { order, changes: willChange.join('+') || 'noop' });
-      const afterStep = { ...step, instruction: input.instruction ?? step?.instruction, compiled: input.compiled ?? step?.compiled };
-      const diff = diffText({ instruction: step?.instruction, compiled: step?.compiled }, { instruction: afterStep?.instruction, compiled: afterStep?.compiled });
+      const afterStep = {
+        ...step,
+        instruction: input.instruction ?? step?.instruction,
+        compiled: input.compiled ?? step?.compiled,
+        assertion: input.assertion === undefined ? step?.assertion : input.assertion,
+      };
+      const diff = diffText(
+        { instruction: step?.instruction, compiled: step?.compiled, assertion: step?.assertion },
+        { instruction: afterStep.instruction, compiled: afterStep.compiled, assertion: afterStep.assertion },
+      );
       return { summary, diff };
     }
     case 'insert_step':
@@ -286,6 +300,8 @@ export function buildCaseOpsTools(ctx: SpaceToolsContext): ToolExecutor[] {
         instruction: Type.Optional(Type.String()),
         afterOrder: Type.Optional(Type.Number()),
         compiled: Type.Optional(Type.Array(Type.Unknown())),
+        /** update_step/insert_step only: natural-language assertion for the row-level replay judgment; null clears. */
+        assertion: Type.Optional(Type.Union([Type.String({ maxLength: 2000 }), Type.Null()])),
       }),
       promptGuidelines: STAGE_CASE_OP_GUIDELINES,
       execute: async (input) => {
@@ -381,6 +397,7 @@ export async function applyCaseOp(op: string, payload: unknown, ctx: SpaceToolsC
       await svc.updateCaseStep(v.stepId, {
         instruction: v.instruction,
         compiled: v.compiled === undefined ? undefined : (v.compiled as unknown[] | null),
+        assertion: v.assertion,
       });
       return;
     }
@@ -389,6 +406,7 @@ export async function applyCaseOp(op: string, payload: unknown, ctx: SpaceToolsC
         instruction: v.instruction,
         afterOrder: v.afterOrder,
         compiled: v.compiled === undefined ? undefined : (v.compiled as unknown[] | null),
+        assertion: v.assertion,
         source: 'agent',
       });
       return;

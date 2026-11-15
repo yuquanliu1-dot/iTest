@@ -11,7 +11,7 @@ import { HttpError } from '../middleware/errorHandler.js';
 import { resolveCaseUrl } from '../lib/resolve-url.js';
 import { resolveDatasetProjectId, resolveDeviceTargetProjectId, resolveEnvironmentProjectId, resolveVersionProjectId } from './projectAccess.js';
 import { assertDatasetRowIndexes } from './datasets.service.js';
-import { migrateAssertion, sanitizeAssertion } from '../lib/step-migration.js';
+import { migrateAssertion, normalizeAssertionInput, sanitizeAssertion } from '../lib/step-migration.js';
 import { attachCreator } from '../lib/creator.js';
 import { cache } from '../lib/cache.js';
 import { casesForProjectKey } from '../lib/cache-keys.js';
@@ -298,16 +298,18 @@ export async function deleteCase(caseId: string): Promise<void> {
   await invalidateCasesCache(existing ? await groupProjectId(existing.groupId) : null);
 }
 
-/** Single-step patch: the write-back channel for the AI compile assistant.
- *  - Only instruction / compiled allowed; all other columns (sensitive values / source / order / tab_ref) go through the existing
- *    write paths, avoiding a bypass of the tools-registry boundary.
+/** Single-step patch: the write-back channel for the AI compile assistant + case-ops.
+ *  - Only instruction / compiled / assertion allowed; all other columns (sensitive values / source / order / tab_ref) go
+ *    through the existing write paths, avoiding a bypass of the tools-registry boundary.
+ *  - assertion accepts a natural-language string, a canonical object, or null (clear); undefined = no change.
  *  - After persisting, returns the row + old instruction concatenated with the short instruction (keeps the old value when the new instruction is empty). */
-export async function updateCaseStep(stepId: string, patch: { compiled?: unknown[] | null; instruction?: string }) {
+export async function updateCaseStep(stepId: string, patch: { compiled?: unknown[] | null; instruction?: string; assertion?: unknown }) {
   const row = (await db.select().from(testSteps).where(eq(testSteps.id, stepId)).limit(1))[0];
   if (!row) throw new HttpError(404, 'not_found', 'step not found');
-  const set: Partial<{ compiled: unknown[] | null; instruction: string }> = {};
+  const set: Partial<{ compiled: unknown[] | null; instruction: string; assertion: Record<string, unknown> | null }> = {};
   if (patch.compiled !== undefined) set.compiled = patch.compiled === null ? null : patch.compiled;
   if (patch.instruction !== undefined) set.instruction = patch.instruction;
+  if (patch.assertion !== undefined) set.assertion = normalizeAssertionInput(patch.assertion);
   if (Object.keys(set).length === 0) return row;
   const [updated] = await db.update(testSteps).set(set).where(eq(testSteps.id, stepId)).returning();
   await invalidateCasesCacheForCase(row.caseId);
@@ -318,7 +320,7 @@ export async function updateCaseStep(stepId: string, patch: { compiled?: unknown
  *  Reuses the testSteps order column's contiguous-compact semantics; after persisting, steps after afterOrder get order +1. */
 export async function insertCaseStep(
   caseId: string,
-  body: { instruction: string; compiled?: unknown[] | null; afterOrder?: number; source?: string },
+  body: { instruction: string; compiled?: unknown[] | null; assertion?: unknown; afterOrder?: number; source?: string },
 ) {
   const rows = await db
     .select({ id: testSteps.id, order: testSteps.order })
@@ -335,6 +337,7 @@ export async function insertCaseStep(
       source: body.source ?? 'agent',
       instruction: body.instruction,
       compiled: body.compiled ?? null,
+      assertion: normalizeAssertionInput(body.assertion ?? null),
     })
     .returning();
   // Compact the following steps' order (shift every row from targetOrder on by +1)
