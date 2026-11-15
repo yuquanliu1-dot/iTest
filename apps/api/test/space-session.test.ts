@@ -220,6 +220,13 @@ describe('space session supervisor', () => {
     expect(CASE_AUTHORING_FLOW_EN).toContain('Deep-link probe (entry criterion)');
     expect(CASE_AUTHORING_FLOW_EN).toContain('bounced deep-link navigate itself is not staged');
     expect(CASE_AUTHORING_FLOW_EN).toContain('no entrance navigation steps are written');
+    // Criterion is the opening probe only (2026-11-15 实录: assistant walked the entrance UI first, then a later
+    // deep-link navigate landed (session-polluted state) and it reversed url to the deep link, mis-attributing
+    // the opening bounce to "not logged in" — replay context has no UI state, so this re-enacts 4a39c9b9)
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('判据只认开场探测');
+    expect(CASE_AUTHORING_FLOW_ZH).toContain('不得据此把 url 翻案成深链');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('opening probe only');
+    expect(CASE_AUTHORING_FLOW_EN).toContain('re-attribute the opening bounce to "not logged in"');
     // stage guideline: the url-field decision rule with both branches
     const { STAGE_PROMPT_GUIDELINES } = await import('../src/pi/space/tools/stage-tools.js');
     const g = STAGE_PROMPT_GUIDELINES.join('\n');
@@ -227,6 +234,7 @@ describe('space session supervisor', () => {
     expect(g).toContain('冷启动可靠落地的入口');
     expect(g).toContain('被弹回的那次深链 navigate 不要编进步骤');
     expect(g).toContain('url 字段写该深链');
+    expect(g).toContain('判据只认开场探测');
     // the old unconditional "fold navigation into the url field" wording must not come back — it caused 4a39c9b9
     expect(g).not.toContain('steps 里不要再写一条 {kind:"navigate", url: case.url}');
   });
