@@ -43,16 +43,19 @@ beforeEach(async () => {
 });
 
 describe('S1 guides：seed 幂等 + loadActiveGuides 语义 + CRUD/鉴权', () => {
-  it('seedAssistantGuides 跑两遍仍是 4 行（REQ_DESIGN_METHOD·any + FLOW·zh/en + 能力边界·any）', async () => {
+  it('seedAssistantGuides 跑两遍仍是 5 行（意图分诊·any + REQ_DESIGN_METHOD·any + FLOW·zh/en + 能力边界·any）', async () => {
     const { seedAssistantGuides } = await import('../src/db/seed.js');
     await seedAssistantGuides(pool);
     const first = (await pool.query(`SELECT count(*)::int n FROM assistant_guides`)).rows[0]!.n as number;
     await seedAssistantGuides(pool); // simulate a second container start
     const second = (await pool.query(`SELECT count(*)::int n FROM assistant_guides`)).rows[0]!.n as number;
-    expect(first).toBe(4);
-    expect(second).toBe(4); // ON CONFLICT (id) DO NOTHING idempotency
+    expect(first).toBe(5);
+    expect(second).toBe(5); // ON CONFLICT (id) DO NOTHING idempotency
     const rows = (await pool.query(`SELECT lang::text lang, kind::text kind FROM assistant_guides ORDER BY id`)).rows;
-    expect(rows.map((r) => `${r.kind}:${r.lang}`).sort()).toEqual(['flow:any', 'flow:any', 'flow:en', 'flow:zh']);
+    expect(rows.map((r) => `${r.kind}:${r.lang}`).sort()).toEqual(['flow:any', 'flow:any', 'flow:any', 'flow:en', 'flow:zh']);
+    // Triage renders first among flow guides (sort=-1 beats the default 0 rows)
+    const triage = (await pool.query(`SELECT sort FROM assistant_guides WHERE id='00000000-0000-0000-0000-000000000005'`)).rows[0]!;
+    expect(triage.sort).toBe(-1);
   });
 
   it('loadActiveGuides：scope version>project>global + sort + lang/enabled 过滤', async () => {

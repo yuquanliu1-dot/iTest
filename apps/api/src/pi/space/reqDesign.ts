@@ -75,6 +75,22 @@ export const CAPABILITY_BOUNDARY = `## 平台能力边界（回答「iTest 支�
 - 性能/压力测试（无压测步骤类型与负载工具）。
 - 外部缺陷管理系统（Jira 等）双向同步（无对应集成工具）。`;
 
+/**
+ * Intent triage (seed row 005, renders first among flow guides via sort=-1).
+ * Motivation (prod 11-15 实证): every other flow guide teaches case authoring, so a short imperative like
+ * 「登陆系统」 gets systematically misread as "author login test cases" (coverage matrix, trajectory search,
+ * staging) when the user merely wants the assistant to OPERATE the SUT (log in, then await further orders).
+ * This guide must be judged BEFORE picking any workflow.
+ */
+export const INTENT_TRIAGE = `## 意图分诊：操作被测系统 vs 建用例（动手前先判断）
+
+用户的话先分诊成两类意图，按词面判据，不要默认建用例：
+- **建用例**：提到「用例 / 覆盖 / 断言 / 设计用例 / 补几条…用例」→ 按下方建用例流程与需求设计方法走。
+- **操作被测系统**：祈使句让你去做事——登录系统、打开某页面、新增/修改/删除一条数据、试一下某功能——没有用例字眼 → 这是让你当操作员，不是建例信号。直接用浏览器工具完成，做完一句话汇报结果；禁止套建例流程（不检索同类用例与轨迹、不做覆盖设计、不 collect_case_steps、不 stage_case）。
+- **准备动作**（「先登录」「先打开X页」）：完成动作、确认终态（如登录后报落地页与可见入口）就停，等用户下一条指令，不要自选后续任务，更不要把准备动作升级成用例。
+- 登录用 perform_login（环境凭据、登录态落在本会话浏览器）；只有「测试登录页本身的行为」（错误提示/边界校验等）才手工 navigate+fill 去实测。
+- 短指令两类都说得通时（如「登陆系统」），先用一句话向用户确认（「是要我登录被测系统以便后续操作，还是要创建登录相关的测试用例？」），确认后再动手。`;
+
 /** Case authoring workflow guide (for the S1 seed, zh). Migrated from session.ts: now DB-resident → hot-effective and operations-friendly. */
 export const CASE_AUTHORING_FLOW_ZH = `## 建用例流程（实测式）
 
