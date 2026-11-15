@@ -1,6 +1,6 @@
 # 聊天内实测建用例（assistant explore-authoring）Implementation Plan
 
-> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
+> **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [x]`) syntax for tracking.
 
 **Goal:** 删除 AI 助手 verify_case/solidify_case 建用例链路，改为在聊天内挂载共享浏览器工具实测系统，直接产出带执行证明（compiled DSL）的暂存用例。
 
@@ -64,13 +64,13 @@ apps/web/src/pages/GroupsPage.tsx apps/web/src/lib/solidifyProgress.ts [删批�
 - Modify: `apps/api/src/pi/exploration/tools/{forensics,finding,evaluate,index}.ts`（import 路径）
 - Test: `apps/api/test/exploration-pi-tools.test.ts` 等探索测试 import 路径
 
-- [ ] **Step 1: git mv 三个文件**
+- [x] **Step 1: git mv 三个文件**
 
 ```bash
 cd apps/api/src/pi && mkdir -p browser-tools && git mv exploration/tools/browser.ts exploration/tools/observe.ts exploration/tools/result.ts browser-tools/
 ```
 
-- [ ] **Step 2: 修移动文件的 import 深度与相对引用**
+- [x] **Step 2: 修移动文件的 import 深度与相对引用**
 
 `browser-tools/browser.ts` 头部：
 ```ts
@@ -82,7 +82,7 @@ import { brittleSelectorReason, destructiveActionReason, scopeViolationReason } 
 ```
 `browser-tools/observe.ts` / `browser-tools/result.ts` 同样把 `../../../` 全部改 `../../`（用 Grep 在三个文件里搜 `\.\./\.\./\.\./` 逐一修）。
 
-- [ ] **Step 3: 抽出 sqlProbe.ts**
+- [x] **Step 3: 抽出 sqlProbe.ts**
 
 把 `exploration/tools/forensics.ts` 中 `SqlProbeEnv` 接口（:24-27）、`SQL_PROBE_TIMEOUT_MS`、`createSqlProbeTool`（:30-105）整体搬到新文件 `browser-tools/sqlProbe.ts`，文件头注释：
 
@@ -95,15 +95,15 @@ import { brittleSelectorReason, destructiveActionReason, scopeViolationReason } 
 ```
 其 import 深度用 `../../execute/...`。`forensics.ts` 删除这段代码，改为 `import { createSqlProbeTool } from '../../browser-tools/sqlProbe.js';`，并把 `./result.js` 改 `../../browser-tools/result.js`；不再使用的 import（QueryPool/runSql/assertReadOnlySql/renderSqlProbeRows/withTimeout/EXPLORATION_MAX_SQL_PROBES/SQL_PROBE_MAX_ROWS 中仅 sql_probe 用的）删掉。
 
-- [ ] **Step 4: 抽出 trail.ts**
+- [x] **Step 4: 抽出 trail.ts**
 
 把 `exploration/tools/index.ts` 里 `trailStepOf` 函数与其依赖的类型搬至 `browser-tools/trail.ts`（注释：`/** Platform action-trail entry compiler, shared by exploration and assistant authoring. */`）。`index.ts` 改为 `import { trailStepOf } from '../../browser-tools/trail.js';`（index 内部使用点不变；不再 re-export）。
 
-- [ ] **Step 5: 修留在原地的文件 import**
+- [x] **Step 5: 修留在原地的文件 import**
 
 `exploration/tools/index.ts`：`./browser.js` → `../../browser-tools/browser.js`，`./observe.js` → `../../browser-tools/observe.js`（`ExplorationDeps extends ToolDeps` 的 type import 也改），`./result.js` 同理。`finding.ts` / `evaluate.ts` 的 `./result.js` 同改。Grep 校验无残留：`rg -n "from '\./result\.js'|from '\./browser\.js'|from '\./observe\.js'" apps/api/src/pi/exploration/tools/` 期望 0 行。
 
-- [ ] **Step 6: 修测试 import 并跑探索全量**
+- [x] **Step 6: 修测试 import 并跑探索全量**
 
 ```bash
 rg -ln "exploration/tools/(browser|observe|result|index)\.js" apps/api/test/
@@ -115,7 +115,7 @@ cd apps/api && pnpm vitest run test/exploration-pi-tools.test.ts test/exploratio
 ```
 Expected: 全绿（与改前同文件集对照）。再 `cd ../.. && pnpm typecheck`。
 
-- [ ] **Step 7: Commit**
+- [x] **Step 7: Commit**
 
 ```bash
 git add apps/api/src/pi/browser-tools apps/api/src/pi/exploration/tools apps/api/test
@@ -131,7 +131,7 @@ git commit -m "refactor(api): extract shared browser-tools module from explorati
 - Create: `apps/api/src/pi/space/nativeTools.ts`（本任务先返回动作工具空壳，Task 4 补全）
 - Modify: `apps/api/src/pi/space/session.ts`（model 解析提前 + customTools 拼接）
 
-- [ ] **Step 1: SpaceToolsContext 加字段**
+- [x] **Step 1: SpaceToolsContext 加字段**
 
 `context.ts` 的 `SpaceToolsContext` 接口追加：
 ```ts
@@ -140,11 +140,11 @@ git commit -m "refactor(api): extract shared browser-tools module from explorati
   llmModel?: Record<string, unknown>;
 ```
 
-- [ ] **Step 2: session.ts 把 model 解析挪到工具构建前**
+- [x] **Step 2: session.ts 把 model 解析挪到工具构建前**
 
 `session.ts` 当前顺序：L696 `buildSpaceTools(...)` → L720-721 解析 base model → 之后组装最终 `model` → L844 `customTools: tools`。把「base model 解析 + 最终 model 组装」整段（从 `const base = (getBuiltinModel ...` 起到 `model` 变量定形）整体上移到 `const rawTools = buildSpaceTools(...)` 之前；rawTools 构建的 ctx 注入处（L696）加 `llmModel: model`。行为零变化——只是求值顺序提前。
 
-- [ ] **Step 3: nativeTools.ts 空壳 + 挂载**
+- [x] **Step 3: nativeTools.ts 空壳 + 挂载**
 
 ```ts
 /**
@@ -167,7 +167,7 @@ export function buildSpaceNativeTools(ctx: SpaceToolsContext): ToolDefinition[] 
     customTools: [...tools, ...buildSpaceNativeTools(ctx)],
 ```
 
-- [ ] **Step 4: 验证 + Commit**
+- [x] **Step 4: 验证 + Commit**
 
 ```bash
 cd apps/api && pnpm vitest run test/space-session.test.ts && cd ../.. && pnpm typecheck
@@ -186,7 +186,7 @@ git add apps/api/src/pi/space && git commit -m "feat(api): native ToolDefinition
 - Create: `apps/api/src/pi/space/assistantBrowser.ts`
 - Test: `apps/api/test/assistant-browser.test.ts`（新建）
 
-- [ ] **Step 1: 写失败测试**
+- [x] **Step 1: 写失败测试**
 
 ```ts
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -210,14 +210,14 @@ describe('assistantBrowser channel', () => {
 ```
 （resolveEnv 依赖 PG；测试用 `vi.mock('../../src/execute/envContext.js', ...)` stub resolveEnv 返回缺 baseUrl 的 EnvCtx 形状。）
 
-- [ ] **Step 2: 跑测试确认失败**
+- [x] **Step 2: 跑测试确认失败**
 
 ```bash
 cd apps/api && pnpm vitest run test/assistant-browser.test.ts
 ```
 Expected: FAIL（模块不存在）。
 
-- [ ] **Step 3: login.ts 抽取 runLoginPrepareInternal**
+- [x] **Step 3: login.ts 抽取 runLoginPrepareInternal**
 
 `login.ts` 现状：perform_login 工具 execute 内 L92 `const cred = envCtx.resolveLogin(webRef)` → L123 SSE `login_progress` start → L131-141 `runAiTask` 登录循环（maxTurns:10）→ L145/151 SSE end → L150 `saveLoginState(loginStateKey(envCtx.envId, cred?.user), storageState)`。把 L92~L150 的「resolve 凭据→runAiTask 登录→返回 storageState」整段提为：
 
@@ -233,7 +233,7 @@ export async function runLoginPrepareInternal(
 ```
 perform_login 的 execute 改为调它并维持原返回文案。**行为零变化**（SSE 事件、超时、错误文案逐字保留）。
 
-- [ ] **Step 4: 实现 assistantBrowser.ts**
+- [x] **Step 4: 实现 assistantBrowser.ts**
 
 ```ts
 /**
@@ -379,7 +379,7 @@ export async function dropChannel(threadId: string): Promise<void> {
 ```
 注意 `liveUrlOf`：**本任务实现时**先在 verifyCase.ts 里 `rg -n "liveUrl" apps/api/src/pi/space/tools/verifyCase.ts` 找到拼法（形如 registerLiveView key → 前端可播的 MJPEG URL），回填 `liveUrlOf` 后再进入 Task 8 删文件。
 
-- [ ] **Step 5: 跑测试通过 + typecheck + Commit**
+- [x] **Step 5: 跑测试通过 + typecheck + Commit**
 
 ```bash
 cd apps/api && pnpm vitest run test/assistant-browser.test.ts test/pi-login-tools.test.ts && cd ../.. && pnpm typecheck
@@ -400,11 +400,11 @@ git commit -m "feat(api): per-thread assistant browser channel with login bootst
 - Modify: `apps/api/src/pi/space/nativeTools.ts`（装配）
 - Test: `apps/api/test/http-probe.test.ts`、`apps/api/test/space-native-tools.test.ts`
 
-- [ ] **Step 1: 导出 rawRequest**
+- [x] **Step 1: 导出 rawRequest**
 
 `httpRequest.ts:124` `function rawRequest(opts: {` → `export function rawRequest(opts: {`；同文件若返回值有具名类型（约 L124-130 的返回类型）一并 `export`。
 
-- [ ] **Step 2: 写 http_probe 失败测试**
+- [x] **Step 2: 写 http_probe 失败测试**
 
 ```ts
 import { describe, it, expect } from 'vitest';
@@ -436,14 +436,14 @@ describe('http_probe tool', () => {
 });
 ```
 
-- [ ] **Step 3: 跑测试确认失败**
+- [x] **Step 3: 跑测试确认失败**
 
 ```bash
 cd apps/api && pnpm vitest run test/http-probe.test.ts
 ```
 Expected: FAIL（模块不存在）。
 
-- [ ] **Step 4: 实现 httpProbe.ts**
+- [x] **Step 4: 实现 httpProbe.ts**
 
 ```ts
 /**
@@ -521,14 +521,14 @@ export function createHttpProbeTool(deps: HttpProbeDeps) {
 ```
 实现时以 `rawRequest` 实际返回类型修正字段名与耗时展示（可在 rawRequest 处补 duration 或去掉 ms 字样）。
 
-- [ ] **Step 5: 跑测试通过**
+- [x] **Step 5: 跑测试通过**
 
 ```bash
 cd apps/api && pnpm vitest run test/http-probe.test.ts
 ```
 Expected: PASS。
 
-- [ ] **Step 6: nativeTools.ts 装配全部实测工具**
+- [x] **Step 6: nativeTools.ts 装配全部实测工具**
 
 ```ts
 /**
@@ -627,14 +627,14 @@ defineTool({
 }),
 ```
 
-- [ ] **Step 7: 装配单测（fake 依赖不打浏览器）**
+- [x] **Step 7: 装配单测（fake 依赖不打浏览器）**
 
 `apps/api/test/space-native-tools.test.ts`：stub `assistantBrowser.js`（vi.mock ensureAssistantBrowser 返回内存 ToolDeps、trailSnapshot 返回预置轨迹），断言：工具名集合包含 11 动作工具 + http_probe + collect_case_steps + authorize_destructive（无 dbs 时无 sql_probe）；`collect_case_steps` 对预置轨迹返回编译步骤文本；`authorize_destructive` 未 confirm 拒绝。
 ```bash
 cd apps/api && pnpm vitest run test/space-native-tools.test.ts test/http-probe.test.ts && cd ../.. && pnpm typecheck && pnpm build
 ```
 Expected: 全绿。
-- [ ] **Step 8: Commit**
+- [x] **Step 8: Commit**
 
 ```bash
 git add apps/api/src/execute/httpRequest.ts apps/api/src/pi/browser-tools apps/api/src/pi/space/nativeTools.ts apps/api/test
@@ -650,7 +650,7 @@ git commit -m "feat(api): mount authoring toolset on space threads — browser a
 - Modify: `apps/api/test/space-session.test.ts:173-183`、`apps/api/test/prompt-override.test.ts:11-13`
 - Create: `docs/superpowers/plans/2026-11-14-assistant-explore-authoring/prod-guide-update.sql`
 
-- [ ] **Step 1: 重写 CASE_AUTHORING_FLOW_ZH（reqDesign.ts:76-96 整段替换）**
+- [x] **Step 1: 重写 CASE_AUTHORING_FLOW_ZH（reqDesign.ts:76-96 整段替换）**
 
 ```
 ## 建用例流程（实测式）
@@ -669,18 +669,18 @@ git commit -m "feat(api): mount authoring toolset on space threads — browser a
 6. **交付**：引导用户在暂存面板勾选保存落库。
 ```
 
-- [ ] **Step 2: CASE_AUTHORING_FLOW_EN（:99-119）逐段对译上面的 6 步**（英文正文，工具名/纪律一致）。
+- [x] **Step 2: CASE_AUTHORING_FLOW_EN（:99-119）逐段对译上面的 6 步**（英文正文，工具名/纪律一致）。
 
-- [ ] **Step 3: CAPABILITY_BOUNDARY（:63）清理**
+- [x] **Step 3: CAPABILITY_BOUNDARY（:63）清理**
 
 Grep 文内 `verify_case|solidify_case` 的句子整句删除，替换为一句：
 `用例由助手在真实浏览器实测生成（步骤自带执行证明）；存量自然语言用例可在对话中让助手实测后经暂存补齐 compiled 步骤。`
 
-- [ ] **Step 4: 更新两处测试断言**
+- [x] **Step 4: 更新两处测试断言**
 
 `space-session.test.ts:173-183`：改为断言 CASE_AUTHORING_FLOW 含 `collect_case_steps` 且不含 `verify_case`。`prompt-override.test.ts:11-13`：快照/字面量同步。
 
-- [ ] **Step 5: prod UPDATE SQL**
+- [x] **Step 5: prod UPDATE SQL**
 
 `seed.ts:11-14` 读出 0002/0003/0004 的固定 UUID，写入 SQL 文件（release 时手动执行，ON CONFLICT DO NOTHING 不会刷新已存在行）：
 ```sql
@@ -690,7 +690,7 @@ UPDATE assistant_guides SET body = '<CASE_AUTHORING_FLOW_EN 新正文>' WHERE id
 UPDATE assistant_guides SET body = '<CAPABILITY_BOUNDARY 新正文>' WHERE id = '<0004 的 UUID>';
 ```
 
-- [ ] **Step 6: 验证 + Commit**
+- [x] **Step 6: 验证 + Commit**
 
 ```bash
 cd apps/api && pnpm vitest run test/space-session.test.ts test/prompt-override.test.ts && cd ../.. && pnpm typecheck
@@ -709,11 +709,11 @@ git commit -m "feat(api): rewrite authoring guides for the in-chat exploration f
 - Modify: `apps/api/src/pi/space/stageRoute.ts:282-283`（注释）
 - Test: `apps/api/test/trajectory-parse.test.ts`、`apps/api/test/trajectory-worker.test.ts`
 
-- [ ] **Step 1: 改测试夹具为失败态先行**
+- [x] **Step 1: 改测试夹具为失败态先行**
 
 `trajectory-parse.test.ts` 现有 8 处 verify_case 夹具：改为 stage_case 语义并新增两条断言——① stage_case 无 compiled 步骤 → 不算证据；② stage_case 带 compiled + toolResult 非错误 → 算证据；③ 同 localId 重新 stage（无 compiled）→ 重置。保留原"确认落库才入队"的外层语义测试。
 
-- [ ] **Step 2: 实现**
+- [x] **Step 2: 实现**
 
 `findVerifiedLocalIds` 内判定替换（保持函数签名与调用方 trajectoryWorker.ts 不变）：
 ```ts
@@ -728,13 +728,13 @@ const STAGE_WITH_PROOF = (args: Record<string, unknown>): boolean => {
 扫描循环里：`c.name === 'stage_case'` 时记 `pending.set(localId, STAGE_WITH_PROOF(c.arguments))`；对应 toolResult（`toolCallId` 匹配、`toolName==='stage_case'`）到达时 `isError===false && pending 标记为 true` → 加入结果集；`isError===true` 或标记 false → 移除。删掉 verify_case 分支与 `verifyPassed()`（:95-102）。
 `stageRoute.ts:282-283` 注释 `the verify verdict is checked by the worker` → `the execution-proof verdict is checked by the worker`。
 
-- [ ] **Step 3: 更新 trajectory-worker.test.ts 夹具（:63/72/74 verify_case JSONL → stage_case JSONL）并跑**
+- [x] **Step 3: 更新 trajectory-worker.test.ts 夹具（:63/72/74 verify_case JSONL → stage_case JSONL）并跑**
 
 ```bash
 cd apps/api && pnpm vitest run test/trajectory-parse.test.ts test/trajectory-worker.test.ts
 ```
 Expected: 全绿。
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add apps/api/src/scheduler/trajectoryParse.ts apps/api/src/pi/space/stageRoute.ts apps/api/test/trajectory-parse.test.ts apps/api/test/trajectory-worker.test.ts
@@ -751,7 +751,7 @@ git commit -m "feat(api): trajectory evidence anchor switches to execution-prove
 - Modify: `apps/api/src/pi/space/tools/outcomeNote.ts:81-82`
 - Test: `session-signals.test.ts`、`session-signals-collector.test.ts`、`failure-lessons.test.ts`、`outcome-note.test.ts`
 
-- [ ] **Step 1: sessionSignals 换锚点**
+- [x] **Step 1: sessionSignals 换锚点**
 
 L81 `verifyCalls: toolCallsByName['verify_case'] ?? 0` 替换为失败动作计数（同一遍历源上统计）：
 ```ts
@@ -761,15 +761,15 @@ const actionFailures = /* count toolResults with isError===true && ACTION_TOOLS.
 ```
 L97-98 嫌疑分：`m.actionFailures >= 12 → +4`、`>= 5 → +2`（动作调用比 verify 轮次便宜，阈值放大）。L196/198 文案 `verify N 次` → `实测动作失败 N 次`。
 
-- [ ] **Step 2: failureLessons 提示词（:171-183）**：`verify 死循环/verify 次数` 话术改为「实测动作连续失败/反复重试同一步骤」话术；outcome-note（:81-82）`verify_case 的终态判定必然落空…再 verify_case` 改为「实测缺失时终态判定落空…用 collect_case_steps 补执行证明」语义。
+- [x] **Step 2: failureLessons 提示词（:171-183）**：`verify 死循环/verify 次数` 话术改为「实测动作连续失败/反复重试同一步骤」话术；outcome-note（:81-82）`verify_case 的终态判定必然落空…再 verify_case` 改为「实测缺失时终态判定落空…用 collect_case_steps 补执行证明」语义。
 
-- [ ] **Step 3: 测试更新并跑**
+- [x] **Step 3: 测试更新并跑**
 
 ```bash
 cd apps/api && pnpm vitest run test/session-signals.test.ts test/session-signals-collector.test.ts test/failure-lessons.test.ts test/outcome-note.test.ts
 ```
 Expected: 全绿（夹具里的 verify_case JSONL 换成动作失败 JSONL）。
-- [ ] **Step 4: Commit**
+- [x] **Step 4: Commit**
 
 ```bash
 git add apps/api/src/pi/space apps/api/test
@@ -785,7 +785,7 @@ git commit -m "feat(api): session quality signals re-anchor to authoring action 
 - Delete（孤立确认后）: `verifyTrace.ts` + `test/pi-verify-trace.test.ts`、`tools/browserSessions.ts` + `test/browser-sessions.test.ts`、`failureDiagnosis`（若无其他消费方）
 - Modify: `tools/index.ts:21,23,88,89`、`test/space-identity.test.ts:33,46,88`、`test/pi-login-tools.test.ts:228`（注释）、`pi/space/router.ts`（verify_progress 引用/注释）
 
-- [ ] **Step 1: 孤立性核查（删除前必做）**
+- [x] **Step 1: 孤立性核查（删除前必做）**
 
 ```bash
 rg -ln 'verifyTrace' apps/api/src | grep -v 'tools/verifyCase.ts\|tools/solidifyCase.ts'
@@ -798,7 +798,7 @@ rg -ln 'mapAiActionsToCompiled|isVisualStep' apps/api/src
 ```
 判定规则：剔除 verifyCase.ts/solidifyCase.ts 自身后仍有消费方的模块**保留**（如 `aiActionMap.ts`、`staticLocator.ts`——repo.ts 在用）；零消费方的（预期：verifyTrace、browserSessions、failureDiagnosis、recordNlAiFailSignal 所在文件若仅此一处）**删除**。`mapAiActionsToCompiled` 的真实家在 `execute/aiActionMap.ts`（有独立测试 `test/ai-action-map.test.ts`），solidifyCase.ts 只是 re-export——删 re-export 即可。
 
-- [ ] **Step 2: 删注册与文件**
+- [x] **Step 2: 删注册与文件**
 
 `tools/index.ts` 删 L21/L23 import 与 L88/L89 注册行。然后：
 ```bash
@@ -806,11 +806,11 @@ git rm apps/api/src/pi/space/tools/verifyCase.ts apps/api/src/pi/space/tools/sol
 # + Step 1 判定为孤立的模块与其测试
 ```
 
-- [ ] **Step 3: 清理引用残渣**
+- [x] **Step 3: 清理引用残渣**
 
 `pi/space/router.ts`：verify_progress/solidify_progress 相关注释与事件说明（:427 附近）更新为通用表述；`stageRoute.ts` 若 import 了被删符号会由 typecheck 暴露；`space-identity.test.ts:33/46/88` 的 stub 工具表删两行；`pi-login-tools.test.ts:228` 测试名 `暖 verify_case` → `登录态缓存写入`。
 
-- [ ] **Step 4: 全量对照验证**
+- [x] **Step 4: 全量对照验证**
 
 ```bash
 cd apps/api && TESTCONTAINERS_RYUK_DISABLED=true pnpm vitest run 2>&1 | tail -30
@@ -818,7 +818,7 @@ cd ../.. && pnpm typecheck && pnpm build
 ```
 Expected: 失败文件集 = Task 7 完成时记录的基线红集合（三类既有 page.on/fixture/guide 基线），无新增红文件。
 
-- [ ] **Step 5: Commit**
+- [x] **Step 5: Commit**
 
 ```bash
 git add -A apps/api && git status --short && git add apps/api
@@ -835,18 +835,18 @@ batchSolidify 内部直接调用被删工具（`execute/batchSolidify.ts:16-17,1
 - Delete: `apps/api/src/execute/batchSolidify.ts`、`apps/api/src/pi/space/solidifyService.ts`、`apps/api/src/pi/space/solidifyRoute.ts`、`apps/api/test/solidify-service.test.ts`、`apps/api/test/batch-solidify.test.ts`、`apps/web/src/lib/solidifyProgress.ts`
 - Modify: `apps/api/src/pi/space/router.ts:36,480`、`apps/api/src/routes/cases.ts:4,221-236,238+`（solidify-batches 端点与 schema import）、`apps/web/src/pages/GroupsPage.tsx:36,69,153,336-362`、web api client 的 `solidifyBatches`/批量触发方法、相关 i18n key
 
-- [ ] **Step 1: 先核对面**
+- [x] **Step 1: 先核对面**
 
 ```bash
 rg -ln 'solidifyBatch|startSolidifyScan|runSolidifyScan|solidifyRoute|solidifyService' apps/api/src apps/web/src | sort
 ```
 按命中清单逐文件处理；DB 表 `solidify_batches`/`solidify_batch_cases` **保留不删**（无破坏性迁移，代码停用即可）。
 
-- [ ] **Step 2: 删 api 侧**（文件 + router 注册 + cases.ts 端点 + 未用 schema import）。
+- [x] **Step 2: 删 api 侧**（文件 + router 注册 + cases.ts 端点 + 未用 schema import）。
 
-- [ ] **Step 3: 删 web 侧**（GroupsPage 的 `solidifyBatchId` URL 参数、批量触发函数、顶部 banner 与轮询 query、`lib/solidifyProgress.ts`、api client 方法、i18n 中批量固化文案 key——Grep `solidify` 于 `apps/web/src/i18n/locales/` 逐个处理）。
+- [x] **Step 3: 删 web 侧**（GroupsPage 的 `solidifyBatchId` URL 参数、批量触发函数、顶部 banner 与轮询 query、`lib/solidifyProgress.ts`、api client 方法、i18n 中批量固化文案 key——Grep `solidify` 于 `apps/web/src/i18n/locales/` 逐个处理）。
 
-- [ ] **Step 4: 验证 + Commit**
+- [x] **Step 4: 验证 + Commit**
 
 ```bash
 pnpm typecheck && pnpm build && cd apps/api && TESTCONTAINERS_RYUK_DISABLED=true pnpm vitest run 2>&1 | tail -20 && cd ../.. && cd apps/web && pnpm vitest run 2>&1 | tail -10
@@ -866,7 +866,7 @@ git add apps/api apps/web && git commit -m "refactor: retire the batch-solidify 
 - Modify: `LiveViewRail.tsx:24-35`、`pages/CaseDetail.tsx:154-166`、`i18n/locales/{zh-CN,en-US}/cases.json:141-144/149-153`、`i18n/locales/{zh-CN,en-US}/assistant.json:48,63`（verify/solidify 进度卡文案块删；`tool.verifyCase`/`tool.solidifyCase` :44-45 **保留**——历史线程渲染）
 - Test: `spaceEventsStore.test.ts:52-63`、`LiveViewRail.test.tsx:28-35`
 
-- [ ] **Step 1: spaceEventsStore 换血**
+- [x] **Step 1: spaceEventsStore 换血**
 
 删 verify/solidify 的类型/状态/handler/清理逻辑（上表行号），新增：
 ```ts
@@ -882,7 +882,7 @@ case 'browser_live': {
 }
 ```
 
-- [ ] **Step 2: LiveViewRail 候选源改线**
+- [x] **Step 2: LiveViewRail 候选源改线**
 
 ```ts
 export function useActiveLiveView() {
@@ -897,9 +897,9 @@ export function useActiveLiveView() {
 ```
 组件注释同步（不再是 login/verify/solidify 三源）。
 
-- [ ] **Step 3: SpaceThreadPane 删两卡**（组件 + 挂载行 + 相关 import）；`spaceEventsStore.test.ts` 改测 browserLive handler（start/end/seq 排序）；`LiveViewRail.test.tsx` 的 store stub 同步。
+- [x] **Step 3: SpaceThreadPane 删两卡**（组件 + 挂载行 + 相关 import）；`spaceEventsStore.test.ts` 改测 browserLive handler（start/end/seq 排序）；`LiveViewRail.test.tsx` 的 store stub 同步。
 
-- [ ] **Step 4: CaseDetail 改造**
+- [x] **Step 4: CaseDetail 改造**
 
 `askAssistantToSolidify`（:154-166）改名 `askAssistantToRepair`，预填 prompt 换为：
 ```
@@ -907,7 +907,7 @@ export function useActiveLiveView() {
 ```
 按钮文案 key 沿用 `unsolidifiedBadge`；`unsolidifiedTooltip`（zh :142 / en :150-153）文案改为「该步骤尚未固化为机械 DSL——点击跳转 AI 助手，助手将实测该用例并经暂存补齐 compiled 步骤」。`assistant.json` 删 `verify`/`solidify` 进度卡文案块（:48/:63），保留 `tool.verifyCase`/`tool.solidifyCase`。
 
-- [ ] **Step 5: 验证 + Commit**
+- [x] **Step 5: 验证 + Commit**
 
 ```bash
 cd apps/web && pnpm vitest run 2>&1 | tail -10 && cd ../.. && pnpm typecheck && pnpm build
@@ -922,13 +922,13 @@ git add apps/web && git commit -m "feat(web): browser_live live-view rail + AI-r
 
 **Files:** `README.md:35,44,87,94`、`README.zh-CN.md:35,44,87,94`、`infra/docker/web.nginx.conf:57`
 
-- [ ] **Step 1: README 四处改写**（中英对应）：
+- [x] **Step 1: README 四处改写**（中英对应）：
   - L35 对比表：`用例先由 AI 在真实浏览器实测跑通，再 solidify_case 固化…` → `AI 在真实浏览器里实测你的需求，每条步骤都带着执行证明落库（零验收重跑）`
   - L44 自愈卖点：`verify_case 真实浏览器逐步实测 + solidify_case 重编固化` → `实测即验收：步骤在生成时即被真实执行证明；页面结构变化时 step_locator_cache 自愈重编`（自愈能力本体是 step_locator_cache，保留卖点但换机制名）
   - L87 AI 助手流程：改为 `一句话建用例 → AI 检索同类用例 + 实测系统（observe 语义树/探针）→ collect_case_steps 编译 → 暂存面板保存；实测画面实时可看（browser_live）`
   - L94 工具集清单：删 `verify_case / solidify_case`，加 `http_probe / sql_probe / collect_case_steps`
-- [ ] **Step 2: nginx.conf:57 注释** `verify_case step's AI phase` → `authoring tool phase`。
-- [ ] **Step 3: Commit**
+- [x] **Step 2: nginx.conf:57 注释** `verify_case step's AI phase` → `authoring tool phase`。
+- [x] **Step 3: Commit**
 
 ```bash
 git add README.md README.zh-CN.md infra/docker/web.nginx.conf
@@ -939,19 +939,19 @@ git commit -m "docs: README reflects the in-chat exploration authoring flow"
 
 ### Task 12: 全量验证 + dev 端到端走查
 
-- [ ] **Step 1: 全量测试 + 构建**
+- [x] **Step 1: 全量测试 + 构建**
 
 ```bash
 pnpm typecheck && pnpm build && cd apps/api && TESTCONTAINERS_RYUK_DISABLED=true pnpm vitest run 2>&1 | tail -30 && cd ../web && pnpm vitest run 2>&1 | tail -10
 ```
 Expected: 失败文件集 = 已知基线红（无新增）。
 
-- [ ] **Step 2: dev 环境端到端走查**（启动 dev api：记得 `env -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_MODEL` 四件套 + `ENCRYPTION_KEY` + `CHROMIUM_PATH`；dev PG 容器 itest-pg）。三条线：
+- [x] **Step 2: dev 环境端到端走查**（启动 dev api：记得 `env -u ANTHROPIC_AUTH_TOKEN -u ANTHROPIC_API_KEY -u ANTHROPIC_BASE_URL -u ANTHROPIC_MODEL` 四件套 + `ENCRYPTION_KEY` + `CHROMIUM_PATH`；dev PG 容器 itest-pg）。三条线：
   1. **纯 UI 用例**：聊天发一句需求 → 观察 navigate/observe/click/fill 工具调用链 → collect_case_steps → stage_case（compiled 非空）→ 暂存面板保存 → 用例详情看 compiled。
   2. **混合用例**：同一线程补一条含 http_probe（或 sql_probe）步骤的用例，确认 compiledStep 进 stage 并落库。
   3. **追问交互**：构造一个信息不足的需求，确认 agent 在对话里提问后继续；live view 右栏出画面（browser_live）。
-- [ ] **Step 3: 回归对照**：探索会话建一个会话跑通（共享模块零行为变化的最终证明）；存量用例详情页「补齐」按钮跳转助手实测流程可用。
-- [ ] **Step 4: 若有修复，收尾 Commit**
+- [x] **Step 3: 回归对照**：探索会话建一个会话跑通（共享模块零行为变化的最终证明）；存量用例详情页「补齐」按钮跳转助手实测流程可用。
+- [x] **Step 4: 若有修复，收尾 Commit**
 
 ```bash
 git add -A && git status --short
