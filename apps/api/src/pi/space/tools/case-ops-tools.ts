@@ -21,6 +21,7 @@ import { StepAction } from '@itest/shared';
 import { db } from '../../../db/client.js';
 import { aiStageCaseOps, datasets, scenarios, testSteps } from '../../../db/schema.js';
 import * as svc from '../../../services/cases.service.js';
+import { assertDatasetRowIndexes } from '../../../services/datasets.service.js';
 import { resolveDatasetProjectId, resolveEnvironmentProjectId } from '../../../services/projectAccess.js';
 import { buildVariableReport } from '../../../lib/variable-report.js';
 import { normalizeCompiledStep } from '../../tools.js';
@@ -519,9 +520,16 @@ export async function preflightCaseOps(
         throw new HttpError(400, 'staged_op_invalid', `暂存修改「${row.summary ?? row.localId}」的 move_step 必须恰好覆盖该用例全部步骤（当前 ${ids.size} 步）——请在暂存区取消这条修改后重试。`);
       }
     }
+    // move_case's target-group ownership is validated inside applyCaseOp at persistence time — a doomed target must
+    // stop here too, same duplicate-insert class as the update_case references below.
+    if (v.action === 'move_case') {
+      const targetPid = await svc.groupProjectId(v.targetGroupId);
+      if (!targetPid) throw rejectInvalid(row, `目标分组不存在（${v.targetGroupId}）`);
+      if (targetPid !== ctx.projectId) throw rejectInvalid(row, '目标分组属于其他项目');
+    }
     if (v.action === 'update_case') {
       await loadDetail(v.caseId); // ownership/version confirmed like the other ops
-      const { scenarioId, tagIds, datasetId, defaultEnvId } = v.patch;
+      const { scenarioId, tagIds, datasetId, defaultEnvId, datasetRowIndexes } = v.patch;
       if (scenarioId != null) {
         const sc = (await db.select({ requirementId: scenarios.requirementId }).from(scenarios).where(eq(scenarios.id, scenarioId)).limit(1))[0];
         if (!sc) throw rejectInvalid(row, `引用的场景不存在（${scenarioId}）`);
@@ -542,6 +550,14 @@ export async function preflightCaseOps(
         const envPid = await resolveEnvironmentProjectId(defaultEnvId);
         if (!envPid) throw rejectInvalid(row, `引用的环境不存在（${defaultEnvId}）`);
         if (envPid !== ctx.projectId) throw rejectInvalid(row, '引用的环境属于其他项目');
+      }
+      // Same semantics as svc.updateCase: explicitly-sent indexes are validated against the target dataset (patch wins over current);
+      // null = clear (normalized to []), undefined = untouched — neither is validated.
+      if (datasetRowIndexes != null && datasetRowIndexes.length > 0) {
+        const targetDsId = datasetId ?? detailByCase.get(v.caseId)!.datasetId;
+        await assertDatasetRowIndexes(targetDsId ?? null, datasetRowIndexes).catch((e) => {
+          throw rejectInvalid(row, e instanceof HttpError ? `的数据集行选择不可用：${e.message}` : '的数据集行选择不可用');
+        });
       }
     }
   }

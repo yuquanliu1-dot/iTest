@@ -404,10 +404,35 @@ describe('POST /threads/:id/stage/save — caseOps 服务层拒绝类前移到�
     expect(r.status).toBe(404);
     expect(String(r.body.message)).toContain('tag');
 
-    // Nothing written across all three attempts
-    const rows = await pool.query(`SELECT dataset_id, default_env_id FROM test_cases WHERE id = $1`, [caseId]);
+    // datasetRowIndexes beyond the enabled-row range (in-project dataset with 1 enabled row)
+    const ownDs = await createDataset(casePid, { name: '本项目数据集', columns: [{ name: 'u', sensitive: false }], rows: [{ cells: { u: 'a' } }] });
+    await seedCaseOp({
+      threadId, versionId, caseId, localId: 'bad-rows', op: 'update_case',
+      payload: { action: 'update_case', caseId, patch: { datasetId: ownDs.id, datasetRowIndexes: [5] } },
+      summary: '选行',
+    });
+    r = await request(app).post(`/api/assistant/threads/${threadId}/stage/save`).send({ caseOps: [{ localId: 'bad-rows' }] });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('staged_op_invalid');
+    expect(String(r.body.message)).toContain('数据');
+
+    // move_case to a group in another project (validated only inside applyCaseOp before this fix)
+    const otherGid = (await pool.query(`INSERT INTO groups(project_id, name) VALUES ($1,'他项目分组') RETURNING id`, [other.projectId])).rows[0]!.id as string;
+    await seedCaseOp({
+      threadId, versionId, caseId, localId: 'bad-mv', op: 'move_case',
+      payload: { action: 'move_case', caseId, targetGroupId: otherGid },
+      summary: '移分组',
+    });
+    r = await request(app).post(`/api/assistant/threads/${threadId}/stage/save`).send({ caseOps: [{ localId: 'bad-mv' }] });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('staged_op_invalid');
+    expect(String(r.body.message)).toContain('分组');
+
+    // Nothing written across all attempts
+    const rows = await pool.query(`SELECT dataset_id, default_env_id, group_id FROM test_cases WHERE id = $1`, [caseId]);
     expect(rows.rows[0]!.dataset_id).toBeNull();
     expect(rows.rows[0]!.default_env_id).toBeNull();
+    expect(rows.rows[0]!.group_id).not.toBe(otherGid);
     expect(casePid).toBeTruthy();
   });
 });
