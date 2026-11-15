@@ -43,4 +43,10 @@ describe('buildSummary — 入口未落地归因标记', () => {
     expect(buildSummary([passedStep], base)).not.toContain('InitNavRedirected');
     expect(buildSummary([passedStep], undefined)).toBe('1 steps, 1 passed, 0 failed');
   });
+
+  it('landed=false 且 finalUrl 缺省 → 兜底 →unknown（旧 preflight jsonb 缺该字段时不渲染 undefined）', async () => {
+    const { buildSummary } = await import('../src/execute/runCase.js');
+    const base: PreflightReport = { urlReachable: true, loggedIn: true, durationMs: 1 };
+    expect(buildSummary([failedStep], { ...base, initNav: { targetUrl: 'u', landed: false } })).toContain('InitNavRedirected(→unknown)');
+  });
 });
