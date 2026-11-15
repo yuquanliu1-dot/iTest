@@ -20,8 +20,8 @@ describe('bucketOf', () => {
     expect(bucketOf(iso(2026, 8, 20), NOW)).toBe('month'); // 10-19 minus 29 days = 9-20, cross-month subtraction
     expect(bucketOf(iso(2026, 8, 21), NOW)).toBe('month'); // 28 days ago
   });
-  it('缺失/非法时间归「更早」', () => {
-    expect(bucketOf(undefined, NOW)).toBe('older');
+  it('缺失时间=列表刷新后才建的新会话 → 归「今天」;非法字符串归「更早」', () => {
+    expect(bucketOf(undefined, NOW)).toBe('today');
     expect(bucketOf('not-a-date', NOW)).toBe('older');
   });
   it('未来时间(时钟漂移)不炸,归今天', () => {
@@ -43,5 +43,14 @@ describe('groupByBucket', () => {
   });
   it('空数组产出空分组', () => {
     expect(groupByBucket([], NOW)).toEqual([]);
+  });
+  it('缺失时间的行(运行中的新会话)进「今天」桶并排最前', () => {
+    const rows = [
+      { id: 'a', createdAt: iso(2026, 9, 19, 10) }, // today 10:00, cached
+      { id: 'n' }, // no timestamp = created after the last list refresh
+    ];
+    const g = groupByBucket(rows, NOW);
+    expect(g.map((x) => x.key)).toEqual(['today']);
+    expect(g[0]!.items.map((x) => x.id)).toEqual(['n', 'a']); // untimed sorts newest within its bucket
   });
 });
