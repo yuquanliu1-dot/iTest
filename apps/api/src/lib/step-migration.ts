@@ -79,7 +79,10 @@ export function sanitizeAssertion(raw: unknown): string | null {
  * Normalizes an assertion *write input* (PUT /steps full replace, updateCaseStep, case-op update_step/insert_step)
  * into the stored jsonb shape. Three input families:
  *  - string → trim/sanitize → migrateAssertion({kind:'assertText', text}) (canonical page-contains shape)
- *  - object → migrateAssertion passthrough (legacy {kind:'assertText',text} migrates; canonical shapes return as-is)
+ *  - object → only assertText shapes survive: dispatch judges nothing else, so a junk object (`{foo:'bar'}`) or a
+ *    foreign kind would silently no-op at replay while the UI displays it as a real assertion → null.
+ *    A missing/non-string/whitespace `equals` would rebuild into `equals:''` — 'page contains ""' is trivially
+ *    true and silently weakens the verdict → null as well.
  *  - null/undefined/anything else → null (no assertion; never throws — the caller persists null)
  */
 export function normalizeAssertionInput(raw: unknown): Record<string, unknown> | null {
@@ -89,7 +92,9 @@ export function normalizeAssertionInput(raw: unknown): Record<string, unknown> |
     return clean === null ? null : (migrateAssertion({ kind: 'assertText', text: clean }) as Record<string, unknown>);
   }
   if (typeof raw === 'object' && !Array.isArray(raw)) {
-    return migrateAssertion(raw) as Record<string, unknown>;
+    if ((raw as { kind?: unknown }).kind !== 'assertText') return null;
+    const out = migrateAssertion(raw) as Record<string, unknown>;
+    return typeof out.equals === 'string' && out.equals.trim().length > 0 ? out : null;
   }
   return null;
 }

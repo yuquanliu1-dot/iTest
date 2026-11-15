@@ -612,4 +612,28 @@ describe('steps PUT migration', () => {
     expect(r2.status).toBe(200);
     expect(r2.body.steps[0].assertion).toBeNull();
   });
+
+  it('PUT assertion object gate: junk shapes and trivially-true equals collapse to null', async () => {
+    const { groupId, versionId } = await seedProject(pool);
+    const c = await request(app).post('/api/cases').send({ title: 'A2', groupId, versionId });
+    const r = await request(app)
+      .put(`/api/cases/${c.body.id}/steps`)
+      .send({
+        steps: [
+          // junk object: dispatch only judges assertText — persisting it would display an assertion that never runs
+          { source: 'manual', compiled: [{ kind: 'navigate', url: '/x' }], assertion: { foo: 'bar' } },
+          // foreign kind: same silent-no-op class
+          { source: 'manual', compiled: [{ kind: 'navigate', url: '/y' }], assertion: { kind: 'click', locator: [] } },
+          // non-string equals → legacy rebuild would yield equals:'' ('page contains ""' is trivially true)
+          { source: 'manual', compiled: [{ kind: 'navigate', url: '/z' }], assertion: { kind: 'assertText', equals: 123 } },
+          // legacy {kind:'assertText', text} migrates and survives
+          { source: 'manual', compiled: [{ kind: 'navigate', url: '/w' }], assertion: { kind: 'assertText', text: '列表出现新行' } },
+        ],
+      });
+    expect(r.status).toBe(200);
+    expect(r.body.steps[0].assertion).toBeNull();
+    expect(r.body.steps[1].assertion).toBeNull();
+    expect(r.body.steps[2].assertion).toBeNull();
+    expect(r.body.steps[3].assertion).toEqual({ kind: 'assertText', locator: [], target: 'page', match: 'contains', equals: '列表出现新行' });
+  });
 });
