@@ -569,7 +569,7 @@ async function runCaseOnceInner(
   return { reportId, status };
 }
 
-function buildSummary(steps: ExecStepResult[], preflight: PreflightReport | undefined): string {
+export function buildSummary(steps: ExecStepResult[], preflight: PreflightReport | undefined): string {
   const passed = steps.filter((r) => r.status === 'passed').length;
   const base = `${steps.length} steps, ${passed} passed, ${steps.length - passed} failed`;
   if (!preflight) return base;
@@ -577,5 +577,8 @@ function buildSummary(steps: ExecStepResult[], preflight: PreflightReport | unde
   if (!preflight.urlReachable) tags.push('URLUnreachable');
   if (!preflight.loggedIn) tags.push('NotLoggedIn');
   if (preflight.originMismatch) tags.push('OriginMismatch');
+  // Entrance-miss attribution (prod228 4a39c9b9: deep link bounced by the SUT's route guard — steps then fail on the wrong page;
+  // the tag separates "entrance never reached" from "steps are wrong"). Rendered on the report page via data.summary.
+  if (preflight.initNav && !preflight.initNav.landed) tags.push(`InitNavRedirected(→${preflight.initNav.finalUrl ?? 'unknown'})`);
   return tags.length ? `${base} · preflight: ${tags.join(',')}` : base;
 }
