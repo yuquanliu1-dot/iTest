@@ -70,6 +70,10 @@ export interface PreflightReport {
   originMismatch?: boolean;
   tabsObserved?: number[];
   durationMs: number;
+  /** init-goto evidence: whether the case-level url landed (one landed-check retry included). Absent when there was no case url
+   *  or step 0 was the same navigate (init skipped). finalUrl is recorded on a miss only — runCase's buildSummary turns a miss
+   *  into the report summary's InitNavRedirected(→finalUrl) tag, attributing "entrance never reached" vs "steps are wrong". */
+  initNav?: { targetUrl: string; landed: boolean; finalUrl?: string };
 }
 
 /** observeLog step execution result: matched line count / duration / line contents (with optional ts) / assertion outcome. */
