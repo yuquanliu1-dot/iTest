@@ -760,7 +760,9 @@ export default function GroupsPage() {
 			{
 				id: 'actions',
 				header: '',
-				width: 'w-[140px]',
+				// 5 icon buttons (24px each + gap) + cell padding ≈ 164px; at the old 140px the flex
+				// justify-end overflowed and clipped/overlapped the first button (执行) — hit on prod228
+				width: 'w-[170px]',
 				align: 'right',
 				hideable: false,
 				cell: (c) => (
