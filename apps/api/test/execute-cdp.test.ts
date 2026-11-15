@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, beforeAll, afterAll } from 'vitest';
 import type { Page } from 'playwright-core';
+import type { PreflightReport } from '@itest/shared';
 
 // Mock playwright-core so we can verify dispatch logic without a real browser.
 vi.mock('playwright-core', () => {
@@ -42,6 +43,8 @@ vi.mock('playwright-core', () => {
     screenshot: vi.fn().mockResolvedValue(undefined),
     waitForTimeout: vi.fn().mockResolvedValue(undefined),
     waitForLoadState: vi.fn().mockResolvedValue(undefined),
+    // console capture (runStepsInContext) subscribes via page.on — a no-op stub keeps the mocked page runnable
+    on: vi.fn(),
     url: vi.fn(() => lastGotoUrl ?? 'https://example.com/path'),
     evaluate: vi.fn().mockResolvedValue('登录成功'),
     keyboard: { press: vi.fn().mockResolvedValue(undefined) },
@@ -554,6 +557,42 @@ describe('executeCaseReal — dispatch via mocked chromium', () => {
     // init landed -> preflight skips the second goto (before the prod228 02c812ea fix this was 2 gotos)
     expect(mocked.__page.goto).toHaveBeenCalledTimes(1);
     expect(mocked.__page.goto).toHaveBeenCalledWith('https://init.example.com', expect.anything());
+  });
+
+  it('init goto 落地 → initNav(landed:true) 附着进 preflight 报告（证据入库）', async () => {
+    mocked.__page.goto.mockClear();
+    let captured: PreflightReport | undefined;
+    await executeCaseReal(
+      '00000000-0000-0000-0000-000000000054',
+      [{ order: 1, compiled: [{ kind: 'click', locator: [{ strategy: 'css', value: '#x' }] }] }],
+      { reportId: 'r-init-nav-hit' },
+      'https://init.example.com',
+      undefined,
+      (r) => { captured = r; },
+    );
+    expect(captured?.initNav).toEqual({ targetUrl: 'https://init.example.com', landed: true });
+  });
+
+  it('init goto 未落地（深链被弹回）→ initNav(landed:false+finalUrl) 附着；不阻断执行', async () => {
+    mocked.__page.goto.mockClear();
+    // 两次 landed-check 尝试都弹回：noop goto 不更新 mock 的 lastGotoUrl，url() 停留在默认 'https://example.com/path' ≠ 目标
+    const noopGoto = () => Promise.resolve(undefined);
+    mocked.__page.goto.mockImplementationOnce(noopGoto).mockImplementationOnce(noopGoto);
+    let captured: PreflightReport | undefined;
+    const results = await executeCaseReal(
+      '00000000-0000-0000-0000-000000000053',
+      [{ order: 1, compiled: [{ kind: 'click', locator: [{ strategy: 'css', value: '#x' }] }] }],
+      { reportId: 'r-init-nav-miss' },
+      'https://init.example.com/deep',
+      undefined,
+      (r) => { captured = r; },
+    );
+    expect(captured?.initNav).toEqual({
+      targetUrl: 'https://init.example.com/deep',
+      landed: false,
+      finalUrl: 'https://example.com/path',
+    });
+    expect(results[0]!.status).toBe('passed'); // 未落地不阻断——沿用既有语义
   });
 
   it('upload action calls setInputFiles with stored_path', async () => {

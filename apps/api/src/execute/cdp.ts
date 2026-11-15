@@ -1274,11 +1274,13 @@ async function runStepsInContext(
         return typeof u === 'string' && u === targetUrl;
       })();
   let initLanded = false;
+  let initNav: PreflightReport['initNav'] | undefined;
   if (targetUrl && !firstStepIsSameNav) {
     // goto + landed-check retry (an SPA deep-link cold start may be bounced back to the home page by the frontend's fallback route; one retry usually wins the race;
     // wait semantics and comments in gotoWithLandedRetry). Still unlanded doesn't block — the failure-page evidence exposes the real location.
     const landed = await gotoWithLandedRetry(page, targetUrl);
     initLanded = landed.landed;
+    initNav = { targetUrl, landed: landed.landed, ...(landed.landed ? {} : { finalUrl: landed.finalUrl }) };
     if (!landed.landed) {
       logger.warn({ caseId, targetUrl, finalUrl: landed.finalUrl }, 'init goto 未落到目标页(深链被重定向),继续执行');
     }
@@ -1288,7 +1290,9 @@ async function runStepsInContext(
   // into its startup phase (prod228 02c812ea blank-first-step root cause) — already on the page, so only check, never navigate again.
   try {
     const report = await preflight(page, { url: targetUrl ?? null, title: '' }, { skipNavigate: initLanded });
-    onPreflight?.(report);
+    // initNav rides the preflight report out (runCase persists the preflight jsonb and turns a miss into the summary's
+    // InitNavRedirected tag); executeCaseReal/InBrowser signatures stay unchanged.
+    onPreflight?.(initNav ? { ...report, initNav } : report);
   } catch (e) {
     logger.warn({ err: e, caseId }, 'preflight failed; continuing');
   }
