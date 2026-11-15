@@ -241,6 +241,11 @@ CREATE INDEX exploration_sessions_version_idx ON exploration_sessions(version_id
 CREATE INDEX exploration_sessions_matrix_idx ON exploration_sessions(matrix_id);
 CREATE TABLE exploration_findings (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), session_id uuid REFERENCES exploration_sessions(id) ON DELETE CASCADE NOT NULL, "order" integer NOT NULL, title varchar(200) NOT NULL, description text NOT NULL, severity varchar(8) NOT NULL DEFAULT 'P2', repro_steps jsonb NOT NULL DEFAULT '[]', actions_trail jsonb, screenshot_path text, page_url text, evidence_frame jsonb, cross_session_count integer NOT NULL DEFAULT 1, judge jsonb, verification jsonb, status varchar(16) NOT NULL DEFAULT 'pending', reviewed_by uuid REFERENCES users(id) ON DELETE SET NULL, reviewed_at timestamp, promoted_case_id uuid, created_at timestamp NOT NULL DEFAULT now());
 CREATE INDEX exploration_findings_session_idx ON exploration_findings(session_id, status);
+-- AI 用例自愈（修复线程回放验证通过才落库；before_snapshot 留原始行可回滚）
+CREATE TABLE case_repairs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), case_id uuid REFERENCES test_cases(id) ON DELETE CASCADE NOT NULL, version_id uuid REFERENCES project_versions(id) ON DELETE CASCADE NOT NULL, batch_id uuid NOT NULL, thread_id uuid, status varchar(20) NOT NULL DEFAULT 'queued', category varchar(30), result jsonb, before_snapshot jsonb, applied_at timestamp, rolled_back_at timestamp, error text, "trigger" varchar(20) NOT NULL DEFAULT 'manual', created_by_user_id uuid REFERENCES users(id) ON DELETE SET NULL, started_at timestamp, finished_at timestamp, created_at timestamp NOT NULL DEFAULT now());
+CREATE INDEX case_repairs_case_idx ON case_repairs(case_id, created_at);
+CREATE INDEX case_repairs_batch_idx ON case_repairs(batch_id);
+CREATE INDEX case_repairs_thread_idx ON case_repairs(thread_id);
 `;
 
 export interface SeedOrg {

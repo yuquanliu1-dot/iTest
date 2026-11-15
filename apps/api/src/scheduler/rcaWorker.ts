@@ -21,7 +21,31 @@ interface FailedCaseItem {
   caseTitle: string;
   reportId: string | null;
   error: string | null;
-  failedSteps: Array<{ order: number; failureReason: string | null; humanMessage: string | null; error: string | null }>;
+  failedSteps: StepSummary[];
+}
+
+export interface StepSummary {
+  order: number;
+  failureReason: string | null;
+  humanMessage: string | null;
+  error: string | null;
+  /** true = mechanical/DSL step failed and the AI fallback executed it (passed with degraded=true). */
+  degraded: boolean;
+}
+
+/** Shared step_results[] → summary mapper: RCA keeps only failed steps; repairWorker also keeps degraded-fallback
+ *  steps (includeDegraded) — those are precisely the unstable mechanics a repair should solidify. Error text is
+ *  truncated to 500 chars so a whole-batch task-list prompt can't explode. */
+export function summarizeReportSteps(steps: Array<Record<string, unknown>>, includeDegraded: boolean): StepSummary[] {
+  return steps
+    .filter((s) => s.status === 'failed' || (includeDegraded && s.degraded === true))
+    .map((s) => ({
+      order: Number(s.order ?? 0),
+      failureReason: (s.failureReason as string) ?? null,
+      humanMessage: (s.humanMessage as string) ?? null,
+      error: typeof s.error === 'string' && s.error.length > 500 ? `${s.error.slice(0, 500)}…` : (s.error as string) ?? null,
+      degraded: s.degraded === true,
+    }));
 }
 
 /** Task-list prompt: the defect-rca skill's workflow lives on the skill side; here we only provide the list and hard requirements. */
@@ -74,14 +98,7 @@ async function collectFailedCases(planRunId: string): Promise<FailedCaseItem[]> 
     if (firstReport) {
       const rep = (await db.select({ stepResults: reports.stepResults }).from(reports).where(eq(reports.id, firstReport)).limit(1))[0];
       const steps = Array.isArray(rep?.stepResults) ? (rep!.stepResults as Array<Record<string, unknown>>) : [];
-      failedSteps = steps
-        .filter((s) => s.status === 'failed')
-        .map((s) => ({
-          order: Number(s.order ?? 0),
-          failureReason: (s.failureReason as string) ?? null,
-          humanMessage: (s.humanMessage as string) ?? null,
-          error: typeof s.error === 'string' && s.error.length > 500 ? `${s.error.slice(0, 500)}…` : (s.error as string) ?? null,
-        }));
+      failedSteps = summarizeReportSteps(steps, false);
     }
     out.push({ planRunCaseId: r.id, caseId: r.caseId, caseTitle: r.title ?? '未知用例', reportId: firstReport, error: r.error, failedSteps });
   }

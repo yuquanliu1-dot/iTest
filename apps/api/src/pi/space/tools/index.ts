@@ -27,6 +27,7 @@ import { buildManageSkillTool } from './manageSkill.js';
 import { buildManageMcpTool } from './manageMcp.js';
 import { buildImportSkillTool } from './importSkill.js';
 import { buildSaveRcaResultTool } from './saveRcaResult.js';
+import { buildSaveRepairResultTool } from './saveRepairResult.js';
 import { buildMemoryTools } from './memories.js';
 import { buildTrajectoryTools } from './trajectories.js';
 
@@ -95,6 +96,11 @@ export function buildSpaceTools(ctx: SpaceToolsContext): ToolExecutor[] {
   // RCA-only persistence tool: visible only on root-cause-analysis background threads; ordinary chat threads never see this tool surface.
   if (ctx.purpose === 'rca') {
     tools.push(buildSaveRcaResultTool(ctx));
+  }
+  // Repair-only persistence tool: writes the case_repairs verdict; 'fixed' additionally applies the staged case-ops
+  // server-side (snapshot → preflight → apply → clear staging). Ordinary chat threads never see this surface.
+  if (ctx.purpose === 'repair') {
+    tools.push(buildSaveRepairResultTool(ctx));
   }
   return tools;
 }

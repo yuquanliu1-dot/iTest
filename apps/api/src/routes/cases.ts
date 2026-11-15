@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/client.js';
-import { testCases, groups, scenarios, projectVersions, projects, testSteps, reports, planRunCases, planRuns } from '../db/schema.js';
+import { caseRepairs, testCases, groups, scenarios, projectVersions, projects, testSteps, reports, planRunCases, planRuns } from '../db/schema.js';
 import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { HttpError } from '../middleware/errorHandler.js';
 import { assertCaseVisible, assertProductLineVisible, assertProjectVisible, assertVersionVisible, visibleProjectIds } from '../services/projectAccess.js';
@@ -92,11 +92,12 @@ export type CaseLastRun = {
 };
 
 /** Execution-result bucket for the list "最近执行" column and the ?lastRun= filter.
- *  Precedence: failed > degraded > healed > passed (degraded wins when co-present with healed on a passed row);
- *  the repairing bucket is layered on by the repair routes (case_repairs) on top of these. */
-export function lastRunBucket(r: { lastRun: CaseLastRun | null }): 'failed' | 'degraded' | 'healed' | 'passed' | null {
+ *  Precedence: repairing (active AI repair masks everything) > failed > degraded > healed > passed
+ *  (degraded wins when co-present with healed on a passed row). */
+export function lastRunBucket(r: { lastRun: CaseLastRun | null }): 'repairing' | 'failed' | 'degraded' | 'healed' | 'passed' | null {
   const lr = r.lastRun;
   if (!lr) return null;
+  if (lr.status === 'running') return 'repairing';
   if (lr.status === 'failed') return 'failed';
   if (lr.status === 'passed') {
     if (lr.degraded) return 'degraded';
@@ -189,9 +190,27 @@ async function mapCaseRows(rows: RawCaseRow[]) {
       .orderBy(planRunCases.caseId, desc(planRuns.startedAt));
     for (const r of rcaRows) if (r.category) lastRcaByCase.set(r.caseId, r.category);
   }
+  // Active AI repairs (queued/running) mask the bucket with "running": the list shows a 修复中 badge and the
+  // ?lastRun=repairing filter matches — even for cases that never ran (synthesized lastRun).
+  const repairingCaseIds = new Set<string>();
+  if (caseIds.length > 0) {
+    const activeRepairs = await db.select({ caseId: caseRepairs.caseId }).from(caseRepairs)
+      .where(and(inArray(caseRepairs.caseId, caseIds), inArray(caseRepairs.status, ['queued', 'running'])));
+    for (const r of activeRepairs) repairingCaseIds.add(r.caseId);
+  }
   return attachCreators(
     rows.map((r) => {
       const p = projectByGroup.get(r.groupId);
+      const baseLastRun = lastRunByCase.get(r.id) ?? null;
+      const lastRun = repairingCaseIds.has(r.id)
+        ? {
+          reportId: baseLastRun?.reportId ?? '',
+          status: 'running',
+          healed: false,
+          degraded: false,
+          at: baseLastRun?.at ?? new Date(),
+        }
+        : baseLastRun;
       return {
         ...r,
         scenarioTitle: r.scenarioId ? (sById.get(r.scenarioId)?.title ?? null) : null,
@@ -201,7 +220,7 @@ async function mapCaseRows(rows: RawCaseRow[]) {
         stepsCompiled: stepsByCase.get(r.id)?.compiled ?? 0,
         projectId: p?.id ?? null,
         projectName: p?.name ?? null,
-        lastRun: lastRunByCase.get(r.id) ?? null,
+        lastRun,
         lastRcaCategory: lastRcaByCase.get(r.id) ?? null,
       };
     }),

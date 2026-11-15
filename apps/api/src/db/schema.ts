@@ -1314,3 +1314,41 @@ export const explorationFindings = pgTable('exploration_findings', {
 }, (t) => ({
   sessionIdx: index('exploration_findings_session_idx').on(t.sessionId, t.status),
 }));
+
+// ── AI case repair (one-click self-heal: a repair thread replays the failing case in a real browser, verifies the fix, and writes it back) ──
+// One row per case per repair attempt; a batch (batch_id, no FK — batches are derived from rows at read time, same as solidify) is the unit enqueued to the worker.
+// Failure semantics mirror solidify: already-applied ops stay persisted; the pre-repair snapshot (raw test_cases/test_steps rows, secret placeholders intact)
+// is the rollback source. AI triage decides the outcome: fixed (verified ops applied) / no_fix (system defect — evidence only) / failed / timeout.
+export const caseRepairs = pgTable('case_repairs', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  caseId: uuid('case_id').notNull().references(() => testCases.id, { onDelete: 'cascade' }),
+  versionId: uuid('version_id').notNull().references(() => projectVersions.id, { onDelete: 'cascade' }),
+  /** Batch grouping key, no FK (no batch table — derived from rows, same convention as solidify). */
+  batchId: uuid('batch_id').notNull(),
+  /** Repair thread (ai_threads.purpose='repair'); null until the worker starts the session — sweepStaleRepairRuns also sweeps these orphans. */
+  threadId: uuid('thread_id'),
+  /** queued → running → fixed | no_fix | failed | timeout */
+  status: varchar('status', { length: 20 }).notNull().default('queued'),
+  /** AI triage verdict (from save_repair_result): system_defect | case_issue | environment | other; null until terminal. */
+  category: varchar('category', { length: 30 }),
+  /** save_repair_result payload: {status, category, summary, evidence[], replayVerified, appliedOpLocalIds, verifyNotes}. */
+  result: jsonb('result'),
+  /**
+   * Raw pre-repair rows for rollback: {case: <test_cases row>, steps: <test_steps rows>} — queried straight from the tables
+   * (NOT the sanitized getCaseDetail view) so `__ITEST_*` secret placeholders survive; reinsert restores them byte-for-byte.
+   */
+  beforeSnapshot: jsonb('before_snapshot'),
+  appliedAt: timestamp('applied_at'),
+  rolledBackAt: timestamp('rolled_back_at'),
+  error: text('error'),
+  /** Who triggered it (manual button for now; a future schedule would write its own value). */
+  trigger: varchar('trigger', { length: 20 }).notNull().default('manual'),
+  createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
+  startedAt: timestamp('started_at'),
+  finishedAt: timestamp('finished_at'),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+}, (t) => ({
+  caseIdx: index('case_repairs_case_idx').on(t.caseId, t.createdAt),
+  batchIdx: index('case_repairs_batch_idx').on(t.batchId),
+  threadIdx: index('case_repairs_thread_idx').on(t.threadId),
+}));
