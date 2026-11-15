@@ -493,6 +493,7 @@ function DrawerForm({ clip, kind, delayMs, onDelayMs, availableVars, datasetVars
         source: clip.source,
         instruction: rowInstruction.trim() || null,
         compiled: [],
+        assertion: clip.assertion, // carried through so the PUT full-replace doesn't wipe it
       });
       return;
     }
@@ -522,6 +523,7 @@ function DrawerForm({ clip, kind, delayMs, onDelayMs, availableVars, datasetVars
       source: clip.source,
       instruction: rowInstruction.trim() || null,
       compiled: compiledOut,
+      assertion: clip.assertion, // carried through so the PUT full-replace doesn't wipe it
     });
   };
 
