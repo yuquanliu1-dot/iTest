@@ -296,12 +296,11 @@ describe('POST /threads/:id/stage/save — staged plan environmentId 绑定默�
     expect(r.status).toBe(200);
     expect(r.body.savedPlans).toBe(1);
     const g = (await pool.query(
-      `SELECT g.environment_id, e.id env_id FROM plan_case_groups g
-       JOIN execution_plans p ON p.id = g.plan_id
-       LEFT JOIN test_environments e ON e.project_id = p.project_id
-       WHERE p.name = '冒烟计划'`,
+      `SELECT g.environment_id FROM plan_case_groups g JOIN execution_plans p ON p.id = g.plan_id WHERE p.name = '冒烟计划'`,
     )).rows[0]!;
-    expect(g.environment_id).toBe(g.env_id);
+    // Name-based lookup instead of a project JOIN: a future second env in the project would make the old JOIN ambiguous
+    const envRow = (await pool.query(`SELECT id FROM test_environments WHERE project_id = $1 AND name = '冒烟环境'`, [b.projectId])).rows[0]!;
+    expect(g.environment_id).toBe(envRow!.id);
   });
 
   it('environmentId 指向不存在环境 → 保存成功 + warnings 点名，分组不绑环境', async () => {
@@ -321,5 +320,94 @@ describe('POST /threads/:id/stage/save — staged plan environmentId 绑定默�
       `SELECT g.environment_id FROM plan_case_groups g JOIN execution_plans p ON p.id = g.plan_id WHERE p.name = '冒烟计划'`,
     )).rows[0]!;
     expect(g.environment_id).toBeNull();
+  });
+});
+
+// Preflight parity follow-up (review 2026-11-15): the update_case patch expansion (requirementNo/tagIds/webServiceRef/
+// scenarioId, plus the pre-existing datasetId/defaultEnvId) exposed service-level rejections (scenario_mismatch,
+// tag_org_mismatch, dataset/env project mismatch) that preflight didn't check — a doomed op could sit mid-batch,
+// earlier ops persist, the user retries → the duplicate-insert incident class preflight exists to stop.
+describe('POST /threads/:id/stage/save — caseOps 服务层拒绝类前移到预检', () => {
+  /** Seed two requirements + one scenario each under the same project; returns scenario ids (sc2 belongs to req2, not the case's req1). */
+  async function seedScenarios(projectId: string): Promise<{ sc1: string; sc2: string }> {
+    const req1 = (await pool.query(`INSERT INTO requirements(project_id, title, content) VALUES ($1,'需求1','内容') RETURNING id`, [projectId])).rows[0]!.id as string;
+    const req2 = (await pool.query(`INSERT INTO requirements(project_id, title, content) VALUES ($1,'需求2','内容') RETURNING id`, [projectId])).rows[0]!.id as string;
+    const sc1 = (await pool.query(`INSERT INTO scenarios(requirement_id, title) VALUES ($1,'场景1') RETURNING id`, [req1])).rows[0]!.id as string;
+    const sc2 = (await pool.query(`INSERT INTO scenarios(requirement_id, title) VALUES ($1,'场景2') RETURNING id`, [req2])).rows[0]!.id as string;
+    return { sc1, sc2 };
+  }
+
+  it('跨需求 scenarioId → 400 预检拦截，同批排在前面的合法 update_step 也不落库', async () => {
+    const { threadId, caseId, stepIds, versionId } = await seedDbCase(1);
+    const casePid = (await pool.query(`SELECT project_id FROM groups g JOIN test_cases c ON c.group_id = g.id WHERE c.id = $1`, [caseId])).rows[0]!.project_id as string;
+    const { sc1, sc2 } = await seedScenarios(casePid);
+    // Case belongs to sc1's requirement; the staged op references sc2 from a different requirement → svc.updateCase would throw scenario_mismatch mid-batch
+    const req1 = (await pool.query(`SELECT requirement_id FROM scenarios WHERE id = $1`, [sc1])).rows[0]!.requirement_id as string;
+    await pool.query(`UPDATE test_cases SET requirement_id = $1 WHERE id = $2`, [req1, caseId]);
+    await seedCaseOp({
+      threadId, versionId, caseId, localId: 'ok-1', op: 'update_step',
+      payload: { action: 'update_step', caseId, stepId: stepIds[0], compiled: [{ kind: 'click', locator: [{ strategy: 'css', value: '#del' }] }] },
+      summary: '第 1 步 固化', at: Date.now() - 60_000,
+    });
+    await seedCaseOp({
+      threadId, versionId, caseId, localId: 'bad-sc', op: 'update_case',
+      payload: { action: 'update_case', caseId, patch: { scenarioId: sc2 } },
+      summary: '挂场景', at: Date.now(),
+    });
+    const r = await request(app).post(`/api/assistant/threads/${threadId}/stage/save`)
+      .send({ caseOps: [{ localId: 'ok-1' }, { localId: 'bad-sc' }] });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('staged_op_invalid');
+    expect(String(r.body.message)).toContain('场景');
+    // Key invariant: the legal op ahead of the doomed one wrote nothing
+    const rows = await pool.query(`SELECT compiled FROM test_steps WHERE case_id = $1`, [caseId]);
+    expect(rows.rows.every((x) => x.compiled === null)).toBe(true);
+    const stageRows = await pool.query(`SELECT count(*)::int n FROM ai_stage_case_ops WHERE local_id IN ('ok-1','bad-sc')`);
+    expect(stageRows.rows[0]!.n).toBe(2);
+    expect(casePid).toBeTruthy();
+  });
+
+  it('跨项目 datasetId / 不存在的 defaultEnvId / 不存在的 tagId → 各自 400/404，一条不写', async () => {
+    const { threadId, caseId, versionId } = await seedDbCase(1);
+    const casePid = (await pool.query(`SELECT project_id FROM groups g JOIN test_cases c ON c.group_id = g.id WHERE c.id = $1`, [caseId])).rows[0]!.project_id as string;
+    const other = await seedProject(pool);
+    const { createDataset } = await import('../src/services/datasets.service.js');
+    const otherDs = await createDataset(other.projectId, { name: '他项目数据集', columns: [{ name: 'u', sensitive: false }], rows: [] });
+
+    // datasetId from another project
+    await seedCaseOp({
+      threadId, versionId, caseId, localId: 'bad-ds', op: 'update_case',
+      payload: { action: 'update_case', caseId, patch: { datasetId: otherDs.id } },
+      summary: '绑他项目数据集',
+    });
+    let r = await request(app).post(`/api/assistant/threads/${threadId}/stage/save`).send({ caseOps: [{ localId: 'bad-ds' }] });
+    expect(r.status).toBe(400);
+    expect(String(r.body.message)).toContain('数据集');
+
+    // defaultEnvId pointing at a nonexistent environment
+    await seedCaseOp({
+      threadId, versionId, caseId, localId: 'bad-env', op: 'update_case',
+      payload: { action: 'update_case', caseId, patch: { defaultEnvId: randomUUID() } },
+      summary: '绑环境',
+    });
+    r = await request(app).post(`/api/assistant/threads/${threadId}/stage/save`).send({ caseOps: [{ localId: 'bad-env' }] });
+    expect(r.status).toBe(400);
+    expect(String(r.body.message)).toContain('环境');
+
+    // tagId that doesn't exist (assertTagsBelongToOrg → 404)
+    await seedCaseOp({
+      threadId, versionId, caseId, localId: 'bad-tag', op: 'update_case',
+      payload: { action: 'update_case', caseId, patch: { tagIds: [randomUUID()] } },
+      summary: '打标签',
+    });
+    r = await request(app).post(`/api/assistant/threads/${threadId}/stage/save`).send({ caseOps: [{ localId: 'bad-tag' }] });
+    expect(r.status).toBe(404);
+    expect(String(r.body.message)).toContain('tag');
+
+    // Nothing written across all three attempts
+    const rows = await pool.query(`SELECT dataset_id, default_env_id FROM test_cases WHERE id = $1`, [caseId]);
+    expect(rows.rows[0]!.dataset_id).toBeNull();
+    expect(rows.rows[0]!.default_env_id).toBeNull();
+    expect(casePid).toBeTruthy();
   });
 });

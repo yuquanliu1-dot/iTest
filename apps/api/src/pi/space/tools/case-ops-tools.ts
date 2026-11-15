@@ -19,8 +19,9 @@ import { z } from 'zod';
 import { asc, eq } from 'drizzle-orm';
 import { StepAction } from '@itest/shared';
 import { db } from '../../../db/client.js';
-import { aiStageCaseOps, datasets, testSteps } from '../../../db/schema.js';
+import { aiStageCaseOps, datasets, scenarios, testSteps } from '../../../db/schema.js';
 import * as svc from '../../../services/cases.service.js';
+import { resolveDatasetProjectId, resolveEnvironmentProjectId } from '../../../services/projectAccess.js';
 import { buildVariableReport } from '../../../lib/variable-report.js';
 import { normalizeCompiledStep } from '../../tools.js';
 import { buildOutcomeNote } from './outcomeNote.js';
@@ -472,10 +473,11 @@ export async function preflightCaseOps(
   rows: Array<{ localId: string; op: string; payload: unknown; summary?: string | null }>,
   ctx: SpaceToolsContext,
 ): Promise<void> {
-  const stepIdsByCase = new Map<string, Set<string>>();
-  const loadStepIds = async (caseId: string): Promise<Set<string>> => {
-    let ids = stepIdsByCase.get(caseId);
-    if (!ids) {
+  type CaseDetail = NonNullable<Awaited<ReturnType<typeof svc.getCaseDetail>>>;
+  const detailByCase = new Map<string, CaseDetail>();
+  const loadDetail = async (caseId: string): Promise<CaseDetail> => {
+    let d = detailByCase.get(caseId);
+    if (!d) {
       const detail = await svc.getCaseDetail(caseId);
       if (!detail) {
         throw new HttpError(404, 'not_found', `用例 ${caseId} 不存在或已被删除——请在暂存区取消相关修改后重试`);
@@ -483,11 +485,17 @@ export async function preflightCaseOps(
       if (detail.versionId !== ctx.versionId) {
         throw new HttpError(404, 'not_found', `用例 ${caseId} 不属于当前版本——请在暂存区取消相关修改后重试`);
       }
-      ids = new Set(detail.steps.map((s) => s.id));
-      stepIdsByCase.set(caseId, ids);
+      detailByCase.set(caseId, detail);
+      d = detail;
     }
-    return ids;
+    return d;
   };
+  /** Read-only mirrors of the service-level rejections (cases.service updateCase): a doomed op must stop before the
+   *  first write — when it sits mid-batch, earlier ops are already persisted and stage rows survive the failure, so a
+   *  user retry duplicates them (the prod228 2026-11-11 duplicate-insert class). These preflight checks are advisory in
+   *  shape (nothing written) but mandatory before persistence, same as the shape/existence checks above. */
+  const rejectInvalid = (row: { localId: string; summary?: string | null }, why: string): HttpError =>
+    new HttpError(400, 'staged_op_invalid', `暂存修改「${row.summary ?? row.localId}」${why}——请在暂存区取消这条修改后重试。`);
 
   for (const row of rows) {
     const parsed = StageCaseOpInput.safeParse(row.payload);
@@ -496,18 +504,44 @@ export async function preflightCaseOps(
     }
     const v = parsed.data;
     if (v.action === 'update_step' || v.action === 'delete_step') {
-      const ids = await loadStepIds(v.caseId);
-      if (!ids.has(v.stepId)) {
+      const detail = await loadDetail(v.caseId);
+      if (!detail.steps.some((s) => s.id === v.stepId)) {
         throw new HttpError(400, 'staged_op_invalid', `暂存修改「${row.summary ?? row.localId}」引用的步骤不存在（${v.stepId}）——它可能已被删除，或属于另一条还没保存的暂存插入。请在暂存区取消这条修改后重试。`);
       }
     }
     // move_step must cover exactly all steps (same judgment as applyCaseOp) — a non-covering set is guaranteed to fail mid-persistence,
     // and stopping it early avoids ops ahead of it in the same batch already having been written (the duplicated-insert class of dirty data).
     if (v.action === 'move_step') {
-      const ids = await loadStepIds(v.caseId);
+      const detail = await loadDetail(v.caseId);
+      const ids = new Set(detail.steps.map((s) => s.id));
       const incoming = new Set(v.stepIds);
       if (ids.size !== v.stepIds.length || ![...ids].every((id) => incoming.has(id))) {
         throw new HttpError(400, 'staged_op_invalid', `暂存修改「${row.summary ?? row.localId}」的 move_step 必须恰好覆盖该用例全部步骤（当前 ${ids.size} 步）——请在暂存区取消这条修改后重试。`);
+      }
+    }
+    if (v.action === 'update_case') {
+      await loadDetail(v.caseId); // ownership/version confirmed like the other ops
+      const { scenarioId, tagIds, datasetId, defaultEnvId } = v.patch;
+      if (scenarioId != null) {
+        const sc = (await db.select({ requirementId: scenarios.requirementId }).from(scenarios).where(eq(scenarios.id, scenarioId)).limit(1))[0];
+        if (!sc) throw rejectInvalid(row, `引用的场景不存在（${scenarioId}）`);
+        if (detailByCase.get(v.caseId)!.requirementId !== sc.requirementId) {
+          throw rejectInvalid(row, '引用的场景不属于该用例所在需求');
+        }
+      }
+      if (tagIds !== undefined && tagIds.length > 0) {
+        // Service check re-used directly (read-only): throws 404 not_found / 400 tag_org_mismatch before any write
+        await svc.assertTagsBelongToOrg(tagIds, ctx.projectId);
+      }
+      if (datasetId != null) {
+        const dsPid = await resolveDatasetProjectId(datasetId);
+        if (!dsPid) throw rejectInvalid(row, `引用的数据集不存在（${datasetId}）`);
+        if (dsPid !== ctx.projectId) throw rejectInvalid(row, '引用的数据集属于其他项目');
+      }
+      if (defaultEnvId != null) {
+        const envPid = await resolveEnvironmentProjectId(defaultEnvId);
+        if (!envPid) throw rejectInvalid(row, `引用的环境不存在（${defaultEnvId}）`);
+        if (envPid !== ctx.projectId) throw rejectInvalid(row, '引用的环境属于其他项目');
       }
     }
   }
