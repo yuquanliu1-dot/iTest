@@ -71,6 +71,12 @@ export const testCases = pgTable('test_cases', {
   platform: varchar('platform', { length: 16 }).notNull().default('web'),
   mobileOs: varchar('mobile_os', { length: 16 }),
   mobileDeviceTargetId: uuid('mobile_device_target_id').references(() => deviceTargets.id, { onDelete: 'set null' }),
+  /** Mobile device object bound to the case (environment_objects label of an objectType='mobile' row in the bound environment).
+   *  Empty = use the environment's default mobile object (resolved at execution time by resolveEnv). */
+  mobileServiceRef: varchar('mobile_service_ref', { length: 120 }),
+  /** Desktop device object bound to the case (environment_objects label of an objectType='desktop' row in the bound environment).
+   *  Same convention as mobileServiceRef. */
+  desktopServiceRef: varchar('desktop_service_ref', { length: 120 }),
   appRef: jsonb('app_ref').$type<AppRef | null>(),
   /** Desktop execution node (execution_nodes.id); only meaningful when platform='desktop'.
    *  Same "nullable FK + set null" convention as mobileDeviceTargetId: deleting a node unbinds without cascading into cases. */
@@ -326,6 +332,8 @@ export const reports = pgTable('reports', {
   platform: varchar('platform', { length: 16 }).notNull().default('web'),
   mobileOs: varchar('mobile_os', { length: 16 }),
   deviceName: varchar('device_name', { length: 128 }),
+  /** Desktop snapshot: the label of the desktop object used at execution time (renaming the object does not retroactively affect history). */
+  desktopName: varchar('desktop_name', { length: 128 }),
   deviceTargetId: uuid('device_target_id').references(() => deviceTargets.id, { onDelete: 'set null' }),
   // Double pass-rate convention: passed with healed=true = passed via self-heal (aiTask cache diverged and the AI fallback succeeded);
   // passed with healed=false = passed on first attempt; failed is always false.

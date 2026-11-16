@@ -112,6 +112,15 @@ DO $$ BEGIN
   ALTER TABLE test_cases ADD COLUMN mobile_device_target_id uuid REFERENCES device_targets(id) ON DELETE SET NULL;
 EXCEPTION WHEN duplicate_column THEN null;
 END $$;
+-- 环境绑定的 mobile / desktop 对象引用（environment_objects.label；空 = 用环境默认对象）
+DO $$ BEGIN
+  ALTER TABLE test_cases ADD COLUMN mobile_service_ref varchar(120);
+EXCEPTION WHEN duplicate_column THEN null;
+END $$;
+DO $$ BEGIN
+  ALTER TABLE test_cases ADD COLUMN desktop_service_ref varchar(120);
+EXCEPTION WHEN duplicate_column THEN null;
+END $$;
 DO $$ BEGIN
   ALTER TABLE test_cases ADD COLUMN app_ref jsonb;
 EXCEPTION WHEN duplicate_column THEN null;
@@ -134,6 +143,10 @@ EXCEPTION WHEN duplicate_column THEN null;
 END $$;
 DO $$ BEGIN
   ALTER TABLE reports ADD COLUMN device_name varchar(128);
+EXCEPTION WHEN duplicate_column THEN null;
+END $$;
+DO $$ BEGIN
+  ALTER TABLE reports ADD COLUMN desktop_name varchar(128);
 EXCEPTION WHEN duplicate_column THEN null;
 END $$;
 DO $$ BEGIN
