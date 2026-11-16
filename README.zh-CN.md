@@ -123,6 +123,7 @@ chromium 二进制 **不会** 随 `pnpm install` 下载，需要本机已存在�
 
 - 设备目标：项目下 `/p/:projectId/device-targets`，按 mobileOs 区分，带 deviceRef 与 appBundleId 兜底。
 - 用例 `platform='mobile'` 后执行自动路由 MobileEngine；报告 header 显示设备 pill。
+- 设备目标可指向**远程设备机**（另一台机器上的 agent-device proxy）——见 [docs/remote-device-machine.md](docs/remote-device-machine.md)。
 - 手动验证：`node apps/api/probe-mobile.mjs`（`DRY_RUN=1` 仅打印请求序列）。
 - 边界：暂不支持真机 / 云设备 / 屏幕录制。
 

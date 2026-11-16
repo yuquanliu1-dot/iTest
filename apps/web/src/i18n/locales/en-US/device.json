@@ -16,6 +16,11 @@
   "deviceRefLabel": "Device identifier (simulator name / Android emulator name)",
   "bundleIdLabel": "Default bundleId (optional)",
   "appPathLabel": "Default .app / .apk path (optional)",
+  "remoteEndpointLabel": "Remote device machine address (optional)",
+  "remoteTokenLabel": "Device machine auth token",
+  "remoteTokenHint": "A remote address requires a token. The token is stored encrypted and always reads back masked; leaving the field empty keeps the saved token.",
+  "remoteTokenKeep": "Saved (empty keeps it)",
+  "remoteBadge": "Remote device machine",
   "deleteTitle": "Delete device target",
   "deleteConfirm": "Delete “{{name}}”? Bound mobile cases are unbound automatically (mobileDeviceTargetId set to null)."
 }

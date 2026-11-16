@@ -1,21 +1,20 @@
-import type { Engine, EngineInput } from './engine.js';
-import { EngineUnavailable } from './engine.js';
+import { EngineUnavailable, type Engine, type EngineInput } from './engine.js';
 import type { ExecStepResult } from './cdp.js';
 import { maskSensitiveValues, materializeExpectedOutcome } from './cdp.js';
 import { acquireDevice, type AgentDeviceSession } from './agentDeviceClient.js';
-import { findBounds, matchLocator } from './deviceSnapshot.js';
 import { mkdir } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { logger } from '../logger.js';
 import type { StepAction } from '@itest/shared';
 import { substituteVars, materializeValue } from '@itest/shared';
 import { runCaseVisionAssert } from './visionAssert.js';
 import type { PreflightReport } from '@itest/shared';
+import { resolveDeviceTarget } from '../services/deviceTargets.service.js';
 
-const SCREENSHOTS_DIR = join(process.cwd(), 'screenshots');
+const SCREENSHOTS_DIR = resolve(process.cwd(), 'screenshots');
 
 /** Caches the bundleId needed on the mobile path onto the engine instance, for appRestart/appOpen to fall back on when no bundleId is specified.
- *  Written at acquireDevice time; unchanged for as long as the mobile engine is held. */
+ *  Written at prepare time; unchanged for as long as the mobile engine is held. */
 function getOrCacheBundleId(engine: MobileEngine, opts: { explicit?: string }): string {
   if (opts.explicit) return opts.explicit;
   if (engine.cachedBundleId) return engine.cachedBundleId;
@@ -35,25 +34,48 @@ export class MobileEngine implements Engine {
     }
     const appRef = input.appRef;
     if (!appRef?.bundleId) throw new EngineUnavailable('mobile case missing appRef.bundleId');
-    // The resolveDeviceTarget service isn't implemented in this task yet (Task 5); for now, skip deviceTargetId resolution and pass deviceRef = input.deviceTargetId as a temporary convention.
-    // After Task 5 lands, this becomes await resolveDeviceTarget(input.deviceTargetId) to obtain the deviceRef.
-    // For now it still goes through acquireDevice(deviceRef = input.deviceTargetId); on wrong user input, agent-device reports unsupported by itself.
+    let target;
+    try {
+      target = await resolveDeviceTarget(input.deviceTargetId);
+    } catch (e) {
+      throw new EngineUnavailable(`device target resolution failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    if (!target) throw new EngineUnavailable(`device target not found: ${input.deviceTargetId}`);
+    // The daemon refuses a non-loopback address without auth — fail before the run instead of
+    // letting the SDK reject the first request.
+    if (target.remoteEndpoint && !target.authToken) {
+      throw new EngineUnavailable(`remote device machine ${target.remoteEndpoint} has no auth token`);
+    }
     this.cachedBundleId = appRef.bundleId;
     try {
       this.session = await acquireDevice({
-        mobileOs: input.mobileOs,
-        deviceRef: input.deviceTargetId, // temporary: Task 5 will change this to device_target.deviceRef
+        mobileOs: target.mobileOs,
+        deviceRef: target.deviceRef,
         bundleId: appRef.bundleId,
+        // The app bundle is installed from the case's appRef (a path on the api host); on a remote
+        // device machine the adapter skips the install — the device machine must have it preinstalled.
         ...(appRef.appPath ? { appPath: appRef.appPath } : {}),
         launchArgs: appRef.launchArgs ?? [],
+        // One device session per run: concurrent runs must not share a session.
+        session: `itest-mobile-${input.reportId}`,
+        remoteEndpoint: target.remoteEndpoint,
+        authToken: target.authToken,
+        runId: input.reportId,
+        tenant: 'itest',
       });
       this.reportId = input.reportId;
     } catch (e) {
-      throw new EngineUnavailable(`agent-device acquire failed: ${e instanceof Error ? e.message : String(e)}`);
+      throw new EngineUnavailable(`agent-device session failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 
   async release(_input: EngineInput): Promise<void> {
+    // Closing releases the device on the host (on a remote device machine it frees the simulator).
+    try {
+      await this.session?.client.close();
+    } catch (e) {
+      logger.warn({ err: e }, 'mobile session close failed');
+    }
     this.session = null;
     this.reportId = null;
   }
@@ -132,83 +154,65 @@ export class MobileEngine implements Engine {
     return results;
   }
 
+  /** Dispatches one compiled action onto the device.
+   *  Locators are passed as iTest locator arrays (OR set); the SDK boundary resolves them to a
+   *  snapshot ref (preferred) or the node's rect center. */
   private async dispatchMobile(action: StepAction, vars: Record<string, string>): Promise<void> {
     const session = this.session!;
     switch (action.kind) {
       case 'tap': {
-        const snap = await session.client.snapshot();
-        const bounds = findBounds(snap, (n) => action.locator.some((l) => matchLocator(l, n)));
-        if (!bounds) throw new Error('tap: locator not found in accessibility tree');
-        await session.client.tap({
-          x: bounds.x + bounds.width / 2,
-          y: bounds.y + bounds.height / 2,
+        await session.client.tap(action.locator, {
           ...(action.doubleTap ? { doubleTap: true } : {}),
           ...(action.longPressMs ? { longPressMs: action.longPressMs } : {}),
         });
         return;
       }
       case 'swipe': {
-        const snap = await session.client.snapshot();
-        const fromBounds = findBounds(snap, (n) => action.from.some((l) => matchLocator(l, n)));
-        const toBounds = findBounds(snap, (n) => action.to.some((l) => matchLocator(l, n)));
-        if (!fromBounds || !toBounds) throw new Error('swipe: from/to not found');
-        await session.client.swipe({
-          fromX: fromBounds.x + fromBounds.width / 2,
-          fromY: fromBounds.y + fromBounds.height / 2,
-          toX: toBounds.x + toBounds.width / 2,
-          toY: toBounds.y + toBounds.height / 2,
-          durationMs: action.durationMs,
-        });
+        await session.client.swipe(action.from, action.to);
         return;
       }
       case 'fill': {
-        let value: string;
         if (action.sensitive) {
           // The mobile path holds no secretResolver (not implemented yet); sensitive=true on mobile must throw unsupported
           throw unsupported('fill with sensitive=true not supported on mobile engine yet');
         }
-        value = materializeValue(action.value ?? '', vars);
-        const selector = action.locator[0]?.value ?? '';
-        await session.client.fill({ selector, value });
+        await session.client.fill(action.locator, materializeValue(action.value ?? '', vars));
         return;
       }
       case 'click': {
-        const snap = await session.client.snapshot();
-        const bounds = findBounds(snap, (n) => action.locator.some((l) => matchLocator(l, n)));
-        if (!bounds) throw new Error('click: locator not found');
-        await session.client.tap({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 });
+        await session.client.click(action.locator);
         return;
       }
       case 'assertVisible': {
-        await session.client.expect(action.locator[0]?.value ?? '').toBeVisible();
+        await session.client.assertVisible(action.locator);
         return;
       }
       case 'assertText': {
         const value = substituteVars(action.equals, vars).value;
-        await session.client.expect(action.locator[0]?.value ?? '').toHaveText(value);
+        await session.client.assertText(action.locator, value, action.match);
         return;
       }
       case 'screenshot': {
         const dir = join(SCREENSHOTS_DIR, this.reportId!);
         await mkdir(dir, { recursive: true });
         const name = substituteVars(action.name, vars).value || 'snap';
-        await session.client.screenshot({ path: join(dir, `${name}.png`) });
+        await session.client.screenshot(join(dir, `${name}.png`));
         return;
       }
       case 'setAppearance':
-        await session.client.setAppearance({ mode: action.mode }); return;
+        await session.client.setAppearance(action.mode); return;
       case 'setNetwork':
-        await session.client.setNetwork({ state: action.state }); return;
+        await session.client.setNetwork(action.state); return;
       case 'setLocation':
-        await session.client.setLocation({ latitude: action.latitude, longitude: action.longitude }); return;
+        await session.client.setLocation(action.latitude, action.longitude); return;
       case 'home':
         await session.client.home(); return;
       case 'appBack':
         await session.client.appBack(); return;
       case 'appRestart':
-        await session.client.restartApp({ bundleId: getOrCacheBundleId(this, {}) }); return;
+        await session.client.restartApp(getOrCacheBundleId(this, {})); return;
       case 'appOpen':
-        await session.client.openApp({ bundleId: getOrCacheBundleId(this, { explicit: action.bundleId }) }); return;
+        await session.client.openApp(getOrCacheBundleId(this, { explicit: action.bundleId })); return;
       default: {
         const err = new Error(`mobile engine does not support kind=${(action as { kind: string }).kind}`);
         err.name = 'MobileUnsupportedCapability';
@@ -222,8 +226,8 @@ export class MobileEngine implements Engine {
       const dir = join(SCREENSHOTS_DIR, reportId);
       await mkdir(dir, { recursive: true });
       const filename = `step-${stepIndex}.png`;
-      const path = join(dir, filename);
-      await this.session?.client.screenshot({ path });
+      // Absolute path: in remote mode the SDK downloads the artifact to this path on the api host.
+      await this.session?.client.screenshot(resolve(dir, filename));
       return `/screenshots/${reportId}/${filename}`;
     } catch (e) {
       logger.warn({ err: e, reportId, stepIndex }, 'mobile step screenshot failed');

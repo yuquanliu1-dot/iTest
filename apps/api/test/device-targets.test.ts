@@ -322,3 +322,189 @@ describe('case mobile target binding', () => {
     expect(r.body.error).toBe('device_target_project_mismatch');
   });
 });
+
+describe('remote device machine fields (endpoint + encrypted token)', () => {
+  async function rawRow(id: string): Promise<Record<string, unknown> | undefined> {
+    const r = await pool.query(`SELECT remote_endpoint, remote_auth_token FROM device_targets WHERE id = $1`, [id]);
+    return r.rows[0];
+  }
+
+  it('POST with endpoint+token masks the response and stores an AES triplet, never plaintext', async () => {
+    const { TOKEN_MASK } = await import('../src/services/deviceTargets.service.js');
+    const r = await request(app)
+      .post(`/api/projects/${projectId}/device-targets`)
+      .send({
+        name: 'remote-1',
+        mobileOs: 'ios',
+        deviceRef: 'iPhone 17 Pro',
+        remoteEndpoint: 'http://device-host:4310',
+        remoteAuthToken: 'device-machine-secret-token',
+      });
+    expect(r.status).toBe(200);
+    expect(r.body.remoteEndpoint).toBe('http://device-host:4310');
+    expect(r.body.remoteAuthToken).toBe(TOKEN_MASK);
+    expect(r.body.hasRemoteAuthToken).toBe(true);
+
+    const row = await rawRow(r.body.id);
+    const stored = row?.remote_auth_token as Record<string, unknown>;
+    // {c,i,t} triplet, base64 — the plaintext must not be recoverable from the row alone.
+    expect(typeof stored?.c).toBe('string');
+    expect(typeof stored?.i).toBe('string');
+    expect(typeof stored?.t).toBe('string');
+    expect(JSON.stringify(stored)).not.toContain('device-machine-secret-token');
+  });
+
+  it('GET list/detail never leak the plaintext token', async () => {
+    const { TOKEN_MASK } = await import('../src/services/deviceTargets.service.js');
+    const created = await request(app)
+      .post(`/api/projects/${projectId}/device-targets`)
+      .send({
+        name: 'remote-mask',
+        mobileOs: 'android',
+        deviceRef: 'Pixel 9',
+        remoteEndpoint: 'http://device-host-2:4310',
+        remoteAuthToken: 'another-secret',
+      });
+    const list = await request(app).get(`/api/projects/${projectId}/device-targets`);
+    const inList = list.body.find((t: { id: string }) => t.id === created.body.id);
+    expect(inList.remoteAuthToken).toBe(TOKEN_MASK);
+    expect(JSON.stringify(list.body)).not.toContain('another-secret');
+    const detail = await request(app).get(`/api/projects/${projectId}/device-targets/${created.body.id}`);
+    expect(detail.body.remoteAuthToken).toBe(TOKEN_MASK);
+  });
+
+  it('PUT with an empty token keeps the stored ciphertext; a new token replaces it', async () => {
+    const created = await request(app)
+      .post(`/api/projects/${projectId}/device-targets`)
+      .send({
+        name: 'remote-put',
+        mobileOs: 'ios',
+        deviceRef: 'iPhone 17 Pro',
+        remoteEndpoint: 'http://device-host:4310',
+        remoteAuthToken: 'first-secret',
+      });
+    const id = created.body.id as string;
+    const before = await rawRow(id);
+    const beforeJson = JSON.stringify(before?.remote_auth_token);
+
+    const keep = await request(app)
+      .put(`/api/projects/${projectId}/device-targets/${id}`)
+      .send({ name: 'remote-put', mobileOs: 'ios', deviceRef: 'iPhone 17 Pro', remoteEndpoint: 'http://device-host:4310', remoteAuthToken: '' });
+    expect(keep.status).toBe(200);
+    expect(keep.body.hasRemoteAuthToken).toBe(true);
+    expect(JSON.stringify((await rawRow(id))?.remote_auth_token)).toBe(beforeJson);
+
+    const replace = await request(app)
+      .put(`/api/projects/${projectId}/device-targets/${id}`)
+      .send({ name: 'remote-put', mobileOs: 'ios', deviceRef: 'iPhone 17 Pro', remoteEndpoint: 'http://device-host:4310', remoteAuthToken: 'second-secret' });
+    expect(replace.status).toBe(200);
+    const after = await rawRow(id);
+    expect(JSON.stringify(after?.remote_auth_token)).not.toBe(beforeJson);
+    expect(JSON.stringify(after)).not.toContain('second-secret');
+  });
+
+  it('clearing the endpoint returns the target to local mode (endpoint null, token kept)', async () => {
+    const created = await request(app)
+      .post(`/api/projects/${projectId}/device-targets`)
+      .send({
+        name: 'remote-clear',
+        mobileOs: 'ios',
+        deviceRef: 'iPhone 17 Pro',
+        remoteEndpoint: 'http://device-host:4310',
+        remoteAuthToken: 'kept-secret',
+      });
+    const r = await request(app)
+      .put(`/api/projects/${projectId}/device-targets/${created.body.id}`)
+      .send({ name: 'remote-clear', mobileOs: 'ios', deviceRef: 'iPhone 17 Pro', remoteEndpoint: null });
+    expect(r.status).toBe(200);
+    expect(r.body.remoteEndpoint).toBeNull();
+    expect(r.body.hasRemoteAuthToken).toBe(true);
+  });
+
+  it('endpoint without a token (and no env var) → 400 missing_remote_auth_token', async () => {
+    const prev = process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN;
+    delete process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN;
+    try {
+      const r = await request(app)
+        .post(`/api/projects/${projectId}/device-targets`)
+        .send({ name: 'remote-noauth', mobileOs: 'ios', deviceRef: 'iPhone 17 Pro', remoteEndpoint: 'http://192.0.2.1:4310' });
+      expect(r.status).toBe(400);
+      expect(r.body.error).toBe('missing_remote_auth_token');
+    } finally {
+      if (prev !== undefined) process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN = prev;
+    }
+  });
+
+  it('submitting the masked placeholder as the token → 400 invalid_remote_auth_token', async () => {
+    const { TOKEN_MASK } = await import('../src/services/deviceTargets.service.js');
+    const r = await request(app)
+      .post(`/api/projects/${projectId}/device-targets`)
+      .send({
+        name: 'remote-masklit',
+        mobileOs: 'ios',
+        deviceRef: 'iPhone 17 Pro',
+        remoteEndpoint: 'http://device-host:4310',
+        remoteAuthToken: TOKEN_MASK,
+      });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('invalid_remote_auth_token');
+  });
+
+  it('resolveDeviceTarget returns the decrypted token; falls back to the env var; null when neither', async () => {
+    const svc = await import('../src/services/deviceTargets.service.js');
+    const created = await svc.createDeviceTarget(projectId, {
+      name: 'remote-resolve',
+      mobileOs: 'ios',
+      deviceRef: 'iPhone 17 Pro',
+      remoteEndpoint: 'http://device-host:4310',
+      remoteAuthToken: 'resolve-plaintext',
+    });
+    const prev = process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN;
+    delete process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN;
+    try {
+      const resolved = await svc.resolveDeviceTarget(created.id);
+      expect(resolved?.remoteEndpoint).toBe('http://device-host:4310');
+      expect(resolved?.authToken).toBe('resolve-plaintext');
+    } finally {
+      if (prev !== undefined) process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN = prev;
+    }
+
+    // no stored token → env var fallback (single-machine zero-config)
+    const envOnly = await svc.createDeviceTarget(projectId, {
+      name: 'remote-resolve-env',
+      mobileOs: 'android',
+      deviceRef: 'Pixel 9',
+    });
+    process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN = 'env-fallback-token';
+    try {
+      const resolved = await svc.resolveDeviceTarget(envOnly.id);
+      expect(resolved?.authToken).toBe('env-fallback-token');
+    } finally {
+      delete process.env.AGENT_DEVICE_DAEMON_AUTH_TOKEN;
+    }
+
+    // neither → null
+    const resolved = await svc.resolveDeviceTarget(envOnly.id);
+    expect(resolved?.authToken).toBeNull();
+  });
+
+  it('a corrupted stored token surfaces as 500 remote_auth_token_decrypt_failed', async () => {
+    const svc = await import('../src/services/deviceTargets.service.js');
+    const created = await svc.createDeviceTarget(projectId, {
+      name: 'remote-corrupt',
+      mobileOs: 'ios',
+      deviceRef: 'iPhone 17 Pro',
+      remoteEndpoint: 'http://device-host:4310',
+      remoteAuthToken: 'fine-secret',
+    });
+    await pool.query(`UPDATE device_targets SET remote_auth_token = $1 WHERE id = $2`, [
+      JSON.stringify({ c: 'bm90LXJlYWw=', i: 'bm90LXJlYWw=', t: 'bm90LXJlYWw=' }),
+      created.id,
+    ]);
+    const { HttpError } = await import('../src/middleware/errorHandler.js');
+    const e = await svc.resolveDeviceTarget(created.id).catch((err: unknown) => err);
+    expect(e).toBeInstanceOf(HttpError);
+    expect((e as { status?: number }).status).toBe(500);
+    expect((e as { code?: string }).code).toBe('remote_auth_token_decrypt_failed');
+  });
+});

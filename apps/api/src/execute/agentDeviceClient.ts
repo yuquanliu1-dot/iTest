@@ -1,73 +1,79 @@
-import { logger } from '../logger.js';
+/**
+ * iTest-facing entry over the agent-device SDK boundary.
+ *
+ * Everything SDK-shaped lives in `agentDeviceAdapter.ts` (snapshot mapping, selector dialect,
+ * ref/point targets, error normalization). This file resolves an iTest device target into the
+ * session the mobile engine drives, and keeps the locator dialect on iTest's side: the
+ * compiled DSL carries iTest locator arrays, not SDK selector strings.
+ */
+import type { Locator } from '@itest/shared';
+import { hostname } from 'node:os';
+import { AgentDeviceAdapter, type TextMatchMode } from './agentDeviceAdapter.js';
+import type { AccessibilitySnapshot } from './deviceSnapshot.js';
 
-export interface AccessibilityNode {
-  accessibilityId?: string;
-  label?: string;
-  role?: string;
-  bounds?: { x: number; y: number; width: number; height: number };
-  text?: string;
-}
-
-export interface AccessibilitySnapshot {
-  nodes: AccessibilityNode[];
+/** The action surface the mobile engine drives. `AgentDeviceAdapter` implements it. */
+export interface AgentDeviceClientSurface {
+  snapshot(): Promise<AccessibilitySnapshot>;
+  tap(locators: Locator[], opts?: { doubleTap?: boolean; longPressMs?: number }): Promise<void>;
+  click(locators: Locator[]): Promise<void>;
+  swipe(from: Locator[], to: Locator[]): Promise<void>;
+  fill(locators: Locator[], value: string): Promise<void>;
+  assertVisible(locators: Locator[]): Promise<void>;
+  assertText(locators: Locator[], equals: string, match?: TextMatchMode): Promise<void>;
+  screenshot(path: string): Promise<void>;
+  setAppearance(mode: 'light' | 'dark'): Promise<void>;
+  setNetwork(state: 'online' | 'offline' | 'airplane'): Promise<void>;
+  setLocation(latitude: number, longitude: number): Promise<void>;
+  home(): Promise<void>;
+  appBack(): Promise<void>;
+  openApp(bundleId: string, launchArgs?: string[]): Promise<void>;
+  restartApp(bundleId: string): Promise<void>;
+  installApp(appPath: string): Promise<void>;
+  /** Releases the device session (on a remote device machine this frees the simulator). */
+  close(): Promise<void>;
 }
 
 export interface AgentDeviceSession {
   deviceId: string;
-  client: {
-    snapshot(): Promise<AccessibilitySnapshot>;
-    tap(opts: { x: number; y: number; doubleTap?: boolean; longPressMs?: number }): Promise<void>;
-    swipe(opts: { fromX: number; fromY: number; toX: number; toY: number; durationMs: number }): Promise<void>;
-    type(opts: { selector: string; value: string }): Promise<void>;
-    fill(opts: { selector: string; value: string }): Promise<void>;
-    expect(selector: string): { toBeVisible(): Promise<void>; toHaveText(text: string): Promise<void> };
-    screenshot(opts: { path: string }): Promise<void>;
-    setAppearance(opts: { mode: 'light' | 'dark' }): Promise<void>;
-    setNetwork(opts: { state: 'online' | 'offline' | 'airplane' }): Promise<void>;
-    setLocation(opts: { latitude: number; longitude: number }): Promise<void>;
-    home(): Promise<void>;
-    appBack(): Promise<void>;
-    openApp(opts: { bundleId: string; launchArgs?: string[] }): Promise<void>;
-    restartApp(opts: { bundleId: string }): Promise<void>;
-    installApp(opts: { path: string }): Promise<void>;
-  };
-  viewerUrl: string;
+  client: AgentDeviceClientSurface;
 }
 
-let sdkModule: unknown | null = null;
-async function loadSdk(): Promise<any> {
-  if (sdkModule) return sdkModule as any;
-  try {
-    sdkModule = await import('agent-device');
-    return sdkModule as any;
-  } catch (e) {
-    logger.warn({ err: e }, 'failed to load agent-device SDK; running in degraded mode');
-    throw e;
-  }
-}
-
-/** Spawns a daemon and acquires a device. Failure throws EngineUnavailable. SDK protocol assumed per 0.21.22;
- *  the actual shape may differ, so this wrapper does lazy import + shape adaptation, keeping the AgentDeviceSession interface stable externally. */
-export async function acquireDevice(opts: {
+export interface AcquireDeviceOptions {
   mobileOs: 'ios' | 'android';
+  /** Device identifier on the target host (simulator name / udid / emulator serial). */
   deviceRef: string;
   bundleId: string;
   appPath?: string;
   launchArgs?: string[];
-}): Promise<AgentDeviceSession> {
-  const sdk = await loadSdk();
-  // 0.21.22 assumes sdk.acquireDevice returns { client, deviceId, viewerUrl, installApp, openApp, ... }
-  // The protocol may drift between versions; capture the SDK return value first, then adapt it to the AgentDeviceSession shape.
-  const raw = await sdk.acquireDevice({
+  /** Session name of this run; concurrent runs must not share a device session. */
+  session?: string;
+  /** Remote device machine endpoint (agent-device proxy URL); null = local mode. */
+  remoteEndpoint?: string | null;
+  /** Bearer token for the remote device machine. */
+  authToken?: string | null;
+  runId?: string | null;
+  clientId?: string | null;
+  tenant?: string | null;
+}
+
+/** Opens a device session and launches the app under test.
+ *  Failure throws; the caller maps it to EngineUnavailable (device problems are not step failures). */
+export async function acquireDevice(opts: AcquireDeviceOptions): Promise<AgentDeviceSession> {
+  const remote = Boolean(opts.remoteEndpoint);
+  const adapter = await AgentDeviceAdapter.create({
+    session: opts.session ?? 'itest-mobile',
     platform: opts.mobileOs,
     device: opts.deviceRef,
-    appPath: opts.appPath,
+    ...(opts.remoteEndpoint ? { daemonBaseUrl: opts.remoteEndpoint } : {}),
+    ...(opts.authToken ? { daemonAuthToken: opts.authToken } : {}),
+    // A remote device machine is shared between runs: reserve the device with a lease.
+    ...(remote ? { leaseBackend: opts.mobileOs === 'ios' ? 'ios-simulator' : 'android-instance' } : {}),
+    deviceKey: opts.deviceRef,
+    clientId: opts.clientId ?? hostname(),
+    runId: opts.runId ?? opts.session ?? 'itest-mobile',
+    tenant: opts.tenant ?? 'itest',
   });
-  if (opts.appPath && typeof raw.installApp === 'function') {
-    await raw.installApp({ path: opts.appPath });
-  }
-  if (typeof raw.openApp === 'function') {
-    await raw.openApp({ bundleId: opts.bundleId, launchArgs: opts.launchArgs ?? [] });
-  }
-  return raw as AgentDeviceSession;
+  if (opts.appPath) await adapter.installApp(opts.appPath);
+  await adapter.openApp(opts.bundleId, opts.launchArgs);
+  return { deviceId: opts.deviceRef, client: adapter };
 }

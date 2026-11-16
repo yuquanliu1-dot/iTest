@@ -14,6 +14,10 @@ const SaveBody = z.object({
   appBundleId: z.string().max(256).nullable().optional(),
   appPath: z.string().nullable().optional(),
   launchArgs: z.array(z.string()).max(50).optional(),
+  /** Remote device machine endpoint (agent-device proxy URL); null = local mode. */
+  remoteEndpoint: z.string().url().max(500).nullable().optional(),
+  /** Daemon auth token: plaintext in, masked out by the service. */
+  remoteAuthToken: z.string().max(500).nullable().optional(),
 });
 
 deviceTargetsRoute.get('/projects/:projectId/device-targets', async (req, res) => {

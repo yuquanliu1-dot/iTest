@@ -722,6 +722,11 @@ export const deviceTargets = pgTable('device_targets', {
   appBundleId: varchar('app_bundle_id', { length: 256 }),
   appPath: text('app_path'),
   launchArgs: jsonb('launch_args').$type<string[]>().notNull().default([]),
+  /** Remote device machine endpoint (agent-device proxy URL, e.g. http://10.0.0.5:4310).
+   *  null = local mode: the api drives a device on its own host. */
+  remoteEndpoint: text('remote_endpoint'),
+  /** Daemon auth token ciphertext: AES-256-GCM triple (isomorphic to environment_objects payload.secret). */
+  remoteAuthToken: jsonb('remote_auth_token').$type<{ c: string; i: string; t: string }>(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (t) => ({

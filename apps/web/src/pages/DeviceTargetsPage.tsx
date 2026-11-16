@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { localizeApiError } from '../i18n';
 import { useNavigate, useParams } from 'react-router-dom';
@@ -14,7 +14,17 @@ import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle } from '
 import { useUIStore } from '../stores/ui';
 import { fullDateTime } from '../lib/format';
 
-type Draft = Omit<DeviceTarget, 'id' | 'projectId' | 'createdAt' | 'updatedAt'>;
+type Draft = {
+  name: string;
+  mobileOs: 'ios' | 'android';
+  deviceRef: string;
+  appBundleId: string;
+  appPath: string;
+  launchArgs: string[];
+  remoteEndpoint: string;
+  /** Plaintext token input: empty means "keep the stored token" (the masked placeholder is never preloaded). */
+  remoteAuthToken: string;
+};
 
 const emptyDraft: Draft = {
   name: '',
@@ -23,6 +33,8 @@ const emptyDraft: Draft = {
   appBundleId: '',
   appPath: '',
   launchArgs: [],
+  remoteEndpoint: '',
+  remoteAuthToken: '',
 };
 
 export default function DeviceTargetsPage() {
@@ -39,6 +51,11 @@ export default function DeviceTargetsPage() {
   const [draft, setDraft] = useState<Draft | null>(null);
   const [editingId, setEditingId] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<DeviceTarget | null>(null);
+  // The stored token comes back masked, so the dialog only knows whether one exists.
+  const editingTargetHasToken = useMemo(
+    () => (editingId ? (list?.find((x) => x.id === editingId)?.hasRemoteAuthToken ?? false) : false),
+    [editingId, list],
+  );
 
   const save = useMutation({
     mutationFn: async (d: Draft) => {
@@ -49,6 +66,8 @@ export default function DeviceTargetsPage() {
         appBundleId: d.appBundleId?.trim() || null,
         appPath: d.appPath?.trim() || null,
         launchArgs: d.launchArgs,
+        remoteEndpoint: d.remoteEndpoint?.trim() || null,
+        remoteAuthToken: d.remoteAuthToken?.trim() || null,
       };
       return editingId
         ? api.deviceTargets.update(projectId!, editingId, body)
@@ -82,6 +101,9 @@ export default function DeviceTargetsPage() {
       appBundleId: t.appBundleId ?? '',
       appPath: t.appPath ?? '',
       launchArgs: t.launchArgs ?? [],
+      remoteEndpoint: t.remoteEndpoint ?? '',
+      // The stored token comes back masked: never preload it, an empty field means "keep it".
+      remoteAuthToken: '',
     });
   };
 
@@ -115,6 +137,11 @@ export default function DeviceTargetsPage() {
                   <div className="text-[11px] font-mono" style={{ color: 'var(--muted-foreground)' }}>
                     {target.mobileOs} · {target.deviceRef}{target.appBundleId ? ` · ${target.appBundleId}` : ''}
                   </div>
+                  {target.remoteEndpoint && (
+                    <div className="text-[11px] font-mono" style={{ color: 'var(--muted-foreground)' }}>
+                      {t('device:remoteBadge')}: {target.remoteEndpoint}
+                    </div>
+                  )}
                 </div>
                 <span className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>{fullDateTime(target.updatedAt)}</span>
                 <IconButton icon="pencil" title={t('device:edit')} onClick={() => onEdit(target)} />
@@ -159,6 +186,24 @@ export default function DeviceTargetsPage() {
                 value={draft.appPath ?? ''}
                 onChange={(e) => setDraft({ ...draft, appPath: e.target.value })}
               />
+              <Input
+                label={t('device:remoteEndpointLabel')}
+                value={draft.remoteEndpoint}
+                onChange={(e) => setDraft({ ...draft, remoteEndpoint: e.target.value })}
+                placeholder="http://device-host:4310"
+              />
+              <div className="flex flex-col gap-1">
+                <Input
+                  label={t('device:remoteTokenLabel')}
+                  type="password"
+                  value={draft.remoteAuthToken}
+                  onChange={(e) => setDraft({ ...draft, remoteAuthToken: e.target.value })}
+                  placeholder={editingId && editingTargetHasToken ? t('device:remoteTokenKeep') : ''}
+                />
+                <span className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
+                  {t('device:remoteTokenHint')}
+                </span>
+              </div>
             </div>
             <DialogFooter>
               <Button variant="ghost" onClick={() => setDraft(null)}>{t('common:cancel')}</Button>

@@ -25,6 +25,8 @@ const Actions = z.object({
   appBundleId: z.string().max(256).nullable().optional(),
   appPath: z.string().max(4000).nullable().optional(),
   launchArgs: z.array(z.string()).optional(),
+  remoteEndpoint: z.string().url().max(500).nullable().optional(),
+  remoteAuthToken: z.string().max(500).nullable().optional(),
 });
 
 export function buildDevicesTools(ctx: SpaceToolsContext): ToolExecutor[] {
@@ -32,7 +34,7 @@ export function buildDevicesTools(ctx: SpaceToolsContext): ToolExecutor[] {
     {
       name: 'manage_devices',
       description:
-        '设备目标管理(移动用例的绑定对象)。action=list(项目设备目标全集)| get(deviceTargetId)| upsert(缺 deviceTargetId=新建需 name/mobileOs/deviceRef,实时落库;带 deviceTargetId=更新,需用户确认)| delete(deviceTargetId,需用户确认,绑定的移动用例自动解绑)。Web 用例不需要设备目标;仅移动用例(mobileDeviceTargetId)引用。',
+        '设备目标管理(移动用例的绑定对象)。action=list(项目设备目标全集)| get(deviceTargetId)| upsert(缺 deviceTargetId=新建需 name/mobileOs/deviceRef,实时落库;带 deviceTargetId=更新,需用户确认)| delete(deviceTargetId,需用户确认,绑定的移动用例自动解绑)。Web 用例不需要设备目标;仅移动用例(mobileDeviceTargetId)引用。remoteEndpoint=远程设备机地址(agent-device proxy,如 http://10.0.0.5:4310),留空表示模拟器就在本机;remoteAuthToken=设备机鉴权 token,配置 remoteEndpoint 时必填,加密存储且读回时是掩码值。',
       parameters: Type.Object({
         action: Type.Union([Type.Literal('list'), Type.Literal('get'), Type.Literal('upsert'), Type.Literal('delete')]),
         deviceTargetId: Type.Optional(Type.String()),
@@ -42,6 +44,8 @@ export function buildDevicesTools(ctx: SpaceToolsContext): ToolExecutor[] {
         appBundleId: Type.Optional(Type.Union([Type.String(), Type.Null()])),
         appPath: Type.Optional(Type.Union([Type.String(), Type.Null()])),
         launchArgs: Type.Optional(Type.Array(Type.String())),
+        remoteEndpoint: Type.Optional(Type.Union([Type.String(), Type.Null()])),
+        remoteAuthToken: Type.Optional(Type.Union([Type.String(), Type.Null()])),
       }),
       promptGuidelines: [
         '创建前先 list 确认是否已存在同名设备目标(项目内 name 唯一,重名返回 409)。',
@@ -86,13 +90,22 @@ export function buildDevicesTools(ctx: SpaceToolsContext): ToolExecutor[] {
                 appBundleId: v.appBundleId ?? null,
                 appPath: v.appPath ?? null,
                 launchArgs: v.launchArgs ?? [],
+                remoteEndpoint: v.remoteEndpoint ?? null,
+                remoteAuthToken: v.remoteAuthToken ?? null,
               };
               if (v.deviceTargetId) {
                 const pid = await resolveDeviceTargetProjectId(v.deviceTargetId);
                 if (pid !== ctx.projectId) return { ok: false, error: '设备目标不存在或不属于当前项目' };
                 const before = await svc.getDeviceTarget(v.deviceTargetId);
                 if (!before) return { ok: false, error: '设备目标不存在或不属于当前项目' };
-                const diff = diffText(before, { ...before, ...body });
+                // The diff card is shown to the user: the token is previewed as the masked
+                // placeholder, never in plaintext.
+                const diff = diffText(before, {
+                  ...before,
+                  ...body,
+                  remoteAuthToken: body.remoteAuthToken ? svc.TOKEN_MASK : before.remoteAuthToken,
+                  hasRemoteAuthToken: body.remoteAuthToken ? true : before.hasRemoteAuthToken,
+                });
                 const approved = await requestConfirmation(
                   {
                     threadId: ctx.threadId, toolName: 'manage_devices', action: 'upsert',
