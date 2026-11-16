@@ -207,8 +207,10 @@ desktopRef = caseRow.desktopServiceRef ?? null
 原 `POST /execution-nodes/:id/probe` 迁到环境对象上：
 
 ```
-POST /api/environments/:environmentId/objects/:objectId/probe   （仅 desktop 类型）
+POST /api/environment-objects/:objectId/probe   （仅 desktop 类型）
 ```
+
+路径与既有对象路由族（`PATCH /api/environment-objects/:id`、`DELETE /api/environment-objects/:id`）保持一致，权限用 `assertEnvironmentVisible(object.environmentId)` 判定。
 
 实现复用 `executionNodes.service.ts` 的 CDP 探测逻辑（`connectOverCDP` + 取首个 context 的窗口列表），返回 `{ ok, windows[] }`；停用对象返回 409。
 
