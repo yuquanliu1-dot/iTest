@@ -56,3 +56,49 @@ describe('StepEditDrawer assertion passthrough', () => {
     expect(onSave.mock.calls[0]![0].compiled).toEqual([]);
   });
 });
+
+/** runCommand form: the saved action must carry the command text, the ssh ref, the timeout, the assertion and the saveAs block. */
+describe('StepEditDrawer runCommand', () => {
+  it('编辑命令、保存变量与断言后，onSave 拿到完整映射', () => {
+    const { onSave } = renderDrawer({
+      action: { kind: 'runCommand', sshRef: '', command: 'echo hi', timeoutMs: 15000 },
+      source: 'manual',
+      instruction: '在主机上跑一条命令',
+      compiled: [{ kind: 'runCommand', sshRef: '', command: 'echo hi', timeoutMs: 15000 }],
+    });
+
+    fireEvent.change(screen.getByPlaceholderText('tail -n 200 /var/log/app.log | grep -i timeout'), {
+      target: { value: 'tail -n 200 /var/log/app.log' },
+    });
+    fireEvent.change(screen.getByPlaceholderText('变量名'), { target: { value: 'logText' } });
+    fireEvent.change(screen.getByPlaceholderText('正则（留空取整段输出）'), { target: { value: 'timeout' } });
+    fireEvent.click(screen.getByRole('button', { name: '+ 附加断言' }));
+    fireEvent.change(screen.getByPlaceholderText('期望文本'), { target: { value: 'timeout' } });
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    expect(onSave.mock.calls[0]![0].action).toMatchObject({
+      kind: 'runCommand',
+      command: 'tail -n 200 /var/log/app.log',
+      timeoutMs: 15000,
+      saveAs: { varName: 'logText', from: 'stdout', pattern: 'timeout', group: 1 },
+      assertion: { match: 'contains', expected: 'timeout' },
+    });
+  });
+
+  it('留空的断言与变量名不会写进 action', () => {
+    const { onSave } = renderDrawer({
+      action: { kind: 'runCommand', command: 'echo hi', timeoutMs: 15000 },
+      source: 'manual',
+      instruction: '',
+      compiled: [{ kind: 'runCommand', command: 'echo hi', timeoutMs: 15000 }],
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    expect(onSave).toHaveBeenCalledTimes(1);
+    const action = onSave.mock.calls[0]![0].action as Record<string, unknown>;
+    expect(action.command).toBe('echo hi');
+    expect(action.assertion).toBeUndefined();
+    expect(action.saveAs).toBeUndefined();
+    expect(action.sshRef).toBeUndefined();
+  });
+});

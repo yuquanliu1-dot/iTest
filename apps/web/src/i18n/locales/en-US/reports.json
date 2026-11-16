@@ -156,6 +156,13 @@
     "summary": "syslog: {{protocol}} {{host}}:{{port}} sent ({{ms}}ms)",
     "meta": "facility.severity: {{facility}}.{{severity}} · {{bytes}} bytes"
   },
+  "command": {
+    "summary": "Command on {{host}} exited {{exitCode}} ({{ms}}ms)",
+    "commandText": "Command",
+    "stdout": "stdout",
+    "stderr": "stderr",
+    "extractVar": "Extracted variable"
+  },
   "assertion": {
     "hit": "✓ matched",
     "miss": "✕ not matched",

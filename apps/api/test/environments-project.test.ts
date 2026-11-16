@@ -171,17 +171,17 @@ describe('test-db mysql 方言', () => {
   });
 });
 
-describe('POST /environments/test-syslog', () => {
+describe('POST /environments/test-ssh', () => {
   it('缺 host → 400', async () => {
-    const r = await request(app).post('/api/environments/test-syslog').send({
-      user: 'u', filePath: '/var/log/syslog', authType: 'password', password: 'x',
+    const r = await request(app).post('/api/environments/test-ssh').send({
+      user: 'u', authType: 'password', password: 'x',
     });
     expect(r.status).toBe(400);
   });
 
   it('objectId 不存在 → 404', async () => {
-    const r = await request(app).post('/api/environments/test-syslog').send({
-      host: 'h', user: 'u', filePath: '/var/log/syslog', authType: 'key',
+    const r = await request(app).post('/api/environments/test-ssh').send({
+      host: 'h', user: 'u', authType: 'key',
       objectId: '00000000-0000-4000-8000-000000000000',
     });
     expect(r.status).toBe(404);

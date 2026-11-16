@@ -67,6 +67,37 @@ describe('buildVariableReport', () => {
   });
 });
 
+describe('runCommand 变量', () => {
+  const cmd = (command: string, saveAs?: { varName: string; from: 'stdout' | 'stderr'; pattern?: string }): StepAction => ({
+    kind: 'runCommand',
+    command,
+    timeoutMs: 15000,
+    ...(saveAs ? { saveAs } : {}),
+  });
+
+  it('saveAs.varName 是变量定义点（后续步骤引用不算 undefined）', () => {
+    const report = buildVariableReport([
+      cmd('echo hi', { varName: 'token', from: 'stdout' }),
+      fillAction('{{token}}'),
+    ]);
+    expect(report.undefined).toEqual([]);
+    expect(report.forwardRefs).toEqual([]);
+  });
+
+  it('命令文本里的 {{变量}} 参与引用判定', () => {
+    const report = buildVariableReport([cmd('grep {{orderNo}} /var/log/app.log')]);
+    expect(report.undefined).toEqual([{ stepOrder: 0, field: 'runCommand.command', name: 'orderNo' }]);
+  });
+
+  it('saveAs 正则非法 → regexIssues', () => {
+    const report = buildVariableReport([
+      cmd('echo hi', { varName: 'token', from: 'stdout', pattern: '(a+)+' }),
+    ]);
+    expect(report.regexIssues).toHaveLength(1);
+    expect(report.regexIssues[0]!.stepOrder).toBe(0);
+  });
+});
+
 describe('initialVars（数据集列作为初始变量）', () => {
   it('初始变量不报 undefined/forwardRefs', () => {
     const report = buildVariableReport([ex('token'), fillAction('{{username}}'), fillAction('{{token}}')], ['username']);

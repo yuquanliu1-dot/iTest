@@ -39,6 +39,13 @@ const HUMAN: Record<FailureReason, string> = {
   SyslogFileMissing: 'syslog 日志文件不可访问',
   SyslogTimeout: '读取 syslog 超时',
   LogAssertionFailed: '日志断言未命中',
+  /** 2026-11-16: generic SSH host object + runCommand step (replaces the syslog object / observeLog step) */
+  EnvSshMissing: '当前环境未配置 SSH 主机连接',
+  SshConnectFailed: '连接 SSH 主机失败',
+  SshAuthFailed: 'SSH 主机鉴权失败',
+  SshTimeout: 'SSH 命令执行超时',
+  SshCommandFailed: 'SSH 命令执行失败',
+  SshAssertionFailed: 'SSH 命令输出断言未命中',
   HttpRequestError: 'HTTP 请求失败（网络错误或无法读取响应）',
   HttpRequestTimeout: 'HTTP 请求超时',
   HttpRequestAssertionFailed: 'HTTP 断言未命中（状态码或响应体不匹配）',
@@ -104,6 +111,12 @@ export function classify(err: unknown, ctx: ClassifyCtx = {}): ClassifiedFailure
   if (e?.name === 'SyslogFileMissing') return { reason: 'SyslogFileMissing', humanMessage: HUMAN.SyslogFileMissing };
   if (e?.name === 'SyslogTimeout') return { reason: 'SyslogTimeout', humanMessage: HUMAN.SyslogTimeout };
   if (e?.name === 'LogAssertionFailed') return { reason: 'LogAssertionFailed', humanMessage: HUMAN.LogAssertionFailed };
+  if (e?.name === 'EnvSshMissing') return { reason: 'EnvSshMissing', humanMessage: HUMAN.EnvSshMissing };
+  if (e?.name === 'SshConnectFailed') return { reason: 'SshConnectFailed', humanMessage: HUMAN.SshConnectFailed };
+  if (e?.name === 'SshAuthFailed') return { reason: 'SshAuthFailed', humanMessage: HUMAN.SshAuthFailed };
+  if (e?.name === 'SshTimeout') return { reason: 'SshTimeout', humanMessage: HUMAN.SshTimeout };
+  if (e?.name === 'SshCommandFailed') return { reason: 'SshCommandFailed', humanMessage: HUMAN.SshCommandFailed };
+  if (e?.name === 'SshAssertionFailed') return { reason: 'SshAssertionFailed', humanMessage: HUMAN.SshAssertionFailed };
   if (e?.name === 'HttpRequestError') return { reason: 'HttpRequestError', humanMessage: HUMAN.HttpRequestError };
   if (e?.name === 'HttpRequestTimeout') return { reason: 'HttpRequestTimeout', humanMessage: HUMAN.HttpRequestTimeout };
   if (e?.name === 'HttpRequestAssertionFailed') return { reason: 'HttpRequestAssertionFailed', humanMessage: HUMAN.HttpRequestAssertionFailed };

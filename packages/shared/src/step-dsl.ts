@@ -226,6 +226,32 @@ export const ObserveLogAction = z.object({
 });
 export type ObserveLogAction = z.infer<typeof ObserveLogAction>;
 
+/** 2026-11-16: runCommand step — run one command over SSH on the environment's SSH host object.
+ *  Replaces the narrow observeLog step: how much to read / which keywords to filter is now the user's own command
+ *  (e.g. `tail -n 200 /var/log/app.log | grep -i timeout`), the platform only connects, runs, and judges the output. */
+export const RunCommandAction = z.object({
+  kind: z.literal('runCommand'),
+  /** The environment ssh object's label; omitted = the environment's default ssh object. */
+  sshRef: z.string().min(1).max(64).optional(),
+  /** The command to run on the host (supports {{var}} substitution; the rest is passed through verbatim). */
+  command: z.string().min(1).max(4000),
+  timeoutMs: z.number().int().min(1000).max(300000).default(15000),
+  /** Assertion on stdout (exit code 0 alone means "the command succeeded"). */
+  assertion: z.object({
+    match: DbAssertionMatch.default('contains'),
+    expected: z.string().max(2000),
+  }).optional(),
+  /** Save the output as a variable for later steps ({{var}} substitution). */
+  saveAs: z.object({
+    varName: z.string().min(1).max(64),
+    from: z.enum(['stdout', 'stderr']).default('stdout'),
+    /** Optional regex: capture group `group` (default 1); without a pattern the whole trimmed output is stored. */
+    pattern: z.string().max(500).optional(),
+    group: z.number().int().min(0).max(9).optional(),
+  }).optional(),
+});
+export type RunCommandAction = z.infer<typeof RunCommandAction>;
+
 export const HttpMethod = z.enum(['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'HEAD', 'OPTIONS']);
 export type HttpMethod = z.infer<typeof HttpMethod>;
 
@@ -377,6 +403,7 @@ export type StepAction =
   | z.infer<typeof AssertJsonAction>
   | z.infer<typeof ExtractAction>
   | z.infer<typeof ObserveLogAction>
+  | z.infer<typeof RunCommandAction>
   | z.infer<typeof HttpRequestAction>
   | z.infer<typeof SendSyslogAction>
   | z.infer<typeof SqlAction>
@@ -409,6 +436,7 @@ export const StepAction: z.ZodType<StepAction> = z.discriminatedUnion('kind', [
   AssertJsonAction,
   ExtractAction,
   ObserveLogAction,
+  RunCommandAction,
   HttpRequestAction,
   SendSyslogAction,
   SqlAction,

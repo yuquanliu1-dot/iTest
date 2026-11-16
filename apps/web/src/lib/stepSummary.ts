@@ -155,6 +155,15 @@ function actionSummary(a: KnownAction, t: TFunction): string {
       const ref = str(a.syslogRef);
       return ref ? t('cases:stepSummary.act.observeLogWithRef', { ref, base }) : base;
     }
+    case 'runCommand': {
+      const saveAs = a.saveAs as { varName?: unknown } | undefined;
+      const arrow = saveAs && typeof saveAs.varName === 'string' && saveAs.varName ? ` → {{${saveAs.varName}}}` : '';
+      const oneLine = String(a.command ?? '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      return t('cases:stepSummary.act.runCommand', {
+        command: oneLine,
+        arrow,
+      });
+    }
     case 'httpRequest': {
       const saveAs = a.saveAs as { varName?: unknown } | undefined;
       const arrow = saveAs && typeof saveAs.varName === 'string' && saveAs.varName ? ` → {{${saveAs.varName}}}` : '';
@@ -249,6 +258,18 @@ function describeAction(a: KnownAction, t: TFunction): string[] {
     push('cases:stepSummary.fieldSyslogTarget', `${str(a.protocol) === 'tcp' ? 'TCP' : 'UDP'} ${str(a.host)}:${a.port == null ? '514' : String(a.port)}`);
     push('cases:stepSummary.fieldSyslogPri', `${str(a.facility) || 'user'}.${str(a.severity) || 'info'}`);
     push('cases:stepSummary.fieldSyslogMessage', clip(str(a.message), 200));
+  }
+  if (a.kind === 'runCommand') {
+    push('cases:stepSummary.fieldCommandHost', str(a.sshRef));
+    push('cases:stepSummary.fieldCommand', clip(str(a.command), 200));
+    const saveAs = a.saveAs as { varName?: unknown; from?: unknown; pattern?: unknown } | undefined;
+    if (saveAs) {
+      push('cases:stepSummary.fieldExtractVar', `{{${str(saveAs.varName)}}} ← ${str(saveAs.from) === 'stderr' ? 'stderr' : 'stdout'}${saveAs.pattern ? ` / ${str(saveAs.pattern)}` : ''}`);
+    }
+    const assertion = a.assertion as { match?: unknown; expected?: unknown } | undefined;
+    if (assertion && assertion.expected !== undefined) {
+      push('cases:stepSummary.fieldAssertEquals', `${t(matchLabelKey(assertion as KnownAction) || 'cases:matchContains')}「${clip(str(assertion.expected), 60)}」`);
+    }
   }
   return lines;
 }

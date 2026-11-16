@@ -30,7 +30,7 @@ interface EnvFormState {
 }
 const EMPTY_ENV_FORM: EnvFormState = { open: false, mode: 'create', id: null, name: '' };
 
-type ObjType = 'db' | 'syslog' | 'web';
+type ObjType = 'db' | 'ssh' | 'web';
 interface ObjFormState {
   open: boolean;
   envId: string;
@@ -39,7 +39,7 @@ interface ObjFormState {
   /** null → new object */
   object: EnvironmentObject | null;
   dbType: 'postgres' | 'mysql' | 'gauss100';
-  syslogAuth: 'key' | 'password';
+  sshAuth: 'key' | 'password';
   host: string;
   port: string;
   dbName: string;
@@ -55,7 +55,7 @@ interface ObjFormState {
 }
 const EMPTY_OBJ_FORM: ObjFormState = {
   open: false, envId: '', envName: '', objectType: 'db', object: null,
-  dbType: 'postgres', syslogAuth: 'key',
+  dbType: 'postgres', sshAuth: 'key',
   host: '', port: '', dbName: '', user: '', password: '', sshPort: '22', filePath: '', privateKey: '',
   loginUrl: '',
   webName: '', webScheme: 'http',
@@ -73,15 +73,14 @@ function dbFormConn(f: ObjFormState) {
   };
 }
 
-/** syslog form → connection params: save payload and "test connection" share the same mapping. Empty credentials are not sent (backend keeps the old ciphertext). */
-function syslogFormConn(f: ObjFormState) {
+/** SSH host form → connection params: save payload and "test connection" share the same mapping. Empty credentials are not sent (backend keeps the old ciphertext). */
+function sshFormConn(f: ObjFormState) {
   return {
     host: f.host.trim(),
     user: f.user.trim(),
     ...(f.sshPort.trim() ? { sshPort: Number(f.sshPort) } : {}),
-    filePath: f.filePath.trim(),
-    authType: f.syslogAuth,
-    ...(f.syslogAuth === 'password'
+    authType: f.sshAuth,
+    ...(f.sshAuth === 'password'
       ? (f.password ? { password: f.password } : {})
       : (f.privateKey ? { privateKey: f.privateKey } : {})),
   };
@@ -104,7 +103,11 @@ function buildObjectPayload(f: ObjFormState): Record<string, unknown> {
       ...(f.password ? { password: f.password } : {}),
     };
   }
-  return syslogFormConn(f);
+  return {
+    ...sshFormConn(f),
+    // Legacy log file path (no input anymore): preserved as-is so editing an unrelated field doesn't break a legacy observeLog case
+    ...(f.filePath.trim() ? { filePath: f.filePath.trim() } : {}),
+  };
 }
 
 function objectSummary(o: EnvironmentObject): string {
@@ -115,7 +118,7 @@ function objectSummary(o: EnvironmentObject): string {
   if (o.objectType === 'web') {
     return [p.user ? `${p.user}@` : null, `${p.scheme}://${p.host}`, p.port != null ? String(p.port) : null].filter(Boolean).join(':');
   }
-  return [p.host, p.filePath].filter(Boolean).join(' · ');
+  return [p.host, p.user].filter(Boolean).join(' · ');
 }
 
 /** Whether the object has access credentials configured: go by the backend's hasSecret flag (no longer rely on reverse-parsing the masked secret). */
@@ -223,7 +226,7 @@ export default function EnvironmentsPage() {
       if (objForm.objectType === 'db') {
         return api.environments.testDb({ objectId: objForm.object?.id, ...dbFormConn(objForm) });
       }
-      return api.environments.testSyslog({ objectId: objForm.object?.id, ...syslogFormConn(objForm) });
+      return api.environments.testSsh({ objectId: objForm.object?.id, ...sshFormConn(objForm) });
     },
   });
 
@@ -240,13 +243,15 @@ export default function EnvironmentsPage() {
       // When dbType is missing, infer it from the url's jdbc prefix (same logic as the backend's resolveDbDialect):
       // legacy data has only jdbc:mysql:// with no dbType; backfilling it as postgres would push users to the wrong database type.
       dbType: resolveDbDialect(p),
-      syslogAuth: p.authType === 'password' ? 'password' : 'key',
+      sshAuth: p.authType === 'password' ? 'password' : 'key',
       host: String(p.host ?? ''),
       port: p.port != null ? String(p.port) : '',
       dbName: String(p.dbName ?? ''),
       user: String(p.user ?? ''),
       // Password/private key are never echoed back: submitting empty keeps the old ciphertext
       sshPort: p.sshPort != null ? String(p.sshPort) : '22',
+      // Legacy log file path (only carried by objects created for the retired observeLog step): kept as-is so
+      // editing an unrelated field does not break a legacy case; there is no input for it anymore.
       filePath: String(p.filePath ?? ''),
       loginUrl: String(p.loginUrl ?? ''),
       webName: String(p.name ?? ''),
@@ -351,7 +356,7 @@ export default function EnvironmentsPage() {
                         style={{ color: 'var(--muted-foreground)', flexShrink: 0 }}
                       />
                       <span className="text-[12px] font-medium" style={{ color: 'var(--muted-foreground)' }}>
-                        {o.objectType === 'db' ? t('environments:objTypes.db') : o.objectType === 'web' ? t('environments:objTypes.web') : 'syslog'}
+                        {o.objectType === 'db' ? t('environments:objTypes.db') : o.objectType === 'web' ? t('environments:objTypes.web') : t('environments:objTypes.ssh')}
                         {o.label ? ` · ${o.label}` : ''}
                       </span>
                       {o.isDefault && (
@@ -395,7 +400,7 @@ export default function EnvironmentsPage() {
                           icon="trash"
                           title={t('environments:deleteObj')}
                           tone="destructive"
-                          onClick={() => setConfirmObj({ id: o.id, label: `${o.objectType === 'db' ? t('environments:objTypes.db') : o.objectType === 'web' ? t('environments:objTypes.web') : 'syslog'}${o.label ? ` · ${o.label}` : ''}` })}
+                          onClick={() => setConfirmObj({ id: o.id, label: `${o.objectType === 'db' ? t('environments:objTypes.db') : o.objectType === 'web' ? t('environments:objTypes.web') : t('environments:objTypes.ssh')}${o.label ? ` · ${o.label}` : ''}` })}
                         />
                       </div>
                     </div>
@@ -412,12 +417,12 @@ export default function EnvironmentsPage() {
                     </button>
                     <button
                       type="button"
-                      onClick={() => openObjForm(env, 'syslog', null)}
+                      onClick={() => openObjForm(env, 'ssh', null)}
                       className="flex items-center gap-1.5 text-[12px]"
                       style={{ background: 'transparent', border: 'none', color: 'var(--primary)', cursor: 'pointer', padding: 0 }}
                     >
                       <Icon name="plus" size={12} />
-                      syslog
+                      {t('environments:objTypes.ssh')}
                     </button>
                     <button
                       type="button"
@@ -459,12 +464,12 @@ export default function EnvironmentsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Object (DB / syslog) edit dialog */}
+      {/* Object (DB / SSH host / web) edit dialog */}
       <Dialog open={objForm.open} onOpenChange={(open) => setObjForm((f) => ({ ...f, open }))}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {t(objForm.object ? 'environments:form.modeEdit' : 'environments:form.modeAdd')}{objForm.objectType === 'db' ? ` ${t('environments:objTypes.db')}` : objForm.objectType === 'web' ? ` ${t('environments:objTypes.web')}` : ' syslog'} · {objForm.envName}
+              {t(objForm.object ? 'environments:form.modeEdit' : 'environments:form.modeAdd')}{objForm.objectType === 'db' ? ` ${t('environments:objTypes.db')}` : objForm.objectType === 'web' ? ` ${t('environments:objTypes.web')}` : ` ${t('environments:objTypes.ssh')}`} · {objForm.envName}
             </DialogTitle>
           </DialogHeader>
           <div className="flex-1 min-h-0 px-5 py-4 overflow-y-auto flex flex-col gap-3">
@@ -558,21 +563,21 @@ export default function EnvironmentsPage() {
               </>
             ) : (
               <>
-                <Input label={t('environments:form.syslogHost')} value={objForm.host} onChange={(e) => setObjForm((f) => ({ ...f, host: e.target.value }))} placeholder="logs.example.com" />
-                <Input label={t('environments:form.syslogUser')} value={objForm.user} onChange={(e) => setObjForm((f) => ({ ...f, user: e.target.value }))} />
+                <Input label={t('environments:form.sshHost')} value={objForm.host} onChange={(e) => setObjForm((f) => ({ ...f, host: e.target.value }))} placeholder="logs.example.com" />
+                <Input label={t('environments:form.sshUser')} value={objForm.user} onChange={(e) => setObjForm((f) => ({ ...f, user: e.target.value }))} />
                 <Input label={t('environments:form.sshPort')} value={objForm.sshPort} onChange={(e) => setObjForm((f) => ({ ...f, sshPort: e.target.value }))} placeholder="22" />
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
                   <label style={{ fontSize: 12, fontWeight: 500, color: 'var(--muted-foreground)' }}>{t('environments:form.authTypeLabel')}</label>
                   <Segmented
-                    value={objForm.syslogAuth}
-                    onChange={(v) => setObjForm((f) => ({ ...f, syslogAuth: v }))}
+                    value={objForm.sshAuth}
+                    onChange={(v) => setObjForm((f) => ({ ...f, sshAuth: v }))}
                     options={[
                       { value: 'key', label: t('environments:form.sshPrivateKey') },
                       { value: 'password', label: t('environments:form.password') },
                     ]}
                   />
                 </div>
-                {objForm.syslogAuth === 'password' ? (
+                {objForm.sshAuth === 'password' ? (
                   <Input
                     label={t('environments:form.sshPassword')}
                     type="password"
@@ -592,7 +597,9 @@ export default function EnvironmentsPage() {
                     />
                   </div>
                 )}
-                <Input label={t('environments:form.syslogFilePath')} value={objForm.filePath} onChange={(e) => setObjForm((f) => ({ ...f, filePath: e.target.value }))} placeholder="/var/log/syslog" />
+                <p className="text-[11px] m-0" style={{ color: 'var(--muted-foreground)' }}>
+                  {t('environments:form.sshHelp')}
+                </p>
               </>
             )}
           </div>
@@ -606,7 +613,7 @@ export default function EnvironmentsPage() {
                     testConn.isPending ||
                     !objForm.host.trim() ||
                     !objForm.user.trim() ||
-                    (objForm.objectType === 'db' ? !objForm.dbName.trim() : !objForm.filePath.trim())
+                    (objForm.objectType === 'db' ? !objForm.dbName.trim() : false)
                   }
                   onClick={() => testConn.mutate()}
                 >

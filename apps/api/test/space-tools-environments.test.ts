@@ -106,18 +106,18 @@ describe('manage_environments 工具', () => {
     expect((missing as { error: string }).error).toContain('先');
 
     events.length = 0;
-    const pending = await tool.execute({ action: 'set_secret', environmentId: envId, objectType: 'syslog', label: '默认', value: 'k' });
-    // syslog object doesn't exist → no confirmation, direct error
+    const pending = await tool.execute({ action: 'set_secret', environmentId: envId, objectType: 'ssh', label: '默认', value: 'k' });
+    // ssh object doesn't exist → no confirmation, direct error
     expect(pending).toMatchObject({ ok: false });
     expect(events.find((e) => e.type === 'confirm_request')).toBeUndefined();
 
-    await tool.execute({ action: 'upsert', environmentId: envId, objects: [{ objectType: 'syslog', payload: { host: 's', filePath: '/var/log/syslog', authType: 'password' } }] });
+    await tool.execute({ action: 'upsert', environmentId: envId, objects: [{ objectType: 'ssh', payload: { host: 's', user: 'u', authType: 'password' } }] });
     events.length = 0;
-    const p2 = tool.execute({ action: 'set_secret', environmentId: envId, objectType: 'syslog', value: 'SYS-KEY' });
+    const p2 = tool.execute({ action: 'set_secret', environmentId: envId, objectType: 'ssh', value: 'SYS-KEY' });
     resolveConfirmation(await untilConfirm(events), false);
     expect(await p2).toMatchObject({ ok: false, error: '用户取消了该操作' });
     const raw = (await pool.query(
-      `SELECT o.payload FROM environment_objects o JOIN test_environments e ON e.id=o.environment_id WHERE e.id=$1 AND o.object_type='syslog'`, [envId],
+      `SELECT o.payload FROM environment_objects o JOIN test_environments e ON e.id=o.environment_id WHERE e.id=$1 AND o.object_type='ssh'`, [envId],
     )).rows[0]!.payload as { secret?: unknown };
     expect(raw.secret).toBeUndefined();
   }, 30_000);

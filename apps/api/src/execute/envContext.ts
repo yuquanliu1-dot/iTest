@@ -121,20 +121,21 @@ export function createQueryPool(cfg: {
   };
 }
 
-export interface SyslogCtx {
+export interface SshCtx {
   host: string;
   port: number;
   user: string;
-  filePath: string;
+  /** Legacy log file path: only carried by objects created for the retired observeLog step; a plain SSH host has none. */
+  filePath?: string;
   authType: 'key' | 'password';
   privateKey?: Buffer;
   password?: string;
 }
 
-/** A fully configured syslog object (the label is the runtime ref; `(envId,'syslog',label)` uniqueness is already guaranteed at the service layer). */
-export interface SyslogEntry {
+/** A fully configured SSH host object (the label is the runtime ref; `(envId,'ssh',label)` uniqueness is already guaranteed at the service layer). */
+export interface SshEntry {
   label: string;
-  ctx: SyslogCtx;
+  ctx: SshCtx;
   isDefault: boolean;
 }
 
@@ -178,11 +179,11 @@ export interface EnvCtx {
   resolveDb(ref?: string | null): DbEntry | null;
   /** Lazily built + cached connection pool; miss → EnvDbMissing (the message names the ref). Same-name calls return the same pool. */
   resolveDbPool(ref?: string | null): Promise<QueryPool>;
-  /** All fully configured syslog objects (the label is the ref). */
-  syslogs: SyslogEntry[];
+  /** All fully configured SSH host objects (the label is the ref). */
+  sshHosts: SshEntry[];
   /** By ref; empty ref → the complete default entry (default missing or incomplete → null); miss → null (never silently falling back to the default). */
-  resolveSyslog(ref?: string | null): SyslogCtx | null;
-  syslog?: SyslogCtx;
+  resolveSsh(ref?: string | null): SshCtx | null;
+  ssh?: SshCtx;
   login?: LoginCtx;
   /** Each named web service's own login credentials (only those with user+secret configured); unnamed objects never enter this map. */
   logins: WebLogins;
@@ -215,10 +216,11 @@ interface DbPayload {
   user?: string | null;
   secret?: { c?: string | null; i?: string | null; t?: string | null } | null;
 }
-interface SyslogPayload {
+interface SshPayload {
   host?: string | null;
   user?: string | null;
   sshPort?: number | null;
+  /** Legacy log file path (observeLog only); a plain SSH host carries none. */
   filePath?: string | null;
   /** Defaults to key (PEM private key) (legacy-data compatibility). */
   authType?: 'key' | 'password';
@@ -292,7 +294,11 @@ export async function resolveEnv(
     throw new EnvProjectMismatch();
   }
 
-  const objects = await db.select().from(environmentObjects).where(eq(environmentObjects.environmentId, envId));
+  // The SSH host object type was renamed 'syslog' → 'ssh' (2026-11-16). Legacy rows are normalized on read so a
+  // database that hasn't been backfilled yet (dev, or a rollback window) still resolves; the startup backfill
+  // (db/backfillSshObjects.ts) rewrites the stored type for good.
+  const objects = (await db.select().from(environmentObjects).where(eq(environmentObjects.environmentId, envId)))
+    .map((o) => (o.objectType === 'syslog' ? { ...o, objectType: 'ssh' } : o));
   const pick = (type: string) =>
     objects.find((o) => o.objectType === type && o.isDefault) ?? objects.find((o) => o.objectType === type);
 
@@ -358,40 +364,41 @@ export async function resolveEnv(
     return poolFor(entry);
   };
 
-  // syslog objects: collect every fully configured entry with the label as ref; the default entry additionally hangs on the legacy field syslog.
-  const syslogs: SyslogEntry[] = [];
+  // SSH host objects: collect every fully configured entry with the label as ref; the default entry additionally hangs on the legacy field ssh.
+  // Completeness = host + user + credentials; filePath is NOT required (it only existed for the retired observeLog step).
+  const sshHosts: SshEntry[] = [];
   // Same as db: default selection selects first then validates completeness; incomplete is judged dead (no fallback).
-  const defaultSyslogLabel: string | null = (() => {
-    const obj = pick('syslog');
+  const defaultSshLabel: string | null = (() => {
+    const obj = pick('ssh');
     if (!obj) return null;
-    const p = (obj.payload ?? {}) as SyslogPayload;
-    if (!p.host || !p.user || !p.filePath || !p.secret?.c || !p.secret?.i || !p.secret?.t) return null;
+    const p = (obj.payload ?? {}) as SshPayload;
+    if (!p.host || !p.user || !p.secret?.c || !p.secret?.i || !p.secret?.t) return null;
     return obj.label;
   })();
-  for (const o of objects.filter((x) => x.objectType === 'syslog')) {
-    const p = (o.payload ?? {}) as SyslogPayload;
-    if (!p.host || !p.user || !p.filePath || !p.secret?.c || !p.secret?.i || !p.secret?.t) continue;
-    const authType: SyslogCtx['authType'] = p.authType === 'password' ? 'password' : 'key';
+  for (const o of objects.filter((x) => x.objectType === 'ssh')) {
+    const p = (o.payload ?? {}) as SshPayload;
+    if (!p.host || !p.user || !p.secret?.c || !p.secret?.i || !p.secret?.t) continue;
+    const authType: SshCtx['authType'] = p.authType === 'password' ? 'password' : 'key';
     const secret = safeDecrypt(p.secret);
-    syslogs.push({
+    sshHosts.push({
       label: o.label,
       isDefault: o.isDefault,
       ctx: {
         host: p.host,
         port: p.sshPort ?? 22,
         user: p.user,
-        filePath: p.filePath,
+        ...(p.filePath ? { filePath: p.filePath } : {}),
         authType,
         ...(authType === 'password' ? { password: secret } : { privateKey: Buffer.from(secret) }),
       },
     });
   }
-  const resolveSyslogEntry = (ref?: string | null): SyslogEntry | null => {
-    if (ref) return syslogs.find((s) => s.label === ref) ?? null;
-    if (defaultSyslogLabel === null) return null;
-    return syslogs.find((s) => s.label === defaultSyslogLabel) ?? null;
+  const resolveSshEntry = (ref?: string | null): SshEntry | null => {
+    if (ref) return sshHosts.find((s) => s.label === ref) ?? null;
+    if (defaultSshLabel === null) return null;
+    return sshHosts.find((s) => s.label === defaultSshLabel) ?? null;
   };
-  const syslogCfg = resolveSyslogEntry()?.ctx;
+  const sshCfg = resolveSshEntry()?.ctx;
 
   // Collect each named web's own embedded credentials (payload.user + secret); unnamed objects don't enter the map (not referable).
   const logins: WebLogins = new Map();
@@ -461,9 +468,9 @@ export async function resolveEnv(
       if (!d) return undefined;
       return poolFor(d);
     },
-    syslog: syslogCfg,
-    syslogs,
-    resolveSyslog: (ref?: string | null) => resolveSyslogEntry(ref)?.ctx ?? null,
+    ssh: sshCfg,
+    sshHosts,
+    resolveSsh: (ref?: string | null) => resolveSshEntry(ref)?.ctx ?? null,
     login: loginCfg,
     logins,
     resolveLogin: (ref?: string | null) => {

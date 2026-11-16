@@ -33,10 +33,10 @@ const RESULT_RE = /成功|失败|生效|触发|已?生成|完成|变更|更新�
 const MUTATING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
 
 /** compiled action kinds that produce or capture SUT state: sendSyslog writes events into the SUT (can trigger SIEM
- *  side-effects = the business result itself), sql can write the SUT database, observeLog verifies facts that already
- *  happened in the SUT (events produced by real traffic).
+ *  side-effects = the business result itself), sql can write the SUT database, runCommand / observeLog verify facts that
+ *  already happened on the host (events produced by real traffic; observeLog is the retired predecessor of runCommand).
  *  httpRequest is not in this set: mutating or not is judged by method (GET is a read; MUTATING_METHODS already covers it). */
-const EVIDENCE_KINDS: ReadonlySet<string> = new Set(['sendSyslog', 'sql', 'observeLog']);
+const EVIDENCE_KINDS: ReadonlySet<string> = new Set(['sendSyslog', 'sql', 'runCommand', 'observeLog']);
 
 /** Purely observational expectations (page reachable / element visible): "cannot produce" doesn't apply; not checked. */
 const OBSERVATIONAL_OUTCOME_RE = /可达|可见|渲染|展示|显示|加载出|页面正常|正常打开/;

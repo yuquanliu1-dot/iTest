@@ -69,6 +69,12 @@ function stringFields(step: StepAction): Array<{ field: string; text: string }> 
       if (assertion && typeof assertion.expected === 'string') out.push({ field: 'httpRequest.assertion.expected', text: assertion.expected });
       break;
     }
+    case 'runCommand': {
+      if (typeof a.command === 'string') out.push({ field: 'runCommand.command', text: a.command });
+      const assertion = a.assertion as { expected?: unknown } | undefined;
+      if (assertion && typeof assertion.expected === 'string') out.push({ field: 'runCommand.assertion.expected', text: assertion.expected });
+      break;
+    }
   }
   return out;
 }
@@ -87,44 +93,44 @@ export function buildVariableReport(steps: StepAction[], initialVars?: string[])
   // forward references to it use the initial value and do not count as forward.
   for (const name of initialVars ?? []) definedOrder.set(name, -1);
 
-  // First pass: register all extract varName / httpRequest saveAs varName → earliest definition order.
+  // First pass: register all extract varName / httpRequest saveAs varName / runCommand saveAs varName → earliest definition order.
+  const registerDefinition = (name: string, stepOrder: number, field: string) => {
+    const nameCheck = validateVariableName(name);
+    if (!nameCheck.ok) {
+      invalidNames.push({ stepOrder, field, name, reason: nameCheck.reason ?? 'invalid' });
+    }
+    const prev = definedOrder.get(name);
+    if (prev !== undefined && prev >= 0) {
+      const arr = duplicates.get(name) ?? [prev];
+      arr.push(stepOrder);
+      duplicates.set(name, arr);
+    } else if (prev === undefined) {
+      definedOrder.set(name, stepOrder);
+    }
+    // prev === -1 (initial variable): keep -1, do not record a duplicate
+  };
   for (let i = 0; i < steps.length; i++) {
     const a = steps[i]!;
     if (a.kind === 'extract') {
-      const nameCheck = validateVariableName(a.varName);
-      if (!nameCheck.ok) {
-        invalidNames.push({ stepOrder: i, field: 'extract.varName', name: a.varName, reason: nameCheck.reason ?? 'invalid' });
-      }
-      const name = a.varName;
-      const prev = definedOrder.get(name);
-      if (prev !== undefined && prev >= 0) {
-        const arr = duplicates.get(name) ?? [prev];
-        arr.push(i);
-        duplicates.set(name, arr);
-      } else if (prev === undefined) {
-        definedOrder.set(name, i);
-      }
-      // prev === -1 (initial variable): keep -1, do not record a duplicate
+      registerDefinition(a.varName, i, 'extract.varName');
       if (a.mode === 'regex' && a.pattern) {
         const r = safeRegex(a.pattern);
         if (!r.ok) regexIssues.push({ stepOrder: i, reason: r.reason });
       }
     } else if (a.kind === 'httpRequest' && a.saveAs) {
-      const nameCheck = validateVariableName(a.saveAs.varName);
-      if (!nameCheck.ok) {
-        invalidNames.push({ stepOrder: i, field: 'httpRequest.saveAs.varName', name: a.saveAs.varName, reason: nameCheck.reason ?? 'invalid' });
-      }
-      const name = a.saveAs.varName;
-      const prev = definedOrder.get(name);
-      if (prev !== undefined && prev >= 0) {
-        const arr = duplicates.get(name) ?? [prev];
-        arr.push(i);
-        duplicates.set(name, arr);
-      } else if (prev === undefined) {
-        definedOrder.set(name, i);
-      }
+      registerDefinition(a.saveAs.varName, i, 'httpRequest.saveAs.varName');
       if (a.assertion?.match === 'regex' && a.assertion.expected) {
         const r = safeRegex(a.assertion.expected);
+        if (!r.ok) regexIssues.push({ stepOrder: i, reason: r.reason });
+      }
+    } else if (a.kind === 'runCommand' && a.saveAs) {
+      registerDefinition(a.saveAs.varName, i, 'runCommand.saveAs.varName');
+      if (a.assertion?.match === 'regex' && a.assertion.expected) {
+        const r = safeRegex(a.assertion.expected);
+        if (!r.ok) regexIssues.push({ stepOrder: i, reason: r.reason });
+      }
+      if (a.saveAs.pattern) {
+        const r = safeRegex(a.saveAs.pattern);
         if (!r.ok) regexIssues.push({ stepOrder: i, reason: r.reason });
       }
     }

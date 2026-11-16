@@ -179,12 +179,34 @@ describe('resolveEnv', () => {
     await expect(resolveEnv({ caseEnvId: 'env-1' })).rejects.toBeInstanceOf(DecryptError);
   });
 
-  it('builds syslog ctx from default syslog object payload', async () => {
+  it('builds ssh ctx from default ssh object payload', async () => {
     const enc = encrypt('KEY');
     mockTables({
       test_environments: [ENV_ROW],
       environment_objects: [{
-        id: 'obj-log', environmentId: 'env-1', objectType: 'syslog', label: '默认', isDefault: true,
+        id: 'obj-log', environmentId: 'env-1', objectType: 'ssh', label: '默认', isDefault: true,
+        payload: {
+          host: 'log.example.com', user: 'root', sshPort: 2222,
+          secret: { c: enc.ciphertext.toString('base64'), i: enc.iv.toString('base64'), t: enc.tag.toString('base64') },
+        },
+      }],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.ssh?.host).toBe('log.example.com');
+    expect(env.ssh?.port).toBe(2222);
+    expect(env.ssh?.privateKey?.toString()).toBe('KEY');
+    expect(env.db).toBeUndefined();
+  });
+
+  // The object type was renamed 'syslog' → 'ssh' (2026-11-16). Rows that haven't been backfilled yet
+  // (dev DB, rollback window) must still resolve: the legacy type is normalized on read.
+  it('legacy objectType=syslog 行按 ssh 解析', async () => {
+    const enc = encrypt('KEY');
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [{
+        id: 'obj-legacy', environmentId: 'env-1', objectType: 'syslog', label: '默认', isDefault: true,
         payload: {
           host: 'log.example.com', user: 'root', sshPort: 2222, filePath: '/var/log/app.log',
           secret: { c: enc.ciphertext.toString('base64'), i: enc.iv.toString('base64'), t: enc.tag.toString('base64') },
@@ -193,10 +215,8 @@ describe('resolveEnv', () => {
       project_versions: [],
     });
     const env = await resolveEnv({ caseEnvId: 'env-1' });
-    expect(env.syslog?.host).toBe('log.example.com');
-    expect(env.syslog?.port).toBe(2222);
-    expect(env.syslog?.privateKey?.toString()).toBe('KEY');
-    expect(env.db).toBeUndefined();
+    expect(env.ssh?.host).toBe('log.example.com');
+    expect(env.sshHosts.map((s) => s.label)).toEqual(['默认']);
   });
 
   it('prefers is_default object over older sibling of same type', async () => {
@@ -282,43 +302,43 @@ describe('resolveEnv', () => {
     }
   });
 
-  it('syslog password authType → password ctx without privateKey', async () => {
+  it('ssh password authType → password ctx without privateKey', async () => {
     const enc = encrypt('s3cret');
     mockTables({
       test_environments: [ENV_ROW],
       environment_objects: [{
-        id: 'obj-log', environmentId: 'env-1', objectType: 'syslog', label: '默认', isDefault: true,
+        id: 'obj-log', environmentId: 'env-1', objectType: 'ssh', label: '默认', isDefault: true,
         payload: {
-          host: 'log.example.com', user: 'root', sshPort: 2222, filePath: '/var/log/app.log', authType: 'password',
+          host: 'log.example.com', user: 'root', sshPort: 2222, authType: 'password',
           secret: { c: enc.ciphertext.toString('base64'), i: enc.iv.toString('base64'), t: enc.tag.toString('base64') },
         },
       }],
       project_versions: [],
     });
     const env = await resolveEnv({ caseEnvId: 'env-1' });
-    expect(env.syslog?.authType).toBe('password');
-    expect(env.syslog?.password).toBe('s3cret');
-    expect(env.syslog?.privateKey).toBeUndefined();
+    expect(env.ssh?.authType).toBe('password');
+    expect(env.ssh?.password).toBe('s3cret');
+    expect(env.ssh?.privateKey).toBeUndefined();
     await env.close();
   });
 
-  it('命名 syslog：syslogs 列全部，resolveSyslog 按 label，未命中返回 null', async () => {
+  it('命名 ssh 主机：sshHosts 列全部，resolveSsh 按 label，未命中返回 null', async () => {
     const encA = encrypt('pw1');
     const encB = encrypt('pw2');
     mockTables({
       test_environments: [ENV_ROW],
       environment_objects: [
         {
-          id: 's-1', environmentId: 'env-1', objectType: 'syslog', label: '主日志机', isDefault: true,
+          id: 's-1', environmentId: 'env-1', objectType: 'ssh', label: '主日志机', isDefault: true,
           payload: {
-            host: 'h1', user: 'u1', sshPort: 22, filePath: '/var/log/a.log', authType: 'password',
+            host: 'h1', user: 'u1', sshPort: 22, authType: 'password',
             secret: { c: encA.ciphertext.toString('base64'), i: encA.iv.toString('base64'), t: encA.tag.toString('base64') },
           },
         },
         {
-          id: 's-2', environmentId: 'env-1', objectType: 'syslog', label: '审计机', isDefault: false,
+          id: 's-2', environmentId: 'env-1', objectType: 'ssh', label: '审计机', isDefault: false,
           payload: {
-            host: 'h2', user: 'u2', sshPort: 2222, filePath: '/var/log/b.log', authType: 'password',
+            host: 'h2', user: 'u2', sshPort: 2222, authType: 'password',
             secret: { c: encB.ciphertext.toString('base64'), i: encB.iv.toString('base64'), t: encB.tag.toString('base64') },
           },
         },
@@ -326,63 +346,63 @@ describe('resolveEnv', () => {
       project_versions: [],
     });
     const env = await resolveEnv({ caseEnvId: 'env-1' });
-    expect(env.syslogs.map((s) => s.label)).toEqual(['主日志机', '审计机']);
-    expect(env.resolveSyslog('审计机')?.host).toBe('h2');
-    expect(env.resolveSyslog()?.host).toBe('h1');
-    // An explicit ref miss never silently falls back to the default — better a hard error than connecting to the wrong machine and reading someone else's logs.
-    expect(env.resolveSyslog('nope')).toBeNull();
-    // The legacy field syslog still points at the default entry
-    expect(env.syslog?.host).toBe('h1');
+    expect(env.sshHosts.map((s) => s.label)).toEqual(['主日志机', '审计机']);
+    expect(env.resolveSsh('审计机')?.host).toBe('h2');
+    expect(env.resolveSsh()?.host).toBe('h1');
+    // An explicit ref miss never silently falls back to the default — better a hard error than connecting to the wrong machine.
+    expect(env.resolveSsh('nope')).toBeNull();
+    // The legacy field ssh still points at the default entry
+    expect(env.ssh?.host).toBe('h1');
     await env.close();
   });
 
-  it('syslog 缺 secret 的条目不进 syslogs，但不影响其余条目', async () => {
+  it('ssh 缺 secret 的条目不进 sshHosts，但不影响其余条目', async () => {
     const enc = encrypt('pw1');
     mockTables({
       test_environments: [ENV_ROW],
       environment_objects: [
         {
-          id: 's-1', environmentId: 'env-1', objectType: 'syslog', label: '完整的', isDefault: true,
+          id: 's-1', environmentId: 'env-1', objectType: 'ssh', label: '完整的', isDefault: true,
           payload: {
-            host: 'h1', user: 'u1', filePath: '/var/log/a.log', authType: 'password',
+            host: 'h1', user: 'u1', authType: 'password',
             secret: { c: enc.ciphertext.toString('base64'), i: enc.iv.toString('base64'), t: enc.tag.toString('base64') },
           },
         },
         {
-          id: 's-bad', environmentId: 'env-1', objectType: 'syslog', label: '缺密钥的', isDefault: false,
-          payload: { host: 'h2', user: 'u2', filePath: '/var/log/b.log' },
+          id: 's-bad', environmentId: 'env-1', objectType: 'ssh', label: '缺密钥的', isDefault: false,
+          payload: { host: 'h2', user: 'u2' },
         },
       ],
       project_versions: [],
     });
     const env = await resolveEnv({ caseEnvId: 'env-1' });
-    expect(env.syslogs.map((s) => s.label)).toEqual(['完整的']);
-    expect(env.resolveSyslog('缺密钥的')).toBeNull();
+    expect(env.sshHosts.map((s) => s.label)).toEqual(['完整的']);
+    expect(env.resolveSsh('缺密钥的')).toBeNull();
     await env.close();
   });
 
-  // Regression: when the default syslog is incomplete, never silently fall back to another complete entry.
-  // Connecting to the wrong machine reads someone else's logs → misjudged assertions, far harder to troubleshoot than outright failure.
-  it('默认 syslog 不完整时判死（不回落其它完整记录）', async () => {
+  // Regression: when the default ssh host is incomplete, never silently fall back to another complete entry.
+  // Connecting to the wrong machine runs commands on someone else's host → far harder to troubleshoot than outright failure.
+  it('默认 ssh 主机不完整时判死（不回落其它完整记录）', async () => {
     const enc = encrypt('pw1');
     const sec = { c: enc.ciphertext.toString('base64'), i: enc.iv.toString('base64'), t: enc.tag.toString('base64') };
     mockTables({
       test_environments: [ENV_ROW],
       environment_objects: [
-        // default but missing filePath
-        { id: 's-bad-def', environmentId: 'env-1', objectType: 'syslog', label: '残缺的默认机', isDefault: true,
-          payload: { host: 'h1', user: 'u1', authType: 'password', secret: sec } },
+        // default but missing user
+        { id: 's-bad-def', environmentId: 'env-1', objectType: 'ssh', label: '残缺的默认机', isDefault: true,
+          payload: { host: 'h1', authType: 'password', secret: sec } },
         // non-default and complete
-        { id: 's-ok', environmentId: 'env-1', objectType: 'syslog', label: '好机', isDefault: false,
-          payload: { host: 'h2', user: 'u2', filePath: '/var/log/b.log', authType: 'password', secret: sec } },
+        { id: 's-ok', environmentId: 'env-1', objectType: 'ssh', label: '好机', isDefault: false,
+          payload: { host: 'h2', user: 'u2', authType: 'password', secret: sec } },
       ],
       project_versions: [],
     });
     const env = await resolveEnv({ caseEnvId: 'env-1' });
-    expect(env.syslogs.map((s) => s.label)).toEqual(['好机']);
+    expect(env.sshHosts.map((s) => s.label)).toEqual(['好机']);
     // Default selection judged dead — no silent fallback to 「好机」
-    expect(env.resolveSyslog()).toBeNull();
-    expect(env.syslog).toBeUndefined();
+    expect(env.resolveSsh()).toBeNull();
+    expect(env.ssh).toBeUndefined();
     await env.close();
   });
 

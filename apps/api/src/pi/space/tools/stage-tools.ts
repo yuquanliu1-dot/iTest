@@ -58,7 +58,7 @@ export interface StagedEnvironment {
   localId: string;
   name: string;
   baseUrl?: string | null;
-  objects: Array<{ objectType: 'db' | 'syslog' | 'web'; label?: string; payload: Record<string, unknown>; isDefault?: boolean }>;
+  objects: Array<{ objectType: 'db' | 'ssh' | 'web'; label?: string; payload: Record<string, unknown>; isDefault?: boolean }>;
 }
 export interface StagedPlan {
   localId: string;
@@ -405,7 +405,7 @@ const StageEnvironmentInput = z.object({
   name: z.string().min(1).max(120),
   baseUrl: z.string().max(2000).nullable().optional(),
   objects: z.array(z.object({
-    objectType: z.enum(['db', 'syslog', 'web']),
+    objectType: z.enum(['db', 'ssh', 'web']),
     label: z.string().max(120).optional(),
     payload: z.record(z.unknown()),
     isDefault: z.boolean().optional(),
@@ -489,6 +489,7 @@ export const STAGE_PROMPT_GUIDELINES = [
   '- 用户提供 OpenAPI/Swagger 规范（粘贴在对话里或已提交到仓库,规范在仓库里时用 repo_read 自主读取）要生成 API 用例时：按 path+method 选端点,依 schema 构造 headers/body,鉴权 token 从环境/数据集变量取（不要明文写死）;编排期就把每条请求固化为 httpRequest 步骤（回放不再调 LLM）,链式传值用 saveAs + {{var}}。UI+API 混合用例：UI 登录步骤后接 carryLoginState:true 的 httpRequest 即可复用会话。',
   '- 查被测系统自己的数据库用 sql 步骤：{"kind":"sql","sql":"select ... from ... where u = {{变量}}","dbRef":"环境里的 db 对象 label（可选，缺省=默认 db 对象）","limit":50,"assertion":{"match":"equals|contains|regex","expected":"期望文本","column":"列名（可选）"}}。四条硬规则：(a) **{{变量}} 直接写在 sql 文本里即可**——平台按出现顺序把它替换成位置占位符（postgres 用 $n,mysql/gauss100 用 ?）并自动绑定值;**不要同时写 params、也不要自己写 ?/$n 占位符**——两种写法混用会被拒(sql-params-conflict:模板变量会占用前面的占位符位置,顺序无法推断);(b) 表不在默认库时写全限定名 `库名.表名`（GaussDB 100 库则是 `schema.表名`,db 对象的 dbName 填的即是 schema;gauss100 的占位符是 `?`、标识符用双引号定界）;(c) 断言写在 assertion 里,不是靠「有没有行」判断——sql 返回 0 行也算步骤通过,只有 assertion 会判失败;(d) sql 步骤**不支持 saveAs**,要把 DB 结果喂给后续 UI 步骤,改用 assertion 的 contains 校验,或用 httpRequest 的 saveAs 取接口响应。**不要靠建探针用例去试探 sql 的字段形状**——上面的形状是完整的,一次就能写对；表名/字段名不确定时用 repo_grep 在 SUT 源码里搜 SQL 字面量/ORM 映射（最权威）,或写一条只读发现查询 select table_name from information_schema.tables（postgres/mysql 可用;gauss100 优先查源码）；查库只有 sql 这一个 kind,没有别的变体。',
   'DB/API 步（sql / httpRequest）不经浏览器执行:对话期先用 sql_probe / http_probe 实查拿真实返回再写 compiled 与断言,回放时由机械执行裁决,查库步的实际返回行随 replay.steps[].sql 回传（断言不过即该例失败）。同用例里的自然语言 UI 步照旧由视觉临场执行验证,两者互不影响——所以「先 UI 操作、再查库确认落库」可以写进同一条用例。',
+  '- 主机侧操作用 runCommand 步:{"kind":"runCommand","command":"tail -n 200 /var/log/app.log | grep -i timeout","sshRef":"环境里的 ssh 对象 label（可选，缺省=默认 ssh 对象）","timeoutMs":15000（可选）,"assertion":{"match":"equals|contains|regex","expected":"期望文本"}（可选，作用于 stdout）,"saveAs":{"varName":"变量名","from":"stdout|stderr"（可选，默认 stdout）,"pattern":"正则"（可选）,"group":1（可选）}（可选）}。命令原文透传——读多少行、过滤什么关键字都写在命令里,平台只负责 SSH、执行、收输出、断言。**退出码非 0 即该步失败**——命令本身允许非 0 退出时末尾加 `|| true`。输出要喂给后续页面步骤时用 saveAs 存成变量,后续步骤用 {{变量}} 引用。典型场景:「先 SSH 上主机执行命令(触发/查状态/读日志),再回页面验证」。',
   '**对话窗（AI 助手/聊天界面）被测对象的判定配方**（被测对象是 Agent：聊天输入框下发任务、它给回答）：(1) 下发任务用 fill/press 步（输入框+发送）,发送后**必须**紧跟一条带 compiled 的提取步 {"kind":"extract","locator":[…最新回答消息容器…],"varName":"answer"}（默认 mode 即 completeValue,取容器 innerText）——回答文本是判定主证据（对话消息在内滚容器里,终态/整页截图都可能只显示最后几条）,而 AI 相无法把文本存成变量;locator 候选按上方多候选强约束,以实测页面快照(observe/inspect_page)为准。(2) expectedOutcome 用 {{变量}} 引用回答与数据集判据列（如「回答 {{answer}} 应包含 {{expected_points}}」）,配 stage_dataset 让数据集每行携带一组「任务+预期判据」,实现同一任务多变体与重复执行;数据集列名与 {{变量}} 逐字一致（expectedOutcome 不在变量体检范围,写错会在终态判定时以字面量暴露）。(3) 预期写事实锚点（应包含的编号/结论/数据）,不写「分析是否深入」类评语——终态判定按事实锚点比对,锚点写不清判定就没法判。(4) 回答声称完成操作的用例（已创建/已修复/已执行）必须配 sql / httpRequest 步查证真实痕迹——回答文本本身不能作为操作发生的证据,谎报完成是对话窗 Agent 最典型的失败形态。(5) 判定有波动:同一任务建议数据集 ≥2 行同任务重复或计划重跑后再下「稳定可用」的结论,单轮通过不算数。',
   '视觉模式用例（步骤 compiled 为纯 aiTask 数组或未编译）需要机械 compiled 时，用实测工具把流程真实走一遍后调 collect_case_steps 编译出机械步骤，再经 stage_case_op update_step 写回源用例并暂存 —— 编译结果来自真实执行留痕,不要凭空手写 DSL。',
   'expectedOutcome 必须与步骤类型匹配,先分清本用例是「观察型」还是「变更型」:变更型(新建/提交/删除等会改变服务端状态)才配业务结果断言;观察型(进页面查看列表状态)只配「页面可达/数据可见」这类断言。把观察型用例的 expectedOutcome 写成业务结果(如"自动启动处置成功"),回放终态判定必然失败,而你唯一的过关手段会是弱化预期——把用例改成什么都测不出来。响应里的「预期体检」点名了这种不自洽,务必当场修正。',
@@ -638,7 +639,7 @@ export function buildStageTools(ctx: SpaceToolsContext): ToolExecutor[] {
         name: Type.String({ minLength: 1, maxLength: 120 }),
         baseUrl: Type.Optional(Type.Union([Type.String({ maxLength: 2000 }), Type.Null()])),
         objects: Type.Optional(Type.Array(Type.Object({
-          objectType: Type.Union([Type.Literal('db'), Type.Literal('syslog'), Type.Literal('web')]),
+          objectType: Type.Union([Type.Literal('db'), Type.Literal('ssh'), Type.Literal('web')]),
           label: Type.Optional(Type.String({ maxLength: 120 })),
           payload: Type.Record(Type.String(), Type.Unknown()),
           isDefault: Type.Optional(Type.Boolean()),

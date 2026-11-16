@@ -69,3 +69,36 @@ describe('ReportStepTimeline · 请求与返回结果同时展示', () => {
     expect(screen.getByText('返回结果')).toBeTruthy();
   });
 });
+
+/** runCommand step: the report must show the executed command, the exit code and the captured streams. */
+const commandStep: StepResult = {
+  order: 1,
+  status: 'passed',
+  durationMs: 40,
+  command: {
+    host: '默认',
+    command: 'tail -n 200 /var/log/app.log | grep -i timeout',
+    exitCode: 0,
+    stdout: 'timeout detected at 12:00:01',
+    stderr: '',
+    durationMs: 38,
+    assertion: { matched: true, expected: 'timeout', match: 'contains' },
+    saved: { varName: 'token', value: 'abc123' },
+  },
+};
+
+describe('ReportStepTimeline · 命令执行结果', () => {
+  it('展示命令原文、退出码与标准输出', () => {
+    render(<ReportStepTimeline stepResults={[commandStep]} isRunning={false} />);
+    expect(screen.getByText(/退出码 0/)).toBeTruthy();
+    expect(screen.getByText('命令')).toBeTruthy();
+    expect(screen.getByText('tail -n 200 /var/log/app.log | grep -i timeout')).toBeTruthy();
+    expect(screen.getByText('标准输出')).toBeTruthy();
+    expect(screen.getByText('timeout detected at 12:00:01')).toBeTruthy();
+  });
+
+  it('提取的变量显示为 {{var}} = value', () => {
+    render(<ReportStepTimeline stepResults={[commandStep]} isRunning={false} />);
+    expect(screen.getByText('{{token}} = abc123')).toBeTruthy();
+  });
+});

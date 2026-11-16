@@ -53,10 +53,10 @@ describe('buildOutcomeNote · expectedOutcome 自洽体检', () => {
     })).toBeTruthy();
   });
 
-  it('sendSyslog/sql/observeLog 协议步产生或取证 SUT 状态 → 无提示（dump1 syslog 用例误报回归）', () => {
+  it('sendSyslog/sql/runCommand 协议步产生或取证 SUT 状态 → 无提示（dump1 syslog 用例误报回归）', () => {
     // Regression motivation: observed in dump1 — the "send syslog → check logs to confirm the linkage" case was a false positive under the old rule
     // ("no step produces this outcome"), and the AI was misled into adding pointless state-fabrication steps.
-    for (const kind of ['sendSyslog', 'sql', 'observeLog']) {
+    for (const kind of ['sendSyslog', 'sql', 'runCommand', 'observeLog']) {
       expect(buildOutcomeNote({
         expectedOutcome: '自动启动处置成功',
         stepActions: ['发送日志并观察联动结果'],

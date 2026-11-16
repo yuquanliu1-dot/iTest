@@ -193,7 +193,7 @@ stageRoute.post('/threads/:id/stage/save', async (req, res) => {
         // Since 0041 login has been merged into web; skip leftover staged login drafts (otherwise they persist as orphan objects the new code never reads)
         .filter((o) => (o as { objectType?: string }).objectType !== 'login')
         .map((o) => {
-          const x = o as { objectType: 'db' | 'syslog' | 'web'; label?: string; payload: Record<string, unknown>; isDefault?: boolean };
+          const x = o as { objectType: 'db' | 'ssh' | 'web'; label?: string; payload: Record<string, unknown>; isDefault?: boolean };
           return { objectType: x.objectType, label: x.label, payload: x.payload, isDefault: x.isDefault };
         }),
     }, creatorId);

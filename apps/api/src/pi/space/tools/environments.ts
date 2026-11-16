@@ -22,12 +22,12 @@ const Actions = z.object({
   name: z.string().min(1).max(120).optional(),
   isDefault: z.boolean().optional(),
   objects: z.array(z.object({
-    objectType: z.enum(['db', 'syslog', 'web']),
+    objectType: z.enum(['db', 'ssh', 'web']),
     label: z.string().max(120).optional(),
     payload: z.record(z.unknown()),
     isDefault: z.boolean().optional(),
   })).max(10).optional(),
-  objectType: z.enum(['db', 'syslog', 'web']).optional(), // for set_secret
+  objectType: z.enum(['db', 'ssh', 'web']).optional(), // for set_secret
   label: z.string().max(120).optional(), // for set_secret (default 「默认」)
   value: z.string().min(1).max(8000).optional(), // set_secret plaintext (goes only into encryption, never into any output)
 });
@@ -44,20 +44,20 @@ export function buildEnvironmentsTools(ctx: SpaceToolsContext): ToolExecutor[] {
         name: Type.Optional(Type.String()),
         isDefault: Type.Optional(Type.Boolean()),
         objects: Type.Optional(Type.Array(Type.Object({
-          objectType: Type.Union([Type.Literal('db'), Type.Literal('syslog'), Type.Literal('web')]),
+          objectType: Type.Union([Type.Literal('db'), Type.Literal('ssh'), Type.Literal('web')]),
           label: Type.Optional(Type.String()),
           payload: Type.Record(Type.String(), Type.Unknown()),
           isDefault: Type.Optional(Type.Boolean()),
         }), { maxItems: 10 })),
-        objectType: Type.Optional(Type.Union([Type.Literal('db'), Type.Literal('syslog'), Type.Literal('web')])),
+        objectType: Type.Optional(Type.Union([Type.Literal('db'), Type.Literal('ssh'), Type.Literal('web')])),
         label: Type.Optional(Type.String()),
         value: Type.Optional(Type.String()),
       }),
       promptGuidelines: [
-        'db 对象 payload 常用字段:host/port/dbName/user/dbType;syslog 对象:host/sshPort/user/filePath/authType("key"|"password");web 对象可携带应用登录凭据:user/loginUrl(登录页地址,可空=计划检测页),密码用 set_secret 设置。',
+        'db 对象 payload 常用字段:host/port/dbName/user/dbType;ssh 对象:host/sshPort/user/authType("key"|"password");web 对象可携带应用登录凭据:user/loginUrl(登录页地址,可空=计划检测页),密码用 set_secret 设置。',
         'db 对象的 dbType 必填,取值 "postgres"、"mysql" 或 "gauss100":漏了它系统会按 jdbc url 前缀猜库型,猜错就报成看不懂的连接错误。',
         'gauss100=GaussDB 100(华为 Zenith 私有协议):平台经内置 JDBC 桥访问,无需额外配置;dbName 填 schema(缺省=用户名),默认端口 2888;jdbc url 写 jdbc:zenith:@host:port(不带库名,schema 走 dbName)。',
-        '凭据(db/syslog 的 password/privateKey、web 的 password)严禁放进 upsert 的 payload:先 upsert 其它字段,再单独调 set_secret(会请用户确认)。',
+        '凭据(db/ssh 的 password/privateKey、web 的 password)严禁放进 upsert 的 payload:先 upsert 其它字段,再单独调 set_secret(会请用户确认)。',
         'set_secret 的 value 是明文凭据,只会被加密保存,不会出现在任何输出里;用户拒绝即放弃。',
       ],
       execute: async (input) => {

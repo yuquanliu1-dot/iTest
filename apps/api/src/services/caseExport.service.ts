@@ -61,6 +61,7 @@ interface KnownAction {
   scrollLeft?: unknown;
   method?: unknown;
   sql?: unknown;
+  command?: unknown;
   saveAs?: { varName?: unknown };
 }
 
@@ -112,6 +113,10 @@ export function describeAction(a: KnownAction): string {
       return `请求 ${str(a.method) || 'GET'} ${clip(str(a.url), 60)}${varName ? ` → {{${varName}}}` : ''}`;
     }
     case 'sql': return `执行 SQL：${clip(str(a.sql).replace(/\s+/g, ' ').trim(), 60)}`;
+    case 'runCommand': {
+      const varName = str(a.saveAs?.varName);
+      return `执行命令：${clip(str(a.command).replace(/\s+/g, ' ').trim(), 60)}${varName ? ` → {{${varName}}}` : ''}`;
+    }
     default: return clip(str(a.kind) || JSON.stringify(a), 40);
   }
 }

@@ -32,6 +32,13 @@ export const FailureReason = z.enum([
   'SyslogFileMissing',
   'SyslogTimeout',
   'LogAssertionFailed',
+  /** 2026-11-16: runCommand step (running a command over SSH) failures */
+  'EnvSshMissing',
+  'SshConnectFailed',
+  'SshAuthFailed',
+  'SshTimeout',
+  'SshCommandFailed',
+  'SshAssertionFailed',
   /** 2026-10-12: httpRequest step failure classification */
   'HttpRequestError',
   'HttpRequestTimeout',
@@ -83,6 +90,24 @@ export interface ObserveLogLineResult {
   lines: { ts?: string; raw: string }[];
   truncated?: boolean;
   assertion?: { matched: boolean; expected: string; match: 'equals' | 'contains' | 'regex' };
+}
+
+/** runCommand step execution result: the SSH host / the command / exit code / captured streams / assertion outcome.
+ *  stdout and stderr are truncated for display; the assertion judges stdout. */
+export interface CommandStepResult {
+  /** The ssh object's label the command ran on. */
+  host: string;
+  /** The command actually executed (verbatim). */
+  command: string;
+  /** The remote exit code (0 = success). */
+  exitCode: number;
+  stdout: string;
+  stderr: string;
+  durationMs: number;
+  truncated?: boolean;
+  assertion?: { matched: boolean; expected: string; match: 'equals' | 'contains' | 'regex' };
+  /** Variable extraction outcome (saveAs). */
+  saved?: { varName: string; value: string };
 }
 
 /** sql step execution result: the matched db object label / row count / row contents (values truncated) / assertion outcome.

@@ -11,12 +11,12 @@ import {
   maskObjectPayload,
 } from '../services/environments.service.js';
 import { assertEnvironmentVisible, assertProjectVisible } from '../services/projectAccess.js';
-import { createQueryPool, safeDecrypt, type SyslogCtx } from '../execute/envContext.js';
-import { probeSyslog } from '../execute/syslogReader.js';
+import { createQueryPool, safeDecrypt, type SshCtx } from '../execute/envContext.js';
+import { probeSsh } from '../execute/sshExec.js';
 
 export const environmentsRoute = Router();
 
-const OBJECT_TYPES = ['db', 'syslog', 'web'] as const;
+const OBJECT_TYPES = ['db', 'ssh', 'web'] as const;
 
 environmentsRoute.get('/projects/:projectId/environments', async (req, res) => {
   const projectId = (req.params as { projectId: string }).projectId;
@@ -169,20 +169,20 @@ environmentsRoute.post('/environments/test-db', async (req, res) => {
   }
 });
 
-const TestSyslogBody = z.object({
+const TestSshBody = z.object({
   objectId: z.string().uuid().optional(), // Edit mode: when credentials are left empty, fall back to the object's stored ciphertext
   host: z.string().min(1),
   sshPort: z.number().int().min(1).max(65535).optional(), // Same name as payload.sshPort: shared by the same form mapping
   user: z.string().min(1),
-  filePath: z.string().min(1),
   authType: z.enum(['key', 'password']),
   privateKey: z.string().optional(),
   password: z.string().optional(),
 });
 
-// Probe syslog using the form's current values (unsaved is fine; SSH tail verifies the file is readable); 200 + ok:false means the probe failed
-environmentsRoute.post('/environments/test-syslog', async (req, res) => {
-  const body = TestSyslogBody.parse(req.body);
+// Probe the SSH host with the form's current values (unsaved is fine; a trivial command verifies the login works);
+// 200 + ok:false means the probe failed
+environmentsRoute.post('/environments/test-ssh', async (req, res) => {
+  const body = TestSshBody.parse(req.body);
   let secret = body.authType === 'password' ? (body.password ?? '') : (body.privateKey ?? '');
   if (!secret && body.objectId) {
     const stored = await storedSecret(body.objectId, req);
@@ -192,16 +192,15 @@ environmentsRoute.post('/environments/test-syslog', async (req, res) => {
     }
     secret = stored.secret;
   }
-  const env: SyslogCtx = {
+  const env: SshCtx = {
     host: body.host,
     port: body.sshPort ?? 22,
     user: body.user,
-    filePath: body.filePath,
     authType: body.authType,
     ...(body.authType === 'password' ? { password: secret } : { privateKey: Buffer.from(secret) }),
   };
   try {
-    const latencyMs = await probeSyslog(env);
+    const latencyMs = await probeSsh(env);
     res.json({ ok: true, latencyMs });
   } catch (e) {
     res.json({ ok: false, error: probeErrorText(e) });

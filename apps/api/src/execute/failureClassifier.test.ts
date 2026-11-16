@@ -10,6 +10,12 @@ const newReasons = [
   'SyslogFileMissing',
   'SyslogTimeout',
   'LogAssertionFailed',
+  'EnvSshMissing',
+  'SshConnectFailed',
+  'SshAuthFailed',
+  'SshTimeout',
+  'SshCommandFailed',
+  'SshAssertionFailed',
 ] as const;
 
 describe('classify - new failure reasons', () => {

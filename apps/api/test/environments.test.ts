@@ -76,13 +76,13 @@ describe('environments CRUD', () => {
   });
 
   it('GET lists all project envs with objects', async () => {
-    await request(app).post(`/api/projects/${projectId}/environments`).send({ name: 'syslog-env', objects: [{ objectType: 'syslog', payload: { host: 'log', user: 'root', filePath: '/var/log/app.log' } }] });
+    await request(app).post(`/api/projects/${projectId}/environments`).send({ name: 'ssh-env', objects: [{ objectType: 'ssh', payload: { host: 'log', user: 'root' } }] });
     const r = await request(app).get(`/api/projects/${projectId}/environments`);
     expect(r.status).toBe(200);
     expect(r.body.length).toBeGreaterThanOrEqual(2);
-    const syslogEnv = r.body.find((e: { name: string }) => e.name === 'syslog-env');
-    expect(syslogEnv.objects).toHaveLength(1);
-    expect(syslogEnv.objects[0].objectType).toBe('syslog');
+    const sshEnv = r.body.find((e: { name: string }) => e.name === 'ssh-env');
+    expect(sshEnv.objects).toHaveLength(1);
+    expect(sshEnv.objects[0].objectType).toBe('ssh');
   });
 
   it('PATCH env sets isDefault and clears project siblings', async () => {
@@ -131,8 +131,8 @@ describe('environments CRUD', () => {
 
   it('deleting the default object promotes the earliest sibling', async () => {
     const env = await request(app).post(`/api/projects/${projectId}/environments`).send({ name: 'promote-env' });
-    const first = await request(app).post(`/api/environments/${env.body.id}/objects`).send({ objectType: 'syslog', payload: { host: 'l1' }, isDefault: true });
-    const second = await request(app).post(`/api/environments/${env.body.id}/objects`).send({ objectType: 'syslog', payload: { host: 'l2' } });
+    const first = await request(app).post(`/api/environments/${env.body.id}/objects`).send({ objectType: 'ssh', payload: { host: 'l1', user: 'u1' }, isDefault: true });
+    const second = await request(app).post(`/api/environments/${env.body.id}/objects`).send({ objectType: 'ssh', payload: { host: 'l2', user: 'u2' } });
     const del = await request(app).delete(`/api/environment-objects/${first.body.id}`);
     expect(del.status).toBe(200);
     const after = await pool.query(`SELECT id, is_default FROM environment_objects WHERE environment_id=$1`, [env.body.id]);

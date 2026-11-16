@@ -300,7 +300,7 @@ export const api = {
       projectId: string,
       body: {
         name: string;
-        objects?: Array<{ objectType: 'db' | 'syslog' | 'web'; label?: string; payload: Record<string, unknown>; isDefault?: boolean }>;
+        objects?: Array<{ objectType: 'db' | 'ssh' | 'web'; label?: string; payload: Record<string, unknown>; isDefault?: boolean }>;
       },
     ) =>
       request<Environment>(`/projects/${projectId}/environments`, {
@@ -316,7 +316,7 @@ export const api = {
       ),
     createObject: (
       envId: string,
-      body: { objectType: 'db' | 'syslog' | 'web'; label?: string; payload: Record<string, unknown>; isDefault?: boolean },
+      body: { objectType: 'db' | 'ssh' | 'web'; label?: string; payload: Record<string, unknown>; isDefault?: boolean },
     ) =>
       request<EnvironmentObject>(`/environments/${envId}/objects`, {
         method: 'POST',
@@ -331,8 +331,8 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(body),
       }),
-    testSyslog: (body: { objectId?: string; host: string; sshPort?: number; user: string; filePath: string; authType: 'key' | 'password'; privateKey?: string; password?: string }) =>
-      request<{ ok: boolean; latencyMs?: number; error?: string }>('/environments/test-syslog', {
+    testSsh: (body: { objectId?: string; host: string; sshPort?: number; user: string; authType: 'key' | 'password'; privateKey?: string; password?: string }) =>
+      request<{ ok: boolean; latencyMs?: number; error?: string }>('/environments/test-ssh', {
         method: 'POST',
         body: JSON.stringify(body),
       }),
@@ -920,12 +920,25 @@ export const api = {
   },
   deviceTargets: {
     list: (projectId: string) => request<DeviceTarget[]>(`/projects/${projectId}/device-targets`),
-    create: (projectId: string, body: Omit<DeviceTarget, 'id' | 'projectId' | 'createdAt' | 'updatedAt'>) =>
+    create: (projectId: string, body: DeviceTargetSaveBody) =>
       request<DeviceTarget>(`/projects/${projectId}/device-targets`, { method: 'POST', body: JSON.stringify(body) }),
-    update: (projectId: string, id: string, body: Omit<DeviceTarget, 'id' | 'projectId' | 'createdAt' | 'updatedAt'>) =>
+    update: (projectId: string, id: string, body: DeviceTargetSaveBody) =>
       request<DeviceTarget>(`/projects/${projectId}/device-targets/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
     remove: (projectId: string, id: string) =>
       request<{ ok: true }>(`/projects/${projectId}/device-targets/${id}`, { method: 'DELETE' }),
+  },
+  executionNodes: {
+    list: (projectId: string) => request<ExecutionNode[]>(`/projects/${projectId}/execution-nodes`),
+    create: (projectId: string, body: ExecutionNodeSaveBody) =>
+      request<ExecutionNode>(`/projects/${projectId}/execution-nodes`, { method: 'POST', body: JSON.stringify(body) }),
+    update: (projectId: string, id: string, body: ExecutionNodeSaveBody) =>
+      request<ExecutionNode>(`/projects/${projectId}/execution-nodes/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
+    remove: (projectId: string, id: string) =>
+      request<{ ok: true }>(`/projects/${projectId}/execution-nodes/${id}`, { method: 'DELETE' }),
+    usage: (projectId: string, id: string) =>
+      request<{ caseCount: number }>(`/projects/${projectId}/execution-nodes/${id}/usage`),
+    probe: (projectId: string, id: string) =>
+      request<ExecutionNodeProbeResult>(`/projects/${projectId}/execution-nodes/${id}/probe`, { method: 'POST' }),
   },
 };
 
@@ -979,9 +992,9 @@ export interface Creator {
 export interface EnvironmentObject {
   id: string;
   environmentId: string;
-  objectType: 'db' | 'syslog' | 'web';
+  objectType: 'db' | 'ssh' | 'web';
   label: string;
-  /** db: { host, port, dbName, user, password?, secret? }; syslog: { host, user, sshPort, filePath, privateKey?, secret? };
+  /** db: { host, port, dbName, user, password?, secret? }; ssh: { host, user, sshPort, authType, privateKey?, secret? };
    *  web: { name?, scheme, host, port?, user?, loginUrl?, password?, secret? } (since 0041, web embeds the application login credential).
    *  In responses secret is the '••••••••' mask; requests pass plaintext password/privateKey; leaving them empty does not overwrite the stored ciphertext. */
   payload: Record<string, unknown>;
@@ -1455,10 +1468,12 @@ export interface TestCase {
   datasetRowIndexes?: number[];
   /** Track 1: case-level expected outcome description (natural language). After replay finishes, the vision LLM judges it against the final screenshot. */
   expectedOutcome?: string | null;
-  platform?: 'web' | 'mobile';
+  platform?: 'web' | 'mobile' | 'desktop';
   mobileOs?: 'ios' | 'android' | null;
   mobileDeviceTargetId?: string | null;
   appRef?: { bundleId: string; appPath?: string; launchArgs?: string[] } | null;
+  /** Desktop platform: bound execution node id (null = unbound). */
+  desktopNodeId?: string | null;
   createdBy?: Creator | null;
   /** Step solidification progress (backfilled by the list API): total = step count, compiled = solidified step count. */
   stepsTotal?: number;
@@ -1694,7 +1709,7 @@ export interface StagedStageScenario {
   stagedAt: string;
 }
 export interface StagedEnvironmentObject {
-  objectType: 'db' | 'syslog' | 'web';
+  objectType: 'db' | 'ssh' | 'web';
   label?: string;
   payload: Record<string, unknown>;
   isDefault?: boolean;
@@ -1796,7 +1811,7 @@ export interface TestCaseDetail extends TestCase {
   datasetSnapshot?: { rowIndex: number; totalRows: number; values: Record<string, string> } | null;
   /** Dataset batch id: shared by the N rows of one execution; null on legacy reports (row switcher not rendered). */
   datasetBatchId?: string | null;
-  platform?: 'web' | 'mobile';
+  platform?: 'web' | 'mobile' | 'desktop';
   mobileOs?: 'ios' | 'android' | null;
   deviceName?: string | null;
   deviceTargetId?: string | null;
@@ -1871,8 +1886,55 @@ export interface DeviceTarget {
   appBundleId: string | null;
   appPath: string | null;
   launchArgs: string[];
+  /** Remote device machine endpoint (agent-device proxy URL); null = the simulator lives on the api host. */
+  remoteEndpoint: string | null;
+  /** Masked placeholder of the stored daemon auth token (never the real secret). */
+  remoteAuthToken: string | null;
+  hasRemoteAuthToken: boolean;
   createdAt: string;
   updatedAt: string;
+}
+
+/** Create/update body for a device target: the auth token goes in as plaintext and comes back masked. */
+export interface DeviceTargetSaveBody {
+  name: string;
+  mobileOs: 'ios' | 'android';
+  deviceRef: string;
+  appBundleId: string | null;
+  appPath: string | null;
+  launchArgs: string[];
+  remoteEndpoint: string | null;
+  remoteAuthToken: string | null;
+}
+export interface ExecutionNode {
+  id: string;
+  projectId: string;
+  name: string;
+  /** Relay host (LAN IP); the relay forwards to the app's loopback CDP port. */
+  host: string;
+  port: number;
+  /** Masked placeholder of the stored relay auth token (never the real secret). */
+  authToken: string | null;
+  hasAuthToken: boolean;
+  enabled: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+/** Create/update body for an execution node: the relay token goes in as plaintext and comes back masked. */
+export interface ExecutionNodeSaveBody {
+  name: string;
+  host: string;
+  port: number;
+  authToken: string | null;
+  enabled?: boolean;
+}
+
+/** POST /:id/probe result: window listing through the relay (probe is disconnected without killing the app). */
+export interface ExecutionNodeProbeResult {
+  ok: boolean;
+  windows: Array<{ title: string; url: string }>;
+  error?: string;
 }
 export interface VariableReport {
   undefined: Array<{ stepOrder: number; field: string; name: string }>;

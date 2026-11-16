@@ -142,6 +142,13 @@
     "summary": "syslog：{{protocol}} {{host}}:{{port}} 已发送（{{ms}}ms）",
     "meta": "facility.severity：{{facility}}.{{severity}} · {{bytes}} 字节"
   },
+  "command": {
+    "summary": "命令执行：{{host}} 退出码 {{exitCode}}（{{ms}}ms）",
+    "commandText": "命令",
+    "stdout": "标准输出",
+    "stderr": "标准错误",
+    "extractVar": "提取变量"
+  },
   "assertion": {
     "hit": "✓ 命中",
     "miss": "✕ 未命中",

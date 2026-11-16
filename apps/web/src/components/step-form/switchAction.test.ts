@@ -60,6 +60,11 @@ describe('switchAction', () => {
       .toEqual({ kind: 'httpRequest', method: 'GET', url: '', headers: [], timeoutMs: 10000 });
   });
 
+  it('click → runCommand 默认空命令 + 15s 超时，不带 locator', () => {
+    expect(switchAction(clipOf({ kind: 'click', locator: loc }), 'runCommand').action)
+      .toEqual({ kind: 'runCommand', sshRef: '', command: '', timeoutMs: 15000 });
+  });
+
   it('kindNeedsLocator 覆盖 13 种', () => {
     for (const k of ['click', 'hover', 'fill', 'select', 'check', 'waitFor', 'assertVisible', 'assertText', 'assertJson', 'upload', 'extract']) {
       expect(kindNeedsLocator(k)).toBe(true);

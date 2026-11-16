@@ -5,7 +5,7 @@ import EmptyState from '../ui/EmptyState';
 import { Dialog, DialogContent } from '../ui/Modal';
 import { clockTime, fullDateTime, stepKindLabel } from '../../lib/format';
 import { getKind, stepSummary, fullStepDescription } from '../../lib/stepSummary';
-import type { ObserveLogLineResult, HttpStepResult, SyslogStepResult, SqlStepResult, ConsoleLogEntry } from '@itest/shared';
+import type { ObserveLogLineResult, HttpStepResult, SyslogStepResult, SqlStepResult, CommandStepResult, ConsoleLogEntry } from '@itest/shared';
 
 /** Step-level LLM usage (aiTask / captcha / vision judgment accumulated); aligned with apps/api execute/aiUsage.ts. */
 interface AiUsage {
@@ -48,6 +48,8 @@ export interface StepResult {
   http?: HttpStepResult;
   /** Result of the sendSyslog step (carried by sendSyslog steps only) */
   syslog?: SyslogStepResult;
+  /** Result of the runCommand step (carried by runCommand steps only) */
+  command?: CommandStepResult;
   /** Browser console errors / uncaught JS exceptions within this step's window (absent on legacy reports / steps without errors) */
   console?: ConsoleLogEntry[];
   /** The aiTask step's replay this round went through the action cache (mechanical execution, zero LLM) */
@@ -283,6 +285,7 @@ export default function ReportStepTimeline({ stepResults, isRunning, onZoomOpenC
           {s.log && <LogResultCell log={s.log} />}
           {s.http && <HttpResultCell http={s.http} />}
           {s.syslog && <SyslogResultCell syslog={s.syslog} />}
+          {s.command && <CommandResultCell command={s.command} />}
           {s.console && s.console.length > 0 && <ConsoleResultCell entries={s.console} />}
         </div>
         {s.screenshot && (
@@ -646,6 +649,58 @@ function SyslogResultCell({ syslog }: { syslog: SyslogStepResult }) {
             {syslog.packet}
           </pre>
         </div>
+      </div>
+    </details>
+  );
+}
+
+function CommandResultCell({ command }: { command: CommandStepResult }) {
+  const { t } = useTranslation();
+  return (
+    <details className="text-[11px]">
+      <summary
+        className="cursor-pointer"
+        style={{ color: 'var(--muted-foreground)' }}
+      >
+        {t('reports:command.summary', {
+          host: command.host,
+          exitCode: command.exitCode,
+          ms: command.durationMs,
+        })}
+        {command.assertion && (
+          <span
+            style={{
+              color: command.assertion.matched ? 'var(--success)' : 'var(--destructive)',
+              marginLeft: 8,
+            }}
+          >
+            {t(command.assertion.matched ? 'reports:assertion.hit' : 'reports:assertion.miss')}{t('reports:assertion.quote', { expected: command.assertion.expected })}
+          </span>
+        )}
+      </summary>
+      <div style={{ margin: '4px 0', display: 'flex', flexDirection: 'column', gap: 4 }}>
+        <div>
+          <div className="mb-0.5" style={{ color: 'var(--muted-foreground)' }}>{t('reports:command.commandText')}</div>
+          <pre style={RESULT_PRE_STYLE}>{command.command}</pre>
+        </div>
+        {command.stdout && (
+          <div>
+            <div className="mb-0.5" style={{ color: 'var(--muted-foreground)' }}>{t('reports:command.stdout')}</div>
+            <pre style={RESULT_PRE_STYLE}>{command.stdout}</pre>
+          </div>
+        )}
+        {command.stderr && (
+          <div>
+            <div className="mb-0.5" style={{ color: 'var(--muted-foreground)' }}>{t('reports:command.stderr')}</div>
+            <pre style={RESULT_PRE_STYLE}>{command.stderr}</pre>
+          </div>
+        )}
+        {command.saved && (
+          <div>
+            <div className="mb-0.5" style={{ color: 'var(--muted-foreground)' }}>{t('reports:command.extractVar')}</div>
+            <pre style={RESULT_PRE_STYLE}>{`{{${command.saved.varName}}} = ${command.saved.value}`}</pre>
+          </div>
+        )}
       </div>
     </details>
   );

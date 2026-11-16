@@ -10,6 +10,7 @@ import type {
   WindowStrategy,
   ObserveLogLineResult,
   SqlStepResult,
+  CommandStepResult,
   ConsoleLogEntry,
 } from '@itest/shared';
 import { deepEqual, materializeValue, substituteVars } from '@itest/shared';
@@ -37,7 +38,7 @@ import { readLocatorCache, writeLocatorCache, bumpLocatorCacheHit } from './loca
 import type { EnvCtx } from './envContext.js';
 import type { AiFallbackSettings } from './aiFallback.js';
 import { runSql } from './sqlQuery.js';
-import { runObserveLog } from './syslogReader.js';
+import { runObserveLog, runSshCommand, SshCommandFailed, SshAssertionFailed } from './sshExec.js';
 import { runHttpRequest, type HttpStepResult } from './httpRequest.js';
 import { runSendSyslog, type SyslogStepResult } from './sendSyslog.js';
 import { runCaseVisionAssert } from './visionAssert.js';
@@ -80,6 +81,8 @@ export interface ExecStepResult {
   sql?: SqlStepResult;
   /** Result of an observeLog step (present only on observeLog steps, undefined otherwise) */
   log?: ObserveLogLineResult;
+  /** Result of a runCommand step (present only on runCommand steps, undefined otherwise) */
+  command?: CommandStepResult;
   /** Result of an httpRequest step (present only on httpRequest steps, undefined otherwise) */
   http?: HttpStepResult;
   /** Result of a sendSyslog step (present only on sendSyslog steps, undefined otherwise) */
@@ -163,6 +166,8 @@ interface DispatchOpts {
   sqlSink?: { current: SqlStepResult | null };
   /** Records this step's observeLog result (written by the observeLog branch) */
   logSink?: { current: ObserveLogLineResult | null };
+  /** Records this step's runCommand result (written by the runCommand branch) */
+  commandSink?: { current: CommandStepResult | null };
   /** Records this step's httpRequest result (written by the httpRequest branch) */
   httpSink?: { current: HttpStepResult | null };
   /** Records this step's sendSyslog result (written by the sendSyslog branch) */
@@ -192,7 +197,7 @@ const CAPTCHA_RETRY_ROUNDS = 2;
 const DOM_FALLBACK_KINDS: ReadonlyArray<StepAction['kind']> = ['click', 'fill', 'check', 'select'];
 /** Non-browser steps: issued directly as protocol requests/data queries without Playwright. AI fallback (on-the-spot execution in the browser)
  *  is structurally impossible for them, so the AI-fallback path skips them, avoiding wasted LLM turns. */
-const NON_BROWSER_KINDS: ReadonlySet<string> = new Set(['httpRequest', 'sql', 'observeLog', 'sendSyslog']);
+const NON_BROWSER_KINDS: ReadonlySet<string> = new Set(['httpRequest', 'sql', 'observeLog', 'runCommand', 'sendSyslog']);
 
 /** DOM fallback: when an element is unstable, bypass playwright and dispatch events in the page directly. Supports click/fill/check/select only.
  *  root may be a Frame (steps with frameChain fall back in the frame context). */
@@ -813,26 +818,62 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
       }
       return;
     }
+    case 'runCommand': {
+      const a = action as StepAction & { kind: 'runCommand' };
+      const envCtx = opts.ctx.envCtx;
+      // An explicit sshRef miss is a hard error, never a silent fallback to the default — running the command on the
+      // wrong machine is far harder to troubleshoot than an outright failure.
+      const conn = envCtx?.resolveSsh(a.sshRef ?? null);
+      if (!conn) {
+        const ref = a.sshRef ?? null;
+        const available = envCtx?.sshHosts.map((s) => s.label).join('、') || '(无)';
+        // Empty ref and the default ssh host exists but is incomplete → name it and state what's missing,
+        // never say「未配置任何 SSH 主机」(no ssh hosts configured) — that sentence contradicts the available list in the same message.
+        const defaultIncomplete = !ref && (envCtx?.sshHosts.length ?? 0) !== 0 && !envCtx?.ssh;
+        const e = new Error(
+          defaultIncomplete
+            ? `env-ssh-missing: 环境「${envCtx?.envName ?? ''}」默认 SSH 主机对象配置不完整（需 host/user/凭据），可用:${available}`
+            : `env-ssh-missing: ${ref
+              ? `环境「${envCtx?.envName ?? ''}」不存在名为 ${ref} 的 SSH 主机对象，可用:${available}`
+              : '当前环境未配置任何 SSH 主机对象'}`
+        );
+        e.name = 'EnvSshMissing';
+        throw e;
+      }
+      const result = await runSshCommand({ env: conn, action: a, vars: opts.vars });
+      // The sink is written before judging: the command and its output must stay visible in the report when the step fails.
+      if (opts.commandSink) opts.commandSink.current = result;
+      if (result.exitCode !== 0) {
+        const tail = result.stderr.trim().slice(-500);
+        throw new SshCommandFailed(`命令退出码 ${result.exitCode}${tail ? `: ${tail}` : ''}`);
+      }
+      if (result.assertion && !result.assertion.matched) {
+        throw new SshAssertionFailed(result.assertion.expected);
+      }
+      // Variables extracted via saveAs are written back to vars for later steps' {{var}} consumption
+      if (result.saved) opts.vars[result.saved.varName] = result.saved.value;
+      return;
+    }
     case 'observeLog': {
       const a = action as StepAction & { kind: 'observeLog' };
       const envCtx = opts.ctx.envCtx;
       // An explicit syslogRef miss is a hard error, never a silent fallback to the default — connecting to the wrong machine reads someone else's logs,
       // and a misjudged assertion is far harder to troubleshoot than an outright failure.
-      const conn = envCtx?.resolveSyslog(a.syslogRef ?? null);
+      const conn = envCtx?.resolveSsh(a.syslogRef ?? null);
       if (!conn) {
         const ref = a.syslogRef ?? null;
-        const available = envCtx?.syslogs.map((s) => s.label).join('、') || '(无)';
-        // Empty ref and the default syslog exists but is incomplete → name it and state what's missing,
-        // never say「未配置任何 syslog 对象」(no syslog objects configured) — that sentence contradicts the available list in the same message.
-        const defaultIncomplete = !ref && (envCtx?.syslogs.length ?? 0) !== 0 && !envCtx?.syslog;
+        const available = envCtx?.sshHosts.map((s) => s.label).join('、') || '(无)';
+        // Empty ref and the default ssh host exists but is incomplete → name it and state what's missing,
+        // never say「未配置任何 SSH 主机」(no ssh hosts configured) — that sentence contradicts the available list in the same message.
+        const defaultIncomplete = !ref && (envCtx?.sshHosts.length ?? 0) !== 0 && !envCtx?.ssh;
         const e = new Error(
           defaultIncomplete
-            ? `env-syslog-missing: 环境「${envCtx?.envName ?? ''}」默认 syslog 对象配置不完整（需 host/user/filePath/凭据），可用:${available}`
-            : `env-syslog-missing: ${ref
-              ? `环境「${envCtx?.envName ?? ''}」不存在名为 ${ref} 的 syslog 对象，可用:${available}`
-              : '当前环境未配置任何 syslog 对象'}`
+            ? `env-ssh-missing: 环境「${envCtx?.envName ?? ''}」默认 SSH 主机对象配置不完整（需 host/user/凭据），可用:${available}`
+            : `env-ssh-missing: ${ref
+              ? `环境「${envCtx?.envName ?? ''}」不存在名为 ${ref} 的 SSH 主机对象，可用:${available}`
+              : '当前环境未配置任何 SSH 主机对象'}`
         );
-        e.name = 'EnvSyslogMissing';
+        e.name = 'EnvSshMissing';
         throw e;
       }
       const result = await runObserveLog({ env: conn, action: a, since: new Date() });
@@ -1249,10 +1290,14 @@ async function runStepsInContext(
   onStep?: (r: ExecStepResult) => void,
   /** Stop-on-failure hook (historically verify_case's failure-break consumer): fired before the failure break with the failed step index and the current page; hook throws are ignored. */
   onFailurePage?: (page: Page, failedIndex: number) => Promise<void>,
+  /** Reuse an existing page instead of context.newPage(): the desktop engine's only entry into this
+   *  machinery — Electron's CDP rejects Target.createTarget ("Not supported"), so the executor must
+   *  adopt the app's already-open BrowserWindow. */
+  existingPage?: Page,
 ): Promise<ExecStepResult[]> {
   const results: ExecStepResult[] = [];
   const vars: Record<string, string> = { ...(ctx.initialVars ?? {}) };
-  const page = await context.newPage();
+  const page = existingPage ?? await context.newPage();
   // Playground live view follows: switch to this page (both switchTab switches and per-case new pages pass through here).
   ctx.liveView?.setPage(page);
   // Browser console error / pageerror capture: one subscription; each step-result construction point drains its slice for attribution
@@ -1329,6 +1374,7 @@ async function runStepsInContext(
     opts.hitSink = { current: null };
     opts.sqlSink = { current: null };
     opts.logSink = { current: null };
+    opts.commandSink = { current: null };
     opts.httpSink = { current: null };
     opts.syslogSink = { current: null };
     opts.cacheSink = { current: false };
@@ -1444,6 +1490,7 @@ async function runStepsInContext(
         tabIndex: tabIndex >= 0 ? tabIndex : 0,
         sql: opts.sqlSink.current ?? undefined,
         log: opts.logSink.current ?? undefined,
+        command: opts.commandSink.current ?? undefined,
         http: opts.httpSink.current ?? undefined,
         syslog: opts.syslogSink.current ?? undefined,
         ...(opts.cacheSink.current ? { cached: true } : {}),
@@ -1570,6 +1617,7 @@ async function runStepsInContext(
                 tabIndex: tabIndex >= 0 ? tabIndex : 0,
                         sql: opts.sqlSink.current ?? undefined,
                 log: opts.logSink.current ?? undefined,
+                command: opts.commandSink.current ?? undefined,
                 http: opts.httpSink.current ?? undefined,
                 syslog: opts.syslogSink.current ?? undefined,
                 ...(aiUsage.stat.calls > 0 ? { aiUsage: aiUsage.stat } : {}),
@@ -1599,6 +1647,7 @@ async function runStepsInContext(
         tabIndex: tabIndex >= 0 ? tabIndex : 0,
         sql: opts.sqlSink.current ?? undefined,
         log: opts.logSink.current ?? undefined,
+        command: opts.commandSink.current ?? undefined,
         http: opts.httpSink.current ?? undefined,
         syslog: opts.syslogSink.current ?? undefined,
         // AI fallback ran but failed (gave up/turn-exhausted/exception): append a warning noting the AI attempt's outcome,
@@ -1743,8 +1792,10 @@ export async function executeCaseInBrowser(
   caseWindow?: CaseWindow,
   onStep?: (r: ExecStepResult) => void,
   onFailurePage?: (page: Page, failedIndex: number) => Promise<void>,
+  /** Desktop path: adopt the app's already-open window instead of creating a page (Electron CDP rejects Target.createTarget). */
+  existingPage?: Page,
 ): Promise<ExecStepResult[]> {
   // The browser parameter is held explicitly for the caller's reading intent; the execution path doesn't use browser directly (the context is ready).
   void browser;
-  return runStepsInContext(caseId, steps, ctx, context, targetUrl, onPreflight, caseWindow, onStep, onFailurePage);
+  return runStepsInContext(caseId, steps, ctx, context, targetUrl, onPreflight, caseWindow, onStep, onFailurePage, existingPage);
 }

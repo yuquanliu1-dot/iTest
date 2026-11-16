@@ -1,15 +1,15 @@
 {
   "title": "环境管理",
-  "description": "项目级维护 DB / syslog / Web 服务对象；未被用例、计划、版本显式指定时使用默认环境",
+  "description": "项目级维护 DB / SSH 主机 / Web 服务对象；未被用例、计划、版本显式指定时使用默认环境",
   "backToProject": "返回项目",
   "createEnv": "新建环境",
   "editEnv": "编辑环境",
   "deleteEnv": "删除环境",
   "loading": "加载中...",
   "emptyTitle": "还没有环境",
-  "emptyDescription": "创建环境并录入数据库 / syslog / Web 服务对象，供执行时解析连接信息。",
+  "emptyDescription": "创建环境并录入数据库 / SSH 主机 / Web 服务对象，供执行时解析连接信息。",
   "default": "默认",
-  "emptyObjects": "暂无对象，可添加数据库、syslog 或 Web 服务配置",
+  "emptyObjects": "暂无对象，可添加数据库、SSH 主机或 Web 服务配置",
   "notFilled": "未填写",
   "configured": "已配置",
   "notConfigured": "未配置凭据",
@@ -21,6 +21,7 @@
   "deleteObj": "删除对象",
   "objTypes": {
     "db": "数据库",
+    "ssh": "SSH 主机",
     "web": "Web 服务"
   },
   "createdByWithName": "创建人 {{name}}",
@@ -68,14 +69,14 @@
     "port": "端口（可选）",
     "portPlaceholder": "留空用协议默认端口",
     "webHelp": "用例填相对路径 URL（如 /admin/login）时，执行期与此服务 origin 拼接成完整地址。",
-    "syslogHost": "syslog 主机",
-    "syslogUser": "syslog 用户",
+    "sshHost": "SSH 主机地址",
+    "sshUser": "SSH 用户名",
     "sshPort": "SSH 端口",
     "authTypeLabel": "认证方式",
     "sshPrivateKey": "SSH 私钥",
     "sshPassword": "SSH 密码",
     "sshPrivateKeyPem": "SSH 私钥（PEM）",
     "firstAddFill": "首次添加时填写",
-    "syslogFilePath": "syslog 文件路径"
+    "sshHelp": "该主机用于「命令执行」步骤：命令原文透传执行，退出码非 0 即该步失败，stdout 可做关键字断言或存成变量。"
   }
 }

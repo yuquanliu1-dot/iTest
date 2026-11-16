@@ -3,7 +3,7 @@ import type { StepClip } from '../../stores/stepClipboard';
 export const STEP_KINDS = [
   'navigate', 'click', 'press', 'fill', 'select', 'check', 'hover', 'waitFor',
   'assertVisible', 'assertText', 'assertJson', 'extract', 'upload',
-  'switchTab', 'screenshot', 'aiTask', 'observeLog', 'httpRequest', 'sendSyslog', 'sql',
+  'switchTab', 'screenshot', 'aiTask', 'observeLog', 'runCommand', 'httpRequest', 'sendSyslog', 'sql',
   'scroll',
   'tap', 'swipe', 'setAppearance', 'setNetwork', 'setLocation',
   'appOpen', 'appBack', 'appRestart', 'home',
@@ -94,6 +94,9 @@ export function switchAction(clip: StepClip, to: StepKind): StepClip {
       break;
     case 'observeLog':
       action = { kind: 'observeLog', syslogRef: '', windowMs: 60000, keywords: [], fromLine: 200 };
+      break;
+    case 'runCommand':
+      action = { kind: 'runCommand', sshRef: '', command: '', timeoutMs: 15000 };
       break;
     case 'httpRequest':
       action = { kind: 'httpRequest', method: 'GET', url: '', headers: [], timeoutMs: 10000 };

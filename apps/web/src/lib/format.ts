@@ -64,6 +64,7 @@ export const STEP_KIND_LABELS: Record<string, string> = {
   switchTab: 'cases:stepKind.switchTab',
   screenshot: 'cases:stepKind.screenshot',
   observeLog: 'cases:stepKind.observeLog',
+  runCommand: 'cases:stepKind.runCommand',
   httpRequest: 'cases:stepKind.httpRequest',
   sendSyslog: 'cases:stepKind.sendSyslog',
   sql: 'cases:stepKind.sql',

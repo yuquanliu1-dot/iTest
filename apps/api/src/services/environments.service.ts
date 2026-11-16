@@ -1,5 +1,5 @@
 /**
- * Environment domain service: CRUD for environments and their objects (db/syslog).
+ * Environment domain service: CRUD for environments and their objects (db/ssh/web).
  * Secrets are stored AES-256-GCM as {c,i,t} in payload.secret; outputs always go through maskObjectPayload for masking.
  * User visibility (assertProjectVisible/assertEnvironmentVisible) is the caller's job (HTTP boundary).
  */
@@ -12,7 +12,7 @@ import { encrypt } from '../lib/secret-crypto.js';
 import { attachCreators, attachCreator } from '../lib/creator.js';
 
 export const OBJECT_MASK = '••••••••';
-const OBJECT_TYPES = ['db', 'syslog', 'web'] as const;
+const OBJECT_TYPES = ['db', 'ssh', 'web'] as const;
 export type ObjectType = (typeof OBJECT_TYPES)[number];
 
 /** Output masking: payload.secret (AES triplet) → OBJECT_MASK, plus a hasSecret flag so the frontend
@@ -29,7 +29,7 @@ export function maskObjectPayload(row: typeof environmentObjects.$inferSelect) {
  * Input normalization: payload.password / payload.privateKey plaintext → encrypted into payload.secret;
  * when absent (left empty) → keep prev's old ciphertext (no-overwrite semantics). The secret field in the input is
  * always dropped (including the OBJECT_MASK placeholder — it's a masked value and must never be written back as real).
- * syslog picks which plaintext field to encrypt by authType (password / privateKey); db / web use password.
+ * ssh picks which plaintext field to encrypt by authType (password / privateKey); db / web use password.
  * Since 0041 web carries app login credentials: user / loginUrl pass through as-is, password is encrypted into payload.secret.
  */
 export function normalizeObjectPayload(
@@ -40,7 +40,7 @@ export function normalizeObjectPayload(
   const out = { ...payload };
   // The input's secret is always dropped — it may be a masked string and is never written back
   delete out.secret;
-  const plain = objectType === 'syslog'
+  const plain = objectType === 'ssh'
     ? (out.authType === 'password' ? out.password : out.privateKey)
     : out.password;
   delete out.password;
@@ -136,6 +136,30 @@ function assertDbPayload(payload: Record<string, unknown>): void {
   }
 }
 
+/** ssh object payload validation: host/user required strings; sshPort an optional integer; authType key|password.
+ *  The credential itself (password / privateKey) is transient plaintext and never validated here — it is encrypted
+ *  into payload.secret by normalizeObjectPayload. */
+function assertSshPayload(payload: Record<string, unknown>): void {
+  for (const k of ['host', 'user'] as const) {
+    const v = payload[k];
+    if (v !== undefined && v !== null && typeof v !== 'string') {
+      throw new HttpError(400, 'invalid_ssh_payload', `SSH 主机对象 ${k} 必须是字符串`);
+    }
+  }
+  if (payload.host !== undefined && payload.host !== null && String(payload.host).trim().length === 0) {
+    throw new HttpError(400, 'invalid_ssh_payload', 'SSH 主机对象 host 不能为空');
+  }
+  if (payload.user !== undefined && payload.user !== null && String(payload.user).trim().length === 0) {
+    throw new HttpError(400, 'invalid_ssh_payload', 'SSH 主机对象 user 不能为空');
+  }
+  if (payload.sshPort !== undefined && payload.sshPort !== null && !Number.isInteger(payload.sshPort)) {
+    throw new HttpError(400, 'invalid_ssh_payload', 'SSH 主机对象 sshPort 必须是整数');
+  }
+  if (payload.authType !== undefined && payload.authType !== null && payload.authType !== 'key' && payload.authType !== 'password') {
+    throw new HttpError(400, 'invalid_ssh_payload', 'SSH 主机对象 authType 只能是 key 或 password');
+  }
+}
+
 /** db payload merge (used by update / the upsert-existing branch): inherits prev's metadata (url, type, and other fields the UI doesn't show).
  *
  *  The stale url is dropped only when "the caller explicitly declared a dbType that contradicts the inherited url" —
@@ -200,6 +224,9 @@ export async function createEnvironment(
         if (o.objectType === 'web') {
           await assertWebPayload(tx, inserted.id, o.payload);
         }
+        if (o.objectType === 'ssh') {
+          assertSshPayload(o.payload);
+        }
         await tx.insert(environmentObjects).values({
           environmentId: inserted.id,
           objectType: o.objectType,
@@ -260,6 +287,9 @@ export async function insertEnvironmentObject(
     if (input.objectType === 'db') {
       assertDbPayload(input.payload);
     }
+    if (input.objectType === 'ssh') {
+      assertSshPayload(input.payload);
+    }
     if (input.isDefault) {
       await tx.update(environmentObjects).set({ isDefault: false })
         .where(and(eq(environmentObjects.environmentId, environmentId), eq(environmentObjects.objectType, input.objectType)));
@@ -301,6 +331,9 @@ export async function upsertEnvironmentObject(
       if (input.objectType === 'db') {
         assertDbPayload(merged);
       }
+      if (input.objectType === 'ssh') {
+        assertSshPayload(merged);
+      }
       const payload = normalizeObjectPayload(input.objectType, merged, prev);
       const update: Record<string, unknown> = { payload, updatedAt: new Date() };
       if (input.isDefault !== undefined) update.isDefault = input.isDefault;
@@ -311,6 +344,9 @@ export async function upsertEnvironmentObject(
     }
     if (input.objectType === 'db') {
       assertDbPayload(input.payload);
+    }
+    if (input.objectType === 'ssh') {
+      assertSshPayload(input.payload);
     }
     return (await tx.insert(environmentObjects).values({
       environmentId,
@@ -343,6 +379,9 @@ export async function updateEnvironmentObject(objectId: string, patch: { label?:
   }
   if (payload !== undefined && existing.objectType === 'db') {
     assertDbPayload(payload);
+  }
+  if (payload !== undefined && existing.objectType === 'ssh') {
+    assertSshPayload(payload);
   }
   const rows = await db.update(environmentObjects).set({
     ...(patch.label !== undefined ? { label: patch.label } : {}),

@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process';
 import { logger } from '../logger.js';
 import { seedAssistantGuides } from './seed.js';
 import { backfillPlanCaseGroups } from './backfillPlanCaseGroups.js';
+import { backfillSshObjects } from './backfillSshObjects.js';
 
 const LOCK_ID = 0x4954455354; // 'ITEST'
 const LOCK_TIMEOUT_MS = 600_000; // 10min
@@ -28,6 +29,9 @@ export async function runPushWithLock(): Promise<void> {
     // Group backfill must run before push: only after group_id is backfilled can push safely set it NOT NULL.
     logger.info('advisory lock 获取成功，执行分组回迁（push 前）');
     await backfillPlanCaseGroups(client);
+    // Environment object type rename 'syslog' → 'ssh' (2026-11-16): the type string only, payload untouched.
+    logger.info('advisory lock 获取成功，执行 SSH 主机对象类型回迁（push 前）');
+    await backfillSshObjects(client);
     logger.info('advisory lock 获取成功，执行 drizzle-kit push');
     const r = spawnSync('pnpm', ['exec', 'drizzle-kit', 'push', '--force'], {
       stdio: 'inherit',

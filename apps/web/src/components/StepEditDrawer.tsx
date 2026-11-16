@@ -212,6 +212,23 @@ function DrawerForm({ clip, kind, delayMs, onDelayMs, availableVars, datasetVars
     action.assertion as { match: 'equals' | 'contains' | 'regex'; expected: string } | undefined,
   );
 
+  // runCommand (run one command on an SSH host)
+  const [cmdSshRef, setCmdSshRef] = useState(String(action.sshRef ?? ''));
+  const [cmdCommand, setCmdCommand] = useState(String(action.command ?? ''));
+  const [cmdTimeout, setCmdTimeout] = useState(String(action.timeoutMs ?? 15000));
+  const [cmdAssertion, setCmdAssertion] = useState<{ match: 'equals' | 'contains' | 'regex'; expected: string } | undefined>(
+    action.assertion as { match: 'equals' | 'contains' | 'regex'; expected: string } | undefined,
+  );
+  const [cmdSaveAs, setCmdSaveAs] = useState<{ varName: string; from: 'stdout' | 'stderr'; pattern: string; group: string }>(() => {
+    const s = action.saveAs as { varName?: unknown; from?: unknown; pattern?: unknown; group?: unknown } | undefined;
+    return {
+      varName: String(s?.varName ?? ''),
+      from: s?.from === 'stderr' ? 'stderr' : 'stdout',
+      pattern: String(s?.pattern ?? ''),
+      group: String(s?.group ?? '1'),
+    };
+  });
+
   // httpRequest
   const [httpMethod, setHttpMethod] = useState<string>(String(action.method ?? 'GET'));
   const [httpUrl, setHttpUrl] = useState(String(action.url ?? ''));
@@ -367,6 +384,28 @@ function DrawerForm({ clip, kind, delayMs, onDelayMs, availableVars, datasetVars
       next.fromLine = Math.max(1, Math.min(10000, Number(observeFromLine) || 200));
       if (logAssertion) next.assertion = logAssertion;
       else delete next.assertion;
+    }
+    if (kind === 'runCommand') {
+      if (cmdSshRef.trim()) next.sshRef = cmdSshRef.trim();
+      else delete next.sshRef;
+      next.command = cmdCommand.trim();
+      next.timeoutMs = Math.max(1000, Math.min(300000, Number(cmdTimeout) || 15000));
+      if (cmdAssertion && cmdAssertion.expected !== '') {
+        next.assertion = { match: cmdAssertion.match, expected: cmdAssertion.expected };
+      } else {
+        delete next.assertion;
+      }
+      if (cmdSaveAs.varName.trim()) {
+        next.saveAs = {
+          varName: cmdSaveAs.varName.trim(),
+          from: cmdSaveAs.from,
+          ...(cmdSaveAs.pattern.trim()
+            ? { pattern: cmdSaveAs.pattern.trim(), group: Math.max(0, Math.min(9, Number(cmdSaveAs.group) || 1)) }
+            : {}),
+        };
+      } else {
+        delete next.saveAs;
+      }
     }
     if (kind === 'httpRequest') {
       next.method = httpMethod;
@@ -1058,6 +1097,54 @@ function DrawerForm({ clip, kind, delayMs, onDelayMs, availableVars, datasetVars
               <input className="input-base input-xs" type="number" min={1} max={10000} value={observeFromLine} onChange={(e) => setObserveFromLine(e.target.value)} />
             </label>
             <DbAssertionEditor value={logAssertion} onChange={setLogAssertion} />
+          </div>
+        )}
+
+        {kind === 'runCommand' && (
+          <div className="flex flex-col gap-2">
+            <label className="flex flex-col gap-1 text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
+              <span>{t('cases:runCommandSshRefLabel')}</span>
+              <input
+                className="input-base input-xs"
+                value={cmdSshRef}
+                onChange={(e) => setCmdSshRef(e.target.value)}
+                placeholder={t('cases:runCommandSshRefPlaceholder')}
+              />
+            </label>
+            <label className="flex flex-col gap-1 text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
+              <span>{t('cases:runCommandTextLabel', { col: '{{var}}' })}</span>
+              <textarea
+                className="input-base input-xs font-mono"
+                style={{ minHeight: 72 }}
+                aria-invalid={!!fieldErrors['action.command']}
+                value={cmdCommand}
+                onChange={(e) => setCmdCommand(e.target.value)}
+                placeholder="tail -n 200 /var/log/app.log | grep -i timeout"
+              />
+            </label>
+            <FieldError msg={fieldErrors['action.command']} />
+            <label className="flex flex-col gap-1 text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
+              <span>{t('cases:runCommandTimeoutLabel')}</span>
+              <input className="input-base input-xs" type="number" min={1000} max={300000} value={cmdTimeout} onChange={(e) => setCmdTimeout(e.target.value)} />
+            </label>
+            <div className="flex flex-col gap-1.5 p-2 rounded-[var(--radius-sm)]" style={{ border: '1px solid var(--border)', background: 'var(--muted)' }}>
+              <span className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>{t('cases:runCommandSaveVarLabel', { col: '{{var}}' })}</span>
+              <div className="flex gap-1.5">
+                <input className="input-base input-xs" style={{ width: 130 }} value={cmdSaveAs.varName} placeholder={t('cases:saveVarNamePlaceholder')} onChange={(e) => setCmdSaveAs({ ...cmdSaveAs, varName: e.target.value })} />
+                <select className="input-base input-xs" style={{ width: 96 }} value={cmdSaveAs.from} onChange={(e) => setCmdSaveAs({ ...cmdSaveAs, from: e.target.value as 'stdout' | 'stderr' })}>
+                  <option value="stdout">stdout</option>
+                  <option value="stderr">stderr</option>
+                </select>
+              </div>
+              <div className="flex gap-1.5">
+                <input className="input-base input-xs flex-1 font-mono" value={cmdSaveAs.pattern} placeholder={t('cases:runCommandSaveVarPatternPlaceholder')} onChange={(e) => setCmdSaveAs({ ...cmdSaveAs, pattern: e.target.value })} />
+                {cmdSaveAs.pattern.trim() && (
+                  <input className="input-base input-xs" style={{ width: 84 }} type="number" min={0} max={9} value={cmdSaveAs.group} onChange={(e) => setCmdSaveAs({ ...cmdSaveAs, group: e.target.value })} />
+                )}
+              </div>
+            </div>
+            <DbAssertionEditor value={cmdAssertion} onChange={setCmdAssertion} />
+            <p className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>{t('cases:runCommandHint')}</p>
           </div>
         )}
 

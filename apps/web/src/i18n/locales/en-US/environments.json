@@ -1,15 +1,15 @@
 {
   "title": "Environment Management",
-  "description": "Project-scoped maintenance of DB / syslog / web service objects; the default environment is used when not explicitly specified by cases, plans, or versions.",
+  "description": "Project-scoped maintenance of DB / SSH host / web service objects; the default environment is used when not explicitly specified by cases, plans, or versions.",
   "backToProject": "Back to project",
   "createEnv": "New environment",
   "editEnv": "Edit environment",
   "deleteEnv": "Delete environment",
   "loading": "Loading...",
   "emptyTitle": "No environments yet",
-  "emptyDescription": "Create an environment and add database / syslog / web service objects so executions can resolve connection info.",
+  "emptyDescription": "Create an environment and add database / SSH host / web service objects so executions can resolve connection info.",
   "default": "Default",
-  "emptyObjects": "No objects yet — add a database, syslog, or web service configuration",
+  "emptyObjects": "No objects yet — add a database, SSH host, or web service configuration",
   "notFilled": "Not filled in",
   "configured": "Configured",
   "notConfigured": "No credentials configured",
@@ -21,6 +21,7 @@
   "deleteObj": "Delete object",
   "objTypes": {
     "db": "Database",
+    "ssh": "SSH host",
     "web": "Web service"
   },
   "createdByWithName": "Created by {{name}}",
@@ -68,14 +69,14 @@
     "port": "Port (optional)",
     "portPlaceholder": "Leave blank to use the scheme's default port",
     "webHelp": "When a case fills in a relative path URL (e.g. /admin/login), it is joined with this service's origin to form the full address at execution time.",
-    "syslogHost": "syslog host",
-    "syslogUser": "syslog user",
+    "sshHost": "SSH host address",
+    "sshUser": "SSH user",
     "sshPort": "SSH port",
     "authTypeLabel": "Auth method",
     "sshPrivateKey": "SSH private key",
     "sshPassword": "SSH password",
     "sshPrivateKeyPem": "SSH private key (PEM)",
     "firstAddFill": "Fill in on first add",
-    "syslogFilePath": "syslog file path"
+    "sshHelp": "This host backs the “run command” step: the command text is passed through as-is, a non-zero exit code fails the step, and stdout can be asserted on or saved into a variable."
   }
 }
