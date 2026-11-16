@@ -12,7 +12,7 @@ import { encrypt } from '../lib/secret-crypto.js';
 import { attachCreators, attachCreator } from '../lib/creator.js';
 
 export const OBJECT_MASK = '••••••••';
-const OBJECT_TYPES = ['db', 'ssh', 'web'] as const;
+const OBJECT_TYPES = ['db', 'ssh', 'web', 'mobile', 'desktop'] as const;
 export type ObjectType = (typeof OBJECT_TYPES)[number];
 
 /** Output masking: payload.secret (AES triplet) → OBJECT_MASK, plus a hasSecret flag so the frontend
@@ -29,7 +29,8 @@ export function maskObjectPayload(row: typeof environmentObjects.$inferSelect) {
  * Input normalization: payload.password / payload.privateKey plaintext → encrypted into payload.secret;
  * when absent (left empty) → keep prev's old ciphertext (no-overwrite semantics). The secret field in the input is
  * always dropped (including the OBJECT_MASK placeholder — it's a masked value and must never be written back as real).
- * ssh picks which plaintext field to encrypt by authType (password / privateKey); db / web use password.
+ * ssh picks which plaintext field to encrypt by authType (password / privateKey); db / web use password;
+ * mobile / desktop use token.
  * Since 0041 web carries app login credentials: user / loginUrl pass through as-is, password is encrypted into payload.secret.
  */
 export function normalizeObjectPayload(
@@ -42,9 +43,13 @@ export function normalizeObjectPayload(
   delete out.secret;
   const plain = objectType === 'ssh'
     ? (out.authType === 'password' ? out.password : out.privateKey)
-    : out.password;
+    : objectType === 'mobile' || objectType === 'desktop'
+      ? out.token
+      : out.password;
   delete out.password;
   delete out.privateKey;
+  // The plaintext token of a mobile / desktop object must never be persisted.
+  delete out.token;
   if (typeof plain === 'string' && plain.length > 0) {
     const e = encrypt(plain);
     out.secret = { c: e.ciphertext.toString('base64'), i: e.iv.toString('base64'), t: e.tag.toString('base64') };
@@ -97,6 +102,26 @@ async function assertWebPayload(
       return p?.name === name;
     });
     if (dup) throw new HttpError(409, 'web_name_conflict', `web 服务 name "${name}" 在该环境已存在`);
+  }
+}
+
+/** Label uniqueness within (environment, objectType): the mobile / desktop reference key is the object label,
+ *  so two objects of the same type sharing a label would make the reference ambiguous.
+ *  Only enforced for mobile / desktop — db / ssh objects have never been label-checked, and existing
+ *  production data may already contain duplicates. */
+async function assertObjectLabelAvailable(
+  tx: Pick<typeof db, 'select'>,
+  environmentId: string,
+  objectType: ObjectType,
+  label: string,
+  selfObjectId?: string,
+) {
+  const rows = await tx.select({ id: environmentObjects.id, label: environmentObjects.label })
+    .from(environmentObjects)
+    .where(and(eq(environmentObjects.environmentId, environmentId), eq(environmentObjects.objectType, objectType)));
+  const dup = rows.some((r) => r.label === label && r.id !== selfObjectId);
+  if (dup) {
+    throw new HttpError(409, 'environment_object_label_conflict', `对象名称 "${label}" 在该环境的同类对象中已存在`);
   }
 }
 
@@ -157,6 +182,36 @@ function assertSshPayload(payload: Record<string, unknown>): void {
   }
   if (payload.authType !== undefined && payload.authType !== null && payload.authType !== 'key' && payload.authType !== 'password') {
     throw new HttpError(400, 'invalid_ssh_payload', 'SSH 主机对象 authType 只能是 key 或 password');
+  }
+}
+
+/** mobile object payload validation: os must be ios|android; deviceRef must be a non-empty string;
+ *  remoteEndpoint is optional (empty = local simulator). The token is transient plaintext
+ *  (encrypted into payload.secret by normalizeObjectPayload) and is never validated here —
+ *  the "remote endpoint without token" rule is an execution-time check, same as the old device target. */
+function assertMobilePayload(payload: Record<string, unknown>): void {
+  if (payload.os !== 'ios' && payload.os !== 'android') {
+    throw new HttpError(400, 'invalid_mobile_payload', '移动端对象 os 只能是 ios 或 android');
+  }
+  if (typeof payload.deviceRef !== 'string' || payload.deviceRef.trim().length === 0) {
+    throw new HttpError(400, 'invalid_mobile_payload', '移动端对象 deviceRef 不能为空');
+  }
+  if (payload.remoteEndpoint !== undefined && payload.remoteEndpoint !== null && typeof payload.remoteEndpoint !== 'string') {
+    throw new HttpError(400, 'invalid_mobile_payload', '移动端对象 remoteEndpoint 必须是字符串');
+  }
+}
+
+/** desktop object payload validation: host must be a non-empty string; port must be an integer 1..65535;
+ *  enabled is an optional boolean. The token is transient plaintext (encrypted into payload.secret). */
+function assertDesktopPayload(payload: Record<string, unknown>): void {
+  if (typeof payload.host !== 'string' || payload.host.trim().length === 0) {
+    throw new HttpError(400, 'invalid_desktop_payload', '桌面端对象 host 不能为空');
+  }
+  if (!Number.isInteger(payload.port) || (payload.port as number) < 1 || (payload.port as number) > 65535) {
+    throw new HttpError(400, 'invalid_desktop_payload', '桌面端对象 port 必须是 1-65535 的整数');
+  }
+  if (payload.enabled !== undefined && payload.enabled !== null && typeof payload.enabled !== 'boolean') {
+    throw new HttpError(400, 'invalid_desktop_payload', '桌面端对象 enabled 必须是布尔值');
   }
 }
 
@@ -227,6 +282,14 @@ export async function createEnvironment(
         if (o.objectType === 'ssh') {
           assertSshPayload(o.payload);
         }
+        if (o.objectType === 'mobile') {
+          assertMobilePayload(o.payload);
+          await assertObjectLabelAvailable(tx, inserted.id, 'mobile', o.label ?? '默认');
+        }
+        if (o.objectType === 'desktop') {
+          assertDesktopPayload(o.payload);
+          await assertObjectLabelAvailable(tx, inserted.id, 'desktop', o.label ?? '默认');
+        }
         await tx.insert(environmentObjects).values({
           environmentId: inserted.id,
           objectType: o.objectType,
@@ -290,6 +353,14 @@ export async function insertEnvironmentObject(
     if (input.objectType === 'ssh') {
       assertSshPayload(input.payload);
     }
+    if (input.objectType === 'mobile') {
+      assertMobilePayload(input.payload);
+      await assertObjectLabelAvailable(tx, environmentId, 'mobile', input.label ?? '默认');
+    }
+    if (input.objectType === 'desktop') {
+      assertDesktopPayload(input.payload);
+      await assertObjectLabelAvailable(tx, environmentId, 'desktop', input.label ?? '默认');
+    }
     if (input.isDefault) {
       await tx.update(environmentObjects).set({ isDefault: false })
         .where(and(eq(environmentObjects.environmentId, environmentId), eq(environmentObjects.objectType, input.objectType)));
@@ -334,6 +405,12 @@ export async function upsertEnvironmentObject(
       if (input.objectType === 'ssh') {
         assertSshPayload(merged);
       }
+      if (input.objectType === 'mobile') {
+        assertMobilePayload(merged);
+      }
+      if (input.objectType === 'desktop') {
+        assertDesktopPayload(merged);
+      }
       const payload = normalizeObjectPayload(input.objectType, merged, prev);
       const update: Record<string, unknown> = { payload, updatedAt: new Date() };
       if (input.isDefault !== undefined) update.isDefault = input.isDefault;
@@ -347,6 +424,14 @@ export async function upsertEnvironmentObject(
     }
     if (input.objectType === 'ssh') {
       assertSshPayload(input.payload);
+    }
+    if (input.objectType === 'mobile') {
+      assertMobilePayload(input.payload);
+      await assertObjectLabelAvailable(tx, environmentId, 'mobile', label);
+    }
+    if (input.objectType === 'desktop') {
+      assertDesktopPayload(input.payload);
+      await assertObjectLabelAvailable(tx, environmentId, 'desktop', label);
     }
     return (await tx.insert(environmentObjects).values({
       environmentId,
@@ -382,6 +467,15 @@ export async function updateEnvironmentObject(objectId: string, patch: { label?:
   }
   if (payload !== undefined && existing.objectType === 'ssh') {
     assertSshPayload(payload);
+  }
+  if (payload !== undefined && existing.objectType === 'mobile') {
+    assertMobilePayload(payload);
+  }
+  if (payload !== undefined && existing.objectType === 'desktop') {
+    assertDesktopPayload(payload);
+  }
+  if (patch.label !== undefined && (existing.objectType === 'mobile' || existing.objectType === 'desktop')) {
+    await assertObjectLabelAvailable(db, existing.environmentId, existing.objectType as ObjectType, patch.label, objectId);
   }
   const rows = await db.update(environmentObjects).set({
     ...(patch.label !== undefined ? { label: patch.label } : {}),

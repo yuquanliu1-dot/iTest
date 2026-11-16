@@ -16,7 +16,7 @@ import { probeSsh } from '../execute/sshExec.js';
 
 export const environmentsRoute = Router();
 
-const OBJECT_TYPES = ['db', 'ssh', 'web'] as const;
+const OBJECT_TYPES = ['db', 'ssh', 'web', 'mobile', 'desktop'] as const;
 
 environmentsRoute.get('/projects/:projectId/environments', async (req, res) => {
   const projectId = (req.params as { projectId: string }).projectId;
