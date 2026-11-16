@@ -9,7 +9,7 @@ import { caseTags, datasets, groups, planCases, planCaseGroups, productLines, pr
 import type { AppRef } from '../db/schema.js';
 import { HttpError } from '../middleware/errorHandler.js';
 import { resolveCaseUrl } from '../lib/resolve-url.js';
-import { resolveDatasetProjectId, resolveDeviceTargetProjectId, resolveEnvironmentProjectId, resolveVersionProjectId } from './projectAccess.js';
+import { resolveDatasetProjectId, resolveDeviceTargetProjectId, resolveEnvironmentProjectId, resolveExecutionNodeProjectId, resolveVersionProjectId } from './projectAccess.js';
 import { assertDatasetRowIndexes } from './datasets.service.js';
 import { migrateAssertion, normalizeAssertionInput, sanitizeAssertion } from '../lib/step-migration.js';
 import { attachCreator } from '../lib/creator.js';
@@ -202,10 +202,12 @@ export interface UpdateCasePatch {
   expectedOutcome?: string | null;
   requirementNo?: string | null;
   // 2026-10-07: mobile support
-  platform?: 'web' | 'mobile';
+  platform?: 'web' | 'mobile' | 'desktop';
   mobileOs?: 'ios' | 'android' | null;
   mobileDeviceTargetId?: string | null;
   appRef?: AppRef | null;
+  // 2026-11-16: desktop support
+  desktopNodeId?: string | null;
 }
 
 export async function updateCase(caseId: string, patch: UpdateCasePatch) {
@@ -264,6 +266,12 @@ export async function updateCase(caseId: string, patch: UpdateCasePatch) {
     const dtPid = await resolveDeviceTargetProjectId(patch.mobileDeviceTargetId);
     if (!dtPid) throw new HttpError(404, 'not_found', 'device target not found');
     if (dtPid !== targetPid) throw new HttpError(400, 'device_target_project_mismatch', 'device target does not belong to this project');
+  }
+  // 2026-11-16: desktop execution node cross-project assertion (service-level fallback)
+  if (patch.desktopNodeId !== undefined && patch.desktopNodeId !== null) {
+    const enPid = await resolveExecutionNodeProjectId(patch.desktopNodeId);
+    if (!enPid) throw new HttpError(404, 'not_found', 'execution node not found');
+    if (enPid !== targetPid) throw new HttpError(400, 'execution_node_project_mismatch', 'execution node does not belong to this project');
   }
   if (patch.tagIds !== undefined) await assertTagsBelongToOrg(patch.tagIds, targetPid);
   // Dataset switched/unbound: this case's row-level overrides in every plan are cleared together (the index space belongs to the old dataset).
@@ -524,6 +532,12 @@ export async function copyCaseCore({ caseId, targetGroupId, targetVersionId }: C
     const dtPid = await resolveDeviceTargetProjectId(src.mobileDeviceTargetId);
     if (await ownedByTarget(dtPid)) mobileDeviceTargetId = src.mobileDeviceTargetId;
   }
+  // Same for the execution node (desktop).
+  let desktopNodeId: string | null = null;
+  if (src.desktopNodeId) {
+    const enPid = await resolveExecutionNodeProjectId(src.desktopNodeId);
+    if (await ownedByTarget(enPid)) desktopNodeId = src.desktopNodeId;
+  }
   const inserted = await db
     .insert(testCases)
     .values({
@@ -551,6 +565,7 @@ export async function copyCaseCore({ caseId, targetGroupId, targetVersionId }: C
       mobileOs: src.mobileOs,
       mobileDeviceTargetId,
       appRef: src.appRef,
+      desktopNodeId,
       // Environment-side bindings (default env / named web service) point at project-scoped environment objects:
       // nulled on cross-project copies — otherwise the copy would point at another project's environment and execution fails with "environment does not belong to this project".
       defaultEnvId,

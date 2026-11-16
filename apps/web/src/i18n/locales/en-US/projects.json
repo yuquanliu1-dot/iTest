@@ -37,6 +37,7 @@
   "manageEnvironments": "Environments",
   "datasets": "Datasets",
   "deviceTargets": "Device targets",
+  "executionNodes": "Execution nodes",
   "loadingVersions": "Loading versions…",
   "noVersions": "No versions",
   "versionStats": "Cases {{cases}} · Plans {{plans}}",

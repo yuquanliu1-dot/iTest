@@ -31,6 +31,8 @@ import zhDatasets from './locales/zh-CN/datasets.json';
 import enDatasets from './locales/en-US/datasets.json';
 import zhDevice from './locales/zh-CN/device.json';
 import enDevice from './locales/en-US/device.json';
+import zhNode from './locales/zh-CN/node.json';
+import enNode from './locales/en-US/node.json';
 import zhMobile from './locales/zh-CN/mobile.json';
 import enMobile from './locales/en-US/mobile.json';
 import zhErrors from './locales/zh-CN/errors.json';
@@ -45,8 +47,8 @@ export type Lang = 'zh-CN' | 'en-US';
 export const LANG_STORAGE_KEY = 'itest-lang';
 
 const resources = {
-  'zh-CN': { common: zhCommon, auth: zhAuth, settings: zhSettings, projects: zhProjects, productLines: zhProductLines, members: zhMembers, cases: zhCases, groups: zhGroups, plans: zhPlans, reports: zhReports, overview: zhOverview, assistant: zhAssistant, environments: zhEnvironments, datasets: zhDatasets, device: zhDevice, mobile: zhMobile, errors: zhErrors, landing: zhLanding, explorations: zhExplorations },
-  'en-US': { common: enCommon, auth: enAuth, settings: enSettings, projects: enProjects, productLines: enProductLines, members: enMembers, cases: enCases, groups: enGroups, plans: enPlans, reports: enReports, overview: enOverview, assistant: enAssistant, environments: enEnvironments, datasets: enDatasets, device: enDevice, mobile: enMobile, errors: enErrors, landing: enLanding, explorations: enExplorations },
+  'zh-CN': { common: zhCommon, auth: zhAuth, settings: zhSettings, projects: zhProjects, productLines: zhProductLines, members: zhMembers, cases: zhCases, groups: zhGroups, plans: zhPlans, reports: zhReports, overview: zhOverview, assistant: zhAssistant, environments: zhEnvironments, datasets: zhDatasets, device: zhDevice, node: zhNode, mobile: zhMobile, errors: zhErrors, landing: zhLanding, explorations: zhExplorations },
+  'en-US': { common: enCommon, auth: enAuth, settings: enSettings, projects: enProjects, productLines: enProductLines, members: enMembers, cases: enCases, groups: enGroups, plans: enPlans, reports: enReports, overview: enOverview, assistant: enAssistant, environments: enEnvironments, datasets: enDatasets, device: enDevice, node: enNode, mobile: enMobile, errors: enErrors, landing: enLanding, explorations: enExplorations },
 };
 
 void i18n.use(initReactI18next).init({

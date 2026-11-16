@@ -536,6 +536,7 @@ export default function ProjectsHome() {
                         onOpenEnvironments={() => navigate(`/p/${p.id}/environments`)}
                         onOpenDatasets={() => navigate(`/p/${p.id}/datasets`)}
                         onOpenDeviceTargets={() => navigate(`/p/${p.id}/device-targets`)}
+                        onOpenExecutionNodes={() => navigate(`/p/${p.id}/execution-nodes`)}
                       />
                     ))}
                   </TableBody>
@@ -878,6 +879,7 @@ interface ProjectTableRowProps {
   onOpenEnvironments: () => void;
   onOpenDatasets: () => void;
   onOpenDeviceTargets: () => void;
+  onOpenExecutionNodes: () => void;
 }
 
 /** One row of the flat table: main row (project/ownership/counts/actions) + expanded row (version management panel). */
@@ -895,6 +897,7 @@ function ProjectTableRow({
   onOpenEnvironments,
   onOpenDatasets,
   onOpenDeviceTargets,
+  onOpenExecutionNodes,
 }: ProjectTableRowProps) {
   const { t } = useTranslation();
   return (
@@ -950,6 +953,7 @@ function ProjectTableRow({
             <IconButton icon="database" title={t('projects:manageEnvironments')} onClick={onOpenEnvironments} />
             <IconButton icon="table" title={t('projects:datasets')} onClick={onOpenDatasets} />
             <IconButton icon="tablet" title={t('projects:deviceTargets')} onClick={onOpenDeviceTargets} />
+            <IconButton icon="terminal" title={t('projects:executionNodes')} onClick={onOpenExecutionNodes} />
             <IconButton icon="trash" title={t('projects:deleteProject')} tone="destructive" onClick={onDelete} />
           </div>
         </TableCell>

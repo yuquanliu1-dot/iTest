@@ -66,8 +66,8 @@ const PatchBody = CaseBodyBase.partial()
     // Dataset row selection: array of enabled row indexes. [] = all enabled rows; null = clear the selection.
     // Cross-field validation (dataset must be bound first / indexes within range) is done in the service layer (superRefine at the end of PatchBody).
     datasetRowIndexes: z.array(z.number().int().min(0)).max(500).nullable().optional(),
-    // 2026-10-07: mobile support
-    platform: z.enum(['web', 'mobile']).optional(),
+    // 2026-10-07: mobile support; 2026-11-16: desktop (Electron) support
+    platform: z.enum(['web', 'mobile', 'desktop']).optional(),
     mobileOs: z.enum(['ios', 'android']).nullable().optional(),
     mobileDeviceTargetId: z.string().uuid().nullable().optional(),
     appRef: z.object({
@@ -75,6 +75,8 @@ const PatchBody = CaseBodyBase.partial()
       appPath: z.string().optional(),
       launchArgs: z.array(z.string()).max(50).optional(),
     }).nullable().optional(),
+    // Desktop platform: bound execution node (execution_nodes id); null = unbind, undefined = leave unchanged
+    desktopNodeId: z.string().uuid().nullable().optional(),
   })
   .superRefine(checkWindowStrategy);
 
@@ -351,7 +353,7 @@ casesRoute.patch('/:id', async (req, res) => {
     await assertDatasetVisible(body.datasetId, req.user!);
   }
   // 2026-10-07: on mobile platform, mobileOs/mobileDeviceTargetId/appRef must all be present (merged with existing fields)
-  // platform=web clears the mobile fields
+  // 2026-11-16: on desktop platform, desktopNodeId must be present; cross-platform fields are cleared on switch
   if (body.platform !== undefined) {
     const existing = await getCaseDetail(req.params.id!);
     if (body.platform === 'mobile') {
@@ -361,16 +363,30 @@ casesRoute.patch('/:id', async (req, res) => {
       if (!mOs || !mDt || !aRef?.bundleId) {
         throw new HttpError(400, 'mobile_config_required', 'mobile case requires mobileOs, mobileDeviceTargetId, appRef.bundleId');
       }
-    } else {
-      // platform=web: clear mobile fields (avoid leaving mobile config on a web case)
+      body.desktopNodeId = null;
+    } else if (body.platform === 'desktop') {
+      const node = body.desktopNodeId ?? existing?.desktopNodeId ?? null;
+      if (!node) {
+        throw new HttpError(400, 'desktop_config_required', 'desktop case requires desktopNodeId');
+      }
       body.mobileOs = null;
       body.mobileDeviceTargetId = null;
       body.appRef = null;
+    } else {
+      // platform=web: clear mobile and desktop fields (avoid leaving stale config on a web case)
+      body.mobileOs = null;
+      body.mobileDeviceTargetId = null;
+      body.appRef = null;
+      body.desktopNodeId = null;
     }
   }
   if (body.mobileDeviceTargetId !== undefined && body.mobileDeviceTargetId !== null) {
     const { assertDeviceTargetVisible } = await import('../services/projectAccess.js');
     await assertDeviceTargetVisible(body.mobileDeviceTargetId, req.user!);
+  }
+  if (body.desktopNodeId !== undefined && body.desktopNodeId !== null) {
+    const { assertExecutionNodeVisible } = await import('../services/projectAccess.js');
+    await assertExecutionNodeVisible(body.desktopNodeId, req.user!);
   }
   // scenario matching / env ownership / tag org checks are enforced by the service as fallback
   res.json(await updateCase(req.params.id!, body));

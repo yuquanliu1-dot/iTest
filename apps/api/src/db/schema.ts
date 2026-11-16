@@ -72,6 +72,9 @@ export const testCases = pgTable('test_cases', {
   mobileOs: varchar('mobile_os', { length: 16 }),
   mobileDeviceTargetId: uuid('mobile_device_target_id').references(() => deviceTargets.id, { onDelete: 'set null' }),
   appRef: jsonb('app_ref').$type<AppRef | null>(),
+  /** Desktop execution node (execution_nodes.id); only meaningful when platform='desktop'.
+   *  Same "nullable FK + set null" convention as mobileDeviceTargetId: deleting a node unbinds without cascading into cases. */
+  desktopNodeId: uuid('desktop_node_id').references(() => executionNodes.id, { onDelete: 'set null' }),
   /** Creator (aligned with the plan_schedules.created_by_user_id convention); set to NULL on user deletion, cases unaffected */
   createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -731,6 +734,28 @@ export const deviceTargets = pgTable('device_targets', {
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (t) => ({
   uniqByProjectName: uniqueIndex('device_targets_project_name_uq').on(t.projectId, t.name),
+}));
+
+// Execution node: a remote machine hosting the desktop SUT (Electron) and exposing its DevTools CDP through a
+// token-authed TCP relay. Chromium hard-binds CDP to loopback (--remote-debugging-address is ignored), so the relay
+// is the only cross-host transport: platform → node:relayPort (Bearer token) → loopback:cdpPort.
+// Peer of device_targets (project-scoped resource with the same shape); cases bind via test_cases.desktop_node_id.
+export const executionNodes = pgTable('execution_nodes', {
+  id: uuid('id').primaryKey().defaultRandom(),
+  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
+  name: varchar('name', { length: 128 }).notNull(),
+  /** Relay host (LAN IP or resolvable name; the IP literal keeps Chromium's DevTools Host check happy). */
+  host: varchar('host', { length: 255 }).notNull(),
+  /** Relay TCP port (forwards to the app's loopback CDP port). */
+  port: integer('port').notNull(),
+  /** Relay auth token ciphertext: AES-256-GCM triple (isomorphic to device_targets.remote_auth_token). */
+  authToken: jsonb('auth_token').$type<{ c: string; i: string; t: string }>(),
+  /** Soft switch: disabled nodes stay listed but reject case binding / probe / execution. */
+  enabled: boolean('enabled').notNull().default(true),
+  createdAt: timestamp('created_at').defaultNow().notNull(),
+  updatedAt: timestamp('updated_at').defaultNow().notNull(),
+}, (t) => ({
+  uniqByProjectName: uniqueIndex('execution_nodes_project_name_uq').on(t.projectId, t.name),
 }));
 
 export const datasets = pgTable('datasets', {

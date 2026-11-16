@@ -25,8 +25,9 @@ interface Props {
   availableVars?: string[];
   datasetVars?: string[];
   caseId?: string;
-  /** For mobile cases, enables mobile step kinds + hides web-only kinds; also affects the kind dropdown and form fields. */
-  platform?: 'web' | 'mobile';
+  /** For mobile cases, enables mobile step kinds + hides web-only kinds; also affects the kind dropdown and form fields.
+   *  Desktop cases use the same web step kinds (the executor drives the Electron app over CDP with the web DSL). */
+  platform?: 'web' | 'mobile' | 'desktop';
   onSave: (next: StepClip) => void;
   onClose: () => void;
 }
@@ -120,7 +121,7 @@ interface FormProps {
   availableVars: string[];
   datasetVars: string[];
   caseId?: string;
-  platform?: 'web' | 'mobile';
+  platform?: 'web' | 'mobile' | 'desktop';
   buildActionRef: RefObject<(() => Record<string, unknown> | null) | null>;
   onCancel: () => void;
   onSave: (built: StepClip) => void;

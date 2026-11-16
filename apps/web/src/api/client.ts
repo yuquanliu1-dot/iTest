@@ -452,6 +452,10 @@ export const api = {
         requirementNo: string | null;
         /** Track 1: case-level expected outcome description. Empty string is converted to null by the caller. */
         expectedOutcome: string | null;
+        /** Execution platform; switching TO mobile is rejected server-side without the full mobile config. */
+        platform?: 'web' | 'mobile' | 'desktop';
+        /** Desktop execution node (execution_nodes.id); required when platform='desktop'. */
+        desktopNodeId?: string | null;
       }>,
     ) => request<TestCase>(`/cases/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
     remove: (id: string) => request<{ ok: boolean }>(`/cases/${id}`, { method: 'DELETE' }),

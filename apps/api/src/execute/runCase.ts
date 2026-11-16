@@ -10,6 +10,7 @@ import { loadDatasetForRun, type DatasetRowExec } from '../services/datasets.ser
 import type { WindowStrategy, PreflightReport } from '@itest/shared';
 import { WebEngine } from './webEngine.js';
 import { MobileEngine } from './mobileEngine.js';
+import { DesktopEngine } from './desktopEngine.js';
 import { EngineUnavailable, type Engine, type EngineInput } from './engine.js';
 import { WebServiceMissing } from './envContext.js';
 import { readAiFallbackSettings } from './aiFallback.js';
@@ -448,6 +449,55 @@ async function runCaseOnceInner(
           status = 'failed';
         } else {
           logger.warn({ err: e, caseId, reportId }, 'mobile engine execution failed; writing CDPUnavailable failed report');
+          stepResults = [{
+            order: 1, status: 'failed', durationMs: 0,
+            startedAt: new Date().toISOString(),
+            error: e instanceof Error ? e.message : String(e),
+            failureReason: 'CDPUnavailable',
+            humanMessage: '执行失败',
+          }];
+          status = 'failed';
+        }
+      } finally {
+        try { await engine.release(engineInput); } catch { /* swallow */ }
+        if (envCtx && !opts?.ownedBrowser) envCtx.close().catch(() => undefined);
+      }
+    } else if (caseRow.platform === 'desktop') {
+      // Desktop cases: attach to the bound execution node's app window and replay there (DesktopEngine).
+      // No login-preparation chain / storageState / window strategy — all web semantics.
+      const engine = new DesktopEngine();
+      const engineInput: EngineInput = {
+        caseId,
+        caseTitle: caseRow.title,
+        caseUrl: null,
+        expectedOutcome: caseRow.expectedOutcome ?? null,
+        steps: stepInput,
+        reportId,
+        projectId,
+        incognito,
+        desktopNodeId: caseRow.desktopNodeId ?? null,
+        ...(rowPlan ? { sensitiveVarKeys: rowPlan.sensitiveVarKeys } : {}),
+        ...(initialVars ? { initialVars } : {}),
+        ...(opts?.liveView ? { liveView: opts.liveView } : {}),
+        ...(aiFallback.locatorFailed ? { aiFallback } : {}),
+        ...(opts?.shouldAbort ? { shouldAbort: opts.shouldAbort } : {}),
+      };
+      try {
+        await engine.prepare(engineInput);
+        stepResults = await engine.execute(engineInput, undefined, (r: PreflightReport) => { preflightReport = r; }, onStep);
+        const failed = stepResults.filter((r) => r.status === 'failed').length;
+        status = failed === 0 ? 'passed' : 'failed';
+      } catch (e) {
+        if (e instanceof EngineUnavailable) {
+          stepResults = [{
+            order: 1, status: 'failed', durationMs: 0,
+            startedAt: new Date().toISOString(),
+            error: e.message, failureReason: 'EngineUnavailable',
+            humanMessage: '桌面端引擎不可用：' + e.message,
+          }];
+          status = 'failed';
+        } else {
+          logger.warn({ err: e, caseId, reportId }, 'desktop engine execution failed; writing CDPUnavailable failed report');
           stepResults = [{
             order: 1, status: 'failed', durationMs: 0,
             startedAt: new Date().toISOString(),

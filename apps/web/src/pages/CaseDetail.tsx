@@ -549,6 +549,38 @@ export default function CaseDetail() {
     onError: (e: Error) => toast(localizeApiError(e), 'error'),
   });
 
+  /** Execution platform switch: web/desktop (mobile stays display-only — the backend rejects switching TO mobile
+   *  without the full mobile config, which only the API/mobile-recorder path provides).
+   *  Switching to desktop auto-binds the bound node or the first registered one; zero nodes → info toast, no request. */
+  const { data: execNodes } = useQuery({
+    queryKey: ['executionNodes', projectId],
+    queryFn: () => api.executionNodes.list(projectId!),
+    enabled: !!projectId,
+  });
+  const switchPlatform = useMutation({
+    mutationFn: (v: { platform: 'web' | 'mobile' | 'desktop'; desktopNodeId?: string | null }) =>
+      api.cases.patch(id!, { platform: v.platform, desktopNodeId: v.desktopNodeId }),
+    onSuccess: () => {
+      toast(t('cases:saved'), 'success');
+      qc.invalidateQueries({ queryKey: ['case', id] });
+      qc.invalidateQueries({ queryKey: ['cases', projectId] });
+    },
+    onError: (e: Error) => toast(localizeApiError(e), 'error'),
+  });
+
+  const onSwitchPlatform = (v: 'web' | 'mobile' | 'desktop') => {
+    if (v === 'desktop') {
+      const nodeId = caseDetail?.desktopNodeId ?? (execNodes ?? [])[0]?.id ?? null;
+      if (!nodeId) {
+        toast(t('cases:desktopNoNodesHint'), 'info');
+        return;
+      }
+      switchPlatform.mutate({ platform: 'desktop', desktopNodeId: nodeId });
+      return;
+    }
+    switchPlatform.mutate({ platform: v });
+  };
+
   const moveScenario = useMutation({
     mutationFn: (scenarioId: string | null) => api.cases.patch(id!, { scenarioId }),
     onSuccess: () => {
@@ -1388,6 +1420,51 @@ export default function CaseDetail() {
                   </Button>
                 </div>,
                 document.body
+              )}
+            </div>
+
+            <div className="bg-card border rounded-[var(--radius-md)] p-4">
+              <div className="text-[11px] font-medium uppercase tracking-[0.03em] mb-2" style={{ color: 'var(--muted-foreground)' }}>
+                {t('cases:platform')}
+              </div>
+              <Segmented
+                value={caseDetail.platform ?? 'web'}
+                onChange={(v) => onSwitchPlatform(v as 'web' | 'mobile' | 'desktop')}
+                options={[
+                  { value: 'web', label: t('cases:platformWeb') },
+                  { value: 'desktop', label: t('cases:platformDesktop') },
+                  // Mobile only appears when the case is already mobile: switching TO mobile needs the full mobile config, backend rejects it otherwise.
+                  ...(caseDetail.platform === 'mobile' ? [{ value: 'mobile', label: t('cases:platformMobile') }] : []),
+                ]}
+              />
+              {(caseDetail.platform ?? 'web') === 'desktop' && (
+                <div className="flex flex-col gap-1 mt-3">
+                  <span className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>{t('cases:desktopNodeLabel')}</span>
+                  <select
+                    className="input-base input-sm"
+                    value={caseDetail.desktopNodeId ?? ''}
+                    disabled={switchPlatform.isPending}
+                    onChange={(e) => switchPlatform.mutate({ platform: 'desktop', desktopNodeId: e.target.value || null })}
+                  >
+                    {caseDetail.desktopNodeId === null && <option value="">{t('cases:desktopNodeUnbound')}</option>}
+                    {(execNodes ?? []).map((n) => (
+                      <option key={n.id} value={n.id}>{n.name}</option>
+                    ))}
+                  </select>
+                  {(execNodes ?? []).length === 0 && (
+                    <button
+                      type="button"
+                      className="text-[11px] text-left mt-1 cursor-pointer"
+                      style={{ color: 'var(--info)' }}
+                      onClick={() => navigate(projectId ? `/p/${projectId}/execution-nodes` : '/')}
+                    >
+                      {t('cases:desktopNoNodesAction')}
+                    </button>
+                  )}
+                  <p className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
+                    {t('cases:desktopNodeHint')}
+                  </p>
+                </div>
               )}
             </div>
 

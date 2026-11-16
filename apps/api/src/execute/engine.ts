@@ -38,6 +38,8 @@ export interface EngineInput {
   appRef?: { bundleId: string; appPath?: string; launchArgs?: string[] } | null;
   deviceTargetId?: string | null;
   mobileOs?: 'ios' | 'android' | null;
+  /** Desktop platform: bound execution node id (relay host/port + decrypted token are resolved by the engine). */
+  desktopNodeId?: string | null;
   /** playground live-view source: setPage on each newly opened page so the view follows execution (plan runs / single-case runs). */
   liveView?: import('./liveView.js').LiveViewHandle;
   /** Abort checkpoint (plan-run cancel): runPlan injects isCancelRequested; the step loop polls before each step starts. */
@@ -45,7 +47,7 @@ export interface EngineInput {
 }
 
 export interface Engine {
-  readonly platform: 'web' | 'mobile';
+  readonly platform: 'web' | 'mobile' | 'desktop';
   /** After each step ends (passed/failed both already in results), callbacks with that step's result — lets the runCase layer persist incrementally,
    *  so the report page's 2s polling sees results step by step instead of waiting for the whole run to finish. */
   execute(

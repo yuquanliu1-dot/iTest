@@ -1,6 +1,6 @@
 import { eq, inArray } from 'drizzle-orm';
 import { db } from '../db/client.js';
-import { datasets, deviceTargets, groups, productLines, projects, projectVersions, reports, testCases, testEnvironments, planRuns } from '../db/schema.js';
+import { datasets, deviceTargets, executionNodes, groups, productLines, projects, projectVersions, reports, testCases, testEnvironments, planRuns } from '../db/schema.js';
 import { HttpError } from '../middleware/errorHandler.js';
 import type { AuthUser } from './auth.service.js';
 import { visibleOrgIdsFor } from './orgTree.js';
@@ -156,6 +156,24 @@ export async function resolveDeviceTargetProjectId(deviceTargetId: string): Prom
 export async function assertDeviceTargetVisible(deviceTargetId: string, user: AuthUser): Promise<{ projectId: string }> {
   const projectId = await resolveDeviceTargetProjectId(deviceTargetId);
   if (!projectId) throw new HttpError(404, 'not_found', 'device target not found');
+  await assertProjectVisible(projectId, user);
+  return { projectId };
+}
+
+/** Resolve the execution node's owning project id (execution_node → project); returns null when the chain is missing. */
+export async function resolveExecutionNodeProjectId(nodeId: string): Promise<string | null> {
+  const rows = await db
+    .select({ projectId: executionNodes.projectId })
+    .from(executionNodes)
+    .where(eq(executionNodes.id, nodeId))
+    .limit(1);
+  return rows[0]?.projectId ?? null;
+}
+
+/** execution node visibility assertion: judged via the owning project; the 404 wording doesn't distinguish "missing" from "invisible". */
+export async function assertExecutionNodeVisible(nodeId: string, user: AuthUser): Promise<{ projectId: string }> {
+  const projectId = await resolveExecutionNodeProjectId(nodeId);
+  if (!projectId) throw new HttpError(404, 'not_found', 'execution node not found');
   await assertProjectVisible(projectId, user);
   return { projectId };
 }
