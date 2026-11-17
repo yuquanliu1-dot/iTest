@@ -157,4 +157,30 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
     await waitFor(() => expect(probeObject).toHaveBeenCalledWith('dt-1'));
     await waitFor(() => expect(showToast).toHaveBeenCalledWith('中继连接失败', 'error'));
   });
+
+  it('desktop 编辑：读回回填表单、令牌不回显，保存按 PATCH 且 label 保留', async () => {
+    renderEnvironments([{ ...desktopObject, payload: { host: '10.1.1.5', port: 4311, enabled: false } }]);
+    await waitFor(() => expect(screen.getByText('桌面端 · win-node')).toBeTruthy());
+
+    // 编辑对象 is the object-row pencil (编辑环境 belongs to the env header row)
+    fireEvent.click(screen.getByRole('button', { name: '编辑对象' }));
+    await waitFor(() => expect(screen.getByText('桌面主机')).toBeTruthy());
+
+    // Read-back: host/port/label round-trip, enabled:false renders unchecked, token never echoed back
+    expect((screen.getByPlaceholderText('192.168.30.50') as HTMLInputElement).value).toBe('10.1.1.5');
+    expect((screen.getByPlaceholderText('4311') as HTMLInputElement).value).toBe('4311');
+    expect((screen.getByPlaceholderText('如：iPhone 15、测试机 A') as HTMLInputElement).value).toBe('win-node');
+    const enabled = screen.getByRole('checkbox', { name: '启用' }) as HTMLInputElement;
+    expect(enabled.checked).toBe(false);
+    expect((screen.getByPlaceholderText('留空表示不修改') as HTMLInputElement).value).toBe('');
+
+    fireEvent.change(screen.getByPlaceholderText('192.168.30.50'), { target: { value: '10.1.1.9' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+
+    await waitFor(() => expect(patchObject).toHaveBeenCalled());
+    expect(patchObject).toHaveBeenCalledWith('dt-1', {
+      label: 'win-node',
+      payload: { host: '10.1.1.9', port: 4311, enabled: false },
+    });
+  });
 });
