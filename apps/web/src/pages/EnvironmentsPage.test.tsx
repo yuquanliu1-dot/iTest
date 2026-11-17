@@ -102,11 +102,12 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
     expect(screen.getByRole('radio', { name: 'iOS' })).toBeTruthy();
     fireEvent.click(screen.getByRole('radio', { name: 'Android' }));
     expect(screen.getByPlaceholderText('如：iPhone 15、Pixel_7')).toBeTruthy();
-    expect(screen.getByPlaceholderText('留空表示不设置')).toBeTruthy();
+    // The token now lives in the guide's TokenRow, not as a separate form input
+    expect(screen.getByPlaceholderText('点「生成」，生成后立即复制下方命令')).toBeTruthy();
 
     fireEvent.change(screen.getByPlaceholderText('如：iPhone 15、测试机 A'), { target: { value: 'Pixel 7' } });
     fireEvent.change(screen.getByPlaceholderText('如：iPhone 15、Pixel_7'), { target: { value: 'Pixel_7' } });
-    fireEvent.change(screen.getByPlaceholderText('留空表示不设置'), { target: { value: 'tok-1' } });
+    fireEvent.change(screen.getByPlaceholderText('点「生成」，生成后立即复制下方命令'), { target: { value: 'tok-1' } });
     fireEvent.click(screen.getByRole('button', { name: '添加' }));
 
     await waitFor(() => expect(createObject).toHaveBeenCalled());
@@ -238,6 +239,41 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
     fireEvent.change(screen.getByPlaceholderText('192.168.30.50'), { target: { value: '10.0.0.9' } });
     fireEvent.click(screen.getByRole('button', { name: '探测窗口' }));
     await waitFor(() => expect(screen.getByText('连接成功 · 1 个窗口')).toBeTruthy());
+  });
+
+  it('mobile 弹窗：指引块渲染，系统切换更新需求行，生成 64 位令牌回显代理命令', async () => {
+    renderEnvironments();
+    fireEvent.click((await screen.findByRole('button', { name: '移动端' })));
+    await waitFor(() => expect(screen.getByText('设备标识')).toBeTruthy());
+
+    expect(screen.getByText('远程设备机接入指引 · 3 步')).toBeTruthy();
+    expect(screen.getByText('npm i -g agent-device@0.21.23')).toBeTruthy();
+    expect(screen.getByText(/macOS \+ Xcode/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('radio', { name: 'Android' }));
+    expect(screen.getByText(/Android SDK/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '生成' }));
+    const tokenInput = screen.getByPlaceholderText('点「生成」，生成后立即复制下方命令') as HTMLInputElement;
+    expect(tokenInput.value).toMatch(/^[0-9a-f]{64}$/);
+    expect(screen.getByText(new RegExp(tokenInput.value))).toBeTruthy();
+    expect(screen.getByText(/--daemon-auth-token/)).toBeTruthy();
+  });
+
+  it('mobile 测试连接：端点为空置灰；填写后可点，成功显示延迟', async () => {
+    testMobile.mockResolvedValue({ ok: true, latencyMs: 34 });
+    renderEnvironments();
+    fireEvent.click((await screen.findByRole('button', { name: '移动端' })));
+    await waitFor(() => expect(screen.getByText('设备标识')).toBeTruthy());
+
+    expect((screen.getByRole('button', { name: '测试连接' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.change(screen.getByPlaceholderText('如：http://10.0.0.5:4310，留空则用本机模拟器'), { target: { value: 'http://10.0.0.5:4310' } });
+    expect((screen.getByRole('button', { name: '测试连接' }) as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
+    await waitFor(() => expect(testMobile).toHaveBeenCalledWith({ endpoint: 'http://10.0.0.5:4310' }));
+    await waitFor(() => expect(screen.getByText('连接成功 · 34ms')).toBeTruthy());
   });
 
   it('行探测 toast：可映射错误拼出「探测失败 · 原始错误 —— 提示」', async () => {

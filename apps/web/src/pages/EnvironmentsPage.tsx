@@ -8,7 +8,7 @@ import { api, type Environment, type EnvironmentObject } from '../api/client';
 import { useUIStore } from '../stores/ui';
 import { creatorName } from '../lib/creatorName';
 import { probeFailureHint } from '../lib/envGuides';
-import { DesktopGuide } from './EnvironmentGuides';
+import { DesktopGuide, MobileGuide } from './EnvironmentGuides';
 import Icon from '../components/Icon';
 import EmptyState from '../components/ui/EmptyState';
 import IconButton from '../components/ui/IconButton';
@@ -300,9 +300,22 @@ export default function EnvironmentsPage() {
     onError: (e: Error) => toast(localizeApiError(e), 'error'),
   });
 
+  // Mobile form-value test: tests the remote proxy endpoint; the UI disables the button when the
+  // endpoint is empty (local mode) and the server also refuses empty endpoints (double safeguard).
+  const testMobileForm = useMutation({
+    mutationFn: () =>
+      api.environments.testMobile({
+        objectId: objForm.object?.id,
+        ...(objForm.remoteEndpoint.trim() ? { endpoint: objForm.remoteEndpoint.trim() } : {}),
+        ...(objForm.token ? { token: objForm.token } : {}),
+      }),
+    onError: (e: Error) => toast(localizeApiError(e), 'error'),
+  });
+
   const openObjForm = (env: Environment, objectType: ObjType, object: EnvironmentObject | null) => {
     testConn.reset();
     probeDesktopForm.reset();
+    testMobileForm.reset();
     const p = (object?.payload ?? {}) as Record<string, unknown>;
     setObjForm({
       ...EMPTY_OBJ_FORM,
@@ -669,6 +682,12 @@ export default function EnvironmentsPage() {
               </>
             ) : objForm.objectType === 'mobile' ? (
               <>
+                <MobileGuide
+                  token={objForm.token}
+                  onTokenChange={(token) => setObjForm((f) => ({ ...f, token }))}
+                  mobileOs={objForm.mobileOs}
+                  isEdit={!!objForm.object}
+                />
                 <Input
                   label={t('environments:form.objNameLabel')}
                   value={objForm.label}
@@ -686,25 +705,24 @@ export default function EnvironmentsPage() {
                     ]}
                   />
                 </div>
-                <Input
-                  label={t('environments:form.deviceRef')}
-                  value={objForm.deviceRef}
-                  onChange={(e) => setObjForm((f) => ({ ...f, deviceRef: e.target.value }))}
-                  placeholder={t('environments:form.deviceRefPlaceholder')}
-                />
-                <Input
-                  label={t('environments:form.remoteEndpoint')}
-                  value={objForm.remoteEndpoint}
-                  onChange={(e) => setObjForm((f) => ({ ...f, remoteEndpoint: e.target.value }))}
-                  placeholder={t('environments:form.remoteEndpointPlaceholder')}
-                />
-                <Input
-                  label={t('environments:form.token')}
-                  type="password"
-                  value={objForm.token}
-                  onChange={(e) => setObjForm((f) => ({ ...f, token: e.target.value }))}
-                  placeholder={objForm.object ? t('environments:form.leaveBlankModify') : t('environments:form.leaveBlankUnset')}
-                />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <Input
+                    label={t('environments:form.deviceRef')}
+                    value={objForm.deviceRef}
+                    onChange={(e) => setObjForm((f) => ({ ...f, deviceRef: e.target.value }))}
+                    placeholder={t('environments:form.deviceRefPlaceholder')}
+                  />
+                  <p className="text-[11px] m-0" style={{ color: 'var(--muted-foreground)' }}>ⓘ {t('environments:form.deviceRefHint')}</p>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <Input
+                    label={t('environments:form.remoteEndpoint')}
+                    value={objForm.remoteEndpoint}
+                    onChange={(e) => setObjForm((f) => ({ ...f, remoteEndpoint: e.target.value }))}
+                    placeholder={t('environments:form.remoteEndpointPlaceholder')}
+                  />
+                  <p className="text-[11px] m-0" style={{ color: 'var(--muted-foreground)' }}>ⓘ {t('environments:form.endpointHint')}</p>
+                </div>
                 <p className="text-[11px] m-0" style={{ color: 'var(--muted-foreground)' }}>
                   {t('environments:form.mobileHelp')}
                 </p>
@@ -840,6 +858,33 @@ export default function EnvironmentsPage() {
                     <span className="break-words">{probeDesktopForm.data.error || t('environments:probeFailed')}</span>
                     {(() => {
                       const hintKey = probeFailureHint(probeDesktopForm.data.error ?? '');
+                      return hintKey ? <span className="break-words">{t(`environments:${hintKey}`)}</span> : null;
+                    })()}
+                  </span>
+                )}
+              </>
+            )}
+            {objForm.objectType === 'mobile' && (
+              <>
+                <Button variant="ghost" className="shrink-0" disabled={testMobileForm.isPending || !objForm.remoteEndpoint.trim()} onClick={() => testMobileForm.mutate()}>
+                  {testMobileForm.isPending ? t('environments:testing') : t('common:testConnection')}
+                </Button>
+                {testMobileForm.isPending && (
+                  <span className="text-[12px] min-w-0 break-words" style={{ color: 'var(--muted-foreground)' }}>{t('environments:connecting')}</span>
+                )}
+                {!objForm.remoteEndpoint.trim() && (
+                  <span className="text-[12px] min-w-0 break-words" style={{ color: 'var(--muted-foreground)' }}>{t('environments:form.testConnLocalMode')}</span>
+                )}
+                {testMobileForm.isSuccess && testMobileForm.data.ok && (
+                  <span className="text-[12px] min-w-0 break-words" style={{ color: 'var(--success)' }}>
+                    {t('common:connected')} · {testMobileForm.data.latencyMs}ms
+                  </span>
+                )}
+                {testMobileForm.isSuccess && !testMobileForm.data.ok && (
+                  <span className="flex min-w-0 flex-col text-[12px]" style={{ color: 'var(--destructive)' }}>
+                    <span className="break-words">{testMobileForm.data.error || t('environments:probeFailed')}</span>
+                    {(() => {
+                      const hintKey = probeFailureHint(testMobileForm.data.error ?? '');
                       return hintKey ? <span className="break-words">{t(`environments:${hintKey}`)}</span> : null;
                     })()}
                   </span>
