@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import { randomHex, relayCommand, proxyCommand, probeFailureHint, DESKTOP_DEBUG_CMD } from './envGuides';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 
 describe('randomHex', () => {
   it('produces 2n lowercase hex chars of crypto randomness', () => {
@@ -53,5 +55,13 @@ describe('probeFailureHint', () => {
   });
   it('checks unreachable BEFORE auth (ECONNREFUSED wins over a coincidental 401)', () => {
     expect(probeFailureHint('connect ECONNREFUSED 127.0.0.1:401')).toBe('hintRelayDown');
+  });
+});
+
+describe('静态资源漂移闸', () => {
+  it('public/relay.mjs 与 infra/desktop-node/relay.mjs 字节一致（防只改一份）', () => {
+    const served = readFileSync(path.resolve(process.cwd(), 'public/relay.mjs'));
+    const source = readFileSync(path.resolve(process.cwd(), '../../infra/desktop-node/relay.mjs'));
+    expect(served.equals(source)).toBe(true);
   });
 });
