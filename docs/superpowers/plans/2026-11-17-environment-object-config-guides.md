@@ -1514,3 +1514,43 @@ Expected: 全绿（既有基线绿；若红，先判断是否本计划波及）
 1. **Spec 覆盖**：§3 桌面端指引块/编辑态特例/字段 hint/relay.mjs 下载/弹窗级探测 → Task 6/7/8/9；§4 移动端指引/字段 hint/测试连接 → Task 3/7/8/10；§5 失败映射 → Task 5/9/10；§6 不做清单未违反；§7 i18n → Task 7（key 结构按实现命名空间化，spec 已注明以实现为准）；§8 测试计划 → Task 2/3/5/6/9/10/11；§9 文件清单全覆盖。
 2. **无占位符**：所有步骤含完整代码/命令/期望输出；Task 9 Step 7 的 testConn 块标注「原样保留」是移动既有代码而非新写，原代码在现文件 L774-796。
 3. **类型一致性**：`probeDesktopRelay(host: string, port: number, token?: string)` 在 Task 1/2 一致；`probeFailureHint → 'hintRelayDown' | 'hintTokenMismatch' | null` 与 i18n key `hintRelayDown`/`hintTokenMismatch` 一致；`relayCommand(relayPort, token, tokenPlaceholder)` / `proxyCommand(token, tokenPlaceholder)` 与 Task 8 调用一致；web client `probeDesktop`/`testMobile` 形状与 api zod body 一致。
+
+---
+
+## 实施后修正（2026-11-17，落地评审后）
+
+计划正文按「探测 = `GET <endpoint>/health`」编写。落地后按真实 agent-device SDK 源码复核，发现该探测**无法校验令牌**，已修正（设计稿 §4.3 同步更新）。
+
+### 事实依据（读 `apps/api/node_modules/agent-device/dist/src/proxy.js` 实测）
+
+代理的请求处理器在 `/health` 分支**直接 return，走不到令牌校验**：
+
+```js
+async function M(e,t,n){let r=U(e.url);
+  if(e.method===`GET`&&r===`/health`)return await N(e,t,n);   // 无鉴权
+  if(!W(r,e.method))return new Response(...`Not found`,{status:404});
+  return r===`/rpc`&&(...), oe(e,t.clientToken,i)?...:pe(r,Z(i))  // 令牌校验只在这里
+}
+```
+
+令牌校验只发生在 `/rpc`（不符 → 401 `Invalid proxy token`）。所以只探 `/health` 时，错令牌/旧令牌同样返回「连接成功」。
+
+### 修正内容
+
+| 项 | 修正前 | 修正后 |
+| --- | --- | --- |
+| api 路由 | 单段 `GET /health` | 两段：`GET /health`（证可达）+ `POST /rpc`（证令牌，body 为只读 JSON-RPC `server/discover`） |
+| api 测试 stub | `/health` 带令牌才 200（虚构的更严代理） | 按真实 SDK 建模：`/health` 无鉴权即 200；`/rpc` 令牌不符 → 401 |
+| 回归钉子 | 无 | 错令牌 → ok:false + 401；`/health` 非 200 → ok:false 且不发 `/rpc` |
+
+判定：段一 2xx 且段二 2xx → ok:true；段二 401 → ok:false「代理响应 401：令牌无效」（映射前端「令牌不一致」提示）；段二 404 → ok:false；其余非 2xx → ok:false。
+
+### 同期修正（评审另外两项）
+
+- `buildObjectPayload` 桌面端 `port: Number(f.desktopPort)` → `Number(f.desktopPort.trim() || 9444)`：端口留空时探测按 9444 成功、保存却发 0 被后端拒（`port < 1`）。
+- 删除双语 locale 中已无引用的 `form.token`（令牌输入框已移入指引块）。
+
+### 提交
+
+- `45f8fabd` fix(api): validate the mobile proxy token via the token-protected rpc route
+- `64cf2d9e` fix(web): default the desktop relay port on save and drop the orphaned form.token key

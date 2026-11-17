@@ -115,8 +115,18 @@ service 层重构：`probeEnvironmentObject` 里「connectOverCDP → 列窗口�
 - endpoint 空 → `{ ok: false, error: '本地模式没有可测的对端' }`（前端同时置灰按钮，双保险）
 - endpoint 解析：须合法 http/https URL；**非回环 host 且令牌解析为空 → 直接 ok:false**
   「非 127.0.0.1 端点必须配令牌」（镜像运行时闸，失败前移）
-- 探测：`GET <endpoint>/health`，带 `Authorization: Bearer` 与 `x-agent-device-token`（runbook：
-  api 两头都发），超时 5s，fetch（Authorization 不属 undici 丢受保护头清单）
+- 探测（**两段式**；2026-11-17 实施时按实测 SDK 修正，理由见下）：
+  - 段一 `GET <endpoint>/health` —— 只证「代理在不在」：带 `Authorization: Bearer` 与
+    `x-agent-device-token`（runbook：api 两头都发），超时 5s，fetch（Authorization 不属 undici
+    丢受保护头清单）；3xx 不跟随（跟随会把令牌头带到跳转目标）；非 2xx → ok:false
+  - 段二 `POST <endpoint>/rpc` —— 才证「令牌对不对」：真实 agent-device 代理的 `/health`
+    **不带鉴权**（SDK 的请求处理器在 `/health` 分支直接 return，走不到令牌校验），只探
+    `/health` 的话错令牌/旧令牌也会报「连接成功」。`/rpc` 才是代理真正校验令牌的路由
+    （令牌不符 → 401 `Invalid proxy token`）。请求体用只读的 JSON-RPC `server/discover`，
+    同样带两个令牌头
+  - 判定：段一 2xx 且段二 2xx → ok:true；段二 401 → ok:false「代理响应 401：令牌无效」
+    （映射 §5 的令牌不一致提示）；段二 404 → ok:false（不是 agent-device 代理）；其余非
+    2xx → ok:false
 - 响应：`{ ok: true, latencyMs }` / `{ ok: false, error }`（同 test-db 约定）
 - 令牌回退：表单 token 优先，空且带 objectId → `storedSecret()` 复用
 - objectId 给出时校验其 objectType 必须是 mobile（400 invalid_object_type，同上）
@@ -158,7 +168,11 @@ editTokenKeepHint / probeBtn / testConnBtn / testConnLocalMode / hintRelayDown /
 
 - **api**（镜像 environments-probe.test.ts 的 playwright-core mock 手法 + storedSecret 模式）：
   - probe-desktop：表单值直测（stub 连接成功断言 Authorization 头）；token 空 + objectId → 用已存密文；无 token → 无 headers 键；不可达 → 200 + ok:false + ECONNREFUSED（真实客户端打到 port 1）；objectId 指向非桌面对象 → 400 invalid_object_type
-  - test-mobile：本地起真实 http server 当 stub proxy——/health 200 → ok+latency；401 → ok:false + 401；拒连 → ok:false + fetch failed；非回环无 token → ok:false（不发请求）；endpoint 空 → ok:false 本地模式提示
+  - test-mobile：本地起真实 http server 当 stub proxy，**按真实 SDK 建模**（`/health` 无鉴权即
+    200；`/rpc` 令牌不符 → 401 `Invalid proxy token`；其余路由 404）——/health 200 → ok+latency；
+    错令牌 → ok:false + 401（回归钉子：只探 /health 时错令牌会假成功）；/health 非 200 →
+    ok:false 且不发 /rpc；拒连 → ok:false + fetch failed；非回环无 token → ok:false（不发请求）；
+    endpoint 空 → ok:false 本地模式提示
 - **web**（EnvironmentsPage.test.tsx 追加 + 纯函数单测）：
   - `relayCommand(port, token)` / `proxyCommand(token)` / `probeFailureHint` 纯函数表驱动
   - 弹窗渲染：桌面/移动弹窗打开出现指引块；[生成] 填令牌并更新命令回显；系统切换更新需求行；远程端点空时测试连接置灰
