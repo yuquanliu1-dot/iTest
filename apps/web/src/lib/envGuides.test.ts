@@ -77,6 +77,17 @@ describe('probeFailureHint', () => {
   it('checks unreachable BEFORE auth (ECONNREFUSED wins over a coincidental 401)', () => {
     expect(probeFailureHint('connect ECONNREFUSED 127.0.0.1:401')).toBe('hintRelayDown');
   });
+  // The relay answers 502 when the SUT's loopback DevTools port refuses (its body carries
+  // ECONNREFUSED as well) — that must read as "start the app", never as "regenerate the token".
+  it('maps the relay 502 (upstream app down) to hintAppNotRunning, not the relay-down hint', () => {
+    const body =
+      'Unexpected status 502 when connecting to http://10.0.0.9:9444/json/version/.\n' +
+      'relay: cannot reach the app DevTools port 9333 (ECONNREFUSED)';
+    expect(probeFailureHint(body)).toBe('hintAppNotRunning');
+  });
+  it('prefers hintAppNotRunning over the ECONNREFUSED substring inside the relay 502 body', () => {
+    expect(probeFailureHint('502 Bad Gateway: connect ECONNREFUSED 127.0.0.1:9333')).toBe('hintAppNotRunning');
+  });
 });
 
 describe('静态资源漂移闸', () => {

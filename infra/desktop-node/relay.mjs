@@ -39,16 +39,26 @@ if (!TOKEN) {
   process.exit(1);
 }
 
-function respond401(client) {
-  const body = 'relay: unauthorized';
+function respond(client, status, reason, body) {
   client.end(
-    `HTTP/1.1 401 Unauthorized\r\n` +
+    `HTTP/1.1 ${status} ${reason}\r\n` +
     `Connection: close\r\n` +
     `Content-Type: text/plain\r\n` +
     `Content-Length: ${Buffer.byteLength(body)}\r\n` +
     `\r\n` +
     body,
   );
+}
+
+function respond401(client) {
+  respond(client, 401, 'Unauthorized', 'relay: unauthorized');
+}
+
+/** The token was accepted but the app's loopback DevTools port refused. This is NOT an auth
+ *  failure and must not answer 401 — the platform would tell the user to regenerate the token
+ *  while the real problem is "the SUT app is not running / CDP_PORT is wrong". */
+function respond502(client, detail) {
+  respond(client, 502, 'Bad Gateway', `relay: cannot reach the app DevTools port ${CDP_PORT} (${detail})`);
 }
 
 /** True when the HTTP request head carries the right Bearer token. */
@@ -68,10 +78,17 @@ const server = net.createServer((client) => {
       return;
     }
     const upstream = net.connect(CDP_PORT, '127.0.0.1');
+    // Before the upstream is established no byte of the client's request has been forwarded yet,
+    // so the relay can still answer with a real HTTP status. Once it is up, the connection is
+    // opaque and an upstream error can only be surfaced by tearing both sides down.
+    let connected = false;
+    upstream.on('connect', () => { connected = true; });
     upstream.on('error', (err) => {
       console.log(new Date().toISOString(), 'cdp connect failed:', err.message);
-      respond401(client);
+      if (!connected) respond502(client, err.code || err.message);
       client.destroy();
+      upstream.destroy();
+      return;
     });
     // Forward the head (possibly with early payload bytes) then pipe both ways until either side closes.
     upstream.write(chunk);

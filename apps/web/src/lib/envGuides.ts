@@ -37,10 +37,14 @@ export function proxyCommand(token: string, tokenPlaceholder: string): string {
   return `agent-device proxy --host 0.0.0.0 --port 4310 --daemon-auth-token ${token || tokenPlaceholder}`;
 }
 
-export type ProbeHintKey = 'hintRelayDown' | 'hintTokenMismatch';
+export type ProbeHintKey = 'hintRelayDown' | 'hintTokenMismatch' | 'hintAppNotRunning';
 
-/** Raw probe error → i18n key of the "what to do next" hint; null means show the raw error only. */
+/** Raw probe error → i18n key of the "what to do next" hint; null means show the raw error only.
+ *  Order matters: the relay's 502 (it is up, the app's DevTools port is not) must be classified
+ *  before the reachability patterns — its body carries ECONNREFUSED too, but that refusal is on
+ *  the relay's own loopback, not between the platform and the relay. Auth is checked last. */
 export function probeFailureHint(error: string): ProbeHintKey | null {
+  if (/502|Bad Gateway|cannot reach the app DevTools port/i.test(error)) return 'hintAppNotRunning';
   if (/ECONNREFUSED|fetch failed|ETIMEDOUT|timeout/i.test(error)) return 'hintRelayDown';
   if (/401|Unauthorized|Invalid proxy token/i.test(error)) return 'hintTokenMismatch';
   return null;

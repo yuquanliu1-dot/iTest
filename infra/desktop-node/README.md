@@ -34,6 +34,10 @@ RELAY_TOKEN=<long-random-string> RELAY_PORT=9444 CDP_PORT=9333 node relay.mjs
 - The relay authenticates every TCP connection by inspecting the first HTTP request head for
   `Authorization: Bearer <RELAY_TOKEN>`; anything else gets 401 and is closed before a single byte
   reaches the app.
+- If the token is right but the app's loopback DevTools port refuses the connection, the relay
+  answers **502** (body: `relay: cannot reach the app DevTools port <CDP_PORT> (<reason>)`). That is
+  deliberately not a 401: the platform's probe turns a 502 into "start the app / check CDP_PORT",
+  whereas a 401 would wrongly tell you to regenerate the token.
 
 ## 3. Register the node in iTest
 

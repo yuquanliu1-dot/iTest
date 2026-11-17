@@ -47,6 +47,7 @@
   "deleteConfirmUnreferenced": "This environment is not currently referenced by any case or plan.",
   "objDeleteConfirm": "Delete “{{label}}”? Any configured access credentials will be cleared at the same time and can no longer be resolved during execution.",
   "hintRelayDown": "The relay/proxy is not running, or the address/port is wrong — run the step-2 command on the target machine and retry (RELAY_PORT / proxy port must match this form)",
+  "hintAppNotRunning": "The relay is reachable but the app's DevTools port is not — start the app as in step 1 (with --remote-debugging-port=9333) and make sure CDP_PORT matches it",
   "hintTokenMismatch": "Token mismatch — click “Generate” again, copy the new command to the target machine, restart it, and retry",
   "form": {
     "nameLabel": "Environment name",
