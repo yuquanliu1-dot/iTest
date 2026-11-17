@@ -247,3 +247,70 @@ environmentsRoute.post('/environments/probe-desktop', async (req, res) => {
   }
   res.json(await probeDesktopRelay(body.host, body.port, token || undefined));
 });
+
+const TestMobileBody = z.object({
+  objectId: z.string().uuid().optional(), // Edit mode: when the token is left empty, fall back to the object's stored ciphertext
+  endpoint: z.string().optional(),
+  token: z.string().optional(),
+});
+
+// Test a mobile remote proxy with the form's current values (unsaved is fine): GET <endpoint>/health
+// carrying BOTH auth headers (the runbook's api sends Authorization and x-agent-device-token), 5s
+// timeout. 200 + ok:false means the test failed. Empty endpoint = local mode (no peer to test); a
+// non-loopback endpoint with no resolvable token fails fast, mirroring the runtime gate.
+environmentsRoute.post('/environments/test-mobile', async (req, res) => {
+  const body = TestMobileBody.parse(req.body);
+  if (body.objectId) {
+    const row = (await db.select().from(environmentObjects).where(eq(environmentObjects.id, body.objectId)).limit(1))[0];
+    if (!row) throw new HttpError(404, 'not_found', 'environment object not found');
+    await assertEnvironmentVisible(row.environmentId, req.user!);
+    if (row.objectType !== 'mobile') throw new HttpError(400, 'invalid_object_type', '只有移动端对象才能测试连接');
+  }
+  const endpoint = (body.endpoint ?? '').trim();
+  if (!endpoint) {
+    res.json({ ok: false, error: '本地模式没有可测的对端' });
+    return;
+  }
+  let url: URL;
+  try {
+    url = new URL(endpoint);
+  } catch {
+    res.json({ ok: false, error: '远程端点须为合法的 http/https URL' });
+    return;
+  }
+  if (url.protocol !== 'http:' && url.protocol !== 'https:') {
+    res.json({ ok: false, error: '远程端点须为合法的 http/https URL' });
+    return;
+  }
+  let token = body.token ?? '';
+  if (!token && body.objectId) {
+    const stored = await storedSecret(body.objectId, req);
+    if (stored.error) {
+      res.json({ ok: false, error: stored.error });
+      return;
+    }
+    token = stored.secret;
+  }
+  const loopback = url.hostname === '127.0.0.1' || url.hostname === 'localhost' || url.hostname === '::1' || url.hostname === '[::1]';
+  if (!loopback && !token) {
+    res.json({ ok: false, error: '非 127.0.0.1 端点必须配令牌' });
+    return;
+  }
+  const startedAt = Date.now();
+  try {
+    // Global fetch: Authorization is NOT on undici's protected-header strip list, so both headers reach the proxy.
+    const r = await fetch(new URL('/health', url), {
+      headers: {
+        ...(token ? { Authorization: `Bearer ${token}`, 'x-agent-device-token': token } : {}),
+      },
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!r.ok) {
+      res.json({ ok: false, error: `代理响应 ${r.status}` });
+      return;
+    }
+    res.json({ ok: true, latencyMs: Date.now() - startedAt });
+  } catch (e) {
+    res.json({ ok: false, error: probeErrorText(e) });
+  }
+});

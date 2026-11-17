@@ -1,6 +1,8 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import { Pool } from 'pg';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { createTestDatabase } from './helpers/pg.js';
 import { SCHEMA_SQL, seedOrg, seedProject } from './helpers/db.js';
 
@@ -267,5 +269,98 @@ describe('POST /environments/probe-desktop', () => {
     expect(r1.body.error).toBe('validation_failed');
     const r2 = await request(app).post('/api/environments/probe-desktop').send({ host: 'h', port: 70000 });
     expect(r2.status).toBe(400);
+  });
+});
+
+describe('POST /environments/test-mobile', () => {
+  // A REAL local http server stands in for the agent-device proxy: /health returns 200 only when
+  // both auth headers carry the expected token, else 401 (runbook: the api sends both headers).
+  let stub: http.Server;
+  let stubPort: number;
+  let healthRequests: Array<{ authorization?: string; agentToken?: string }>;
+
+  beforeAll(async () => {
+    healthRequests = [];
+    stub = http.createServer((req, res) => {
+      if (req.url !== '/health') {
+        res.writeHead(404).end();
+        return;
+      }
+      healthRequests.push({ authorization: req.headers.authorization, agentToken: req.headers['x-agent-device-token'] });
+      const authed = req.headers.authorization === 'Bearer good-tok' && req.headers['x-agent-device-token'] === 'good-tok';
+      if (!authed) {
+        res.writeHead(401);
+        res.end('Invalid proxy token');
+        return;
+      }
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end('{"ok":true}');
+    });
+    await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
+    stubPort = (stub.address() as AddressInfo).port;
+  });
+
+  afterAll(async () => {
+    await new Promise<void>((resolve) => stub.close(() => resolve()));
+  });
+
+  it('health 200 → ok:true with latencyMs; BOTH auth headers sent', async () => {
+    const r = await request(app).post('/api/environments/test-mobile').send({ endpoint: `http://127.0.0.1:${stubPort}`, token: 'good-tok' });
+    expect(r.status).toBe(200);
+    expect(r.body.ok).toBe(true);
+    expect(typeof r.body.latencyMs).toBe('number');
+    expect(healthRequests[0]).toEqual({ authorization: 'Bearer good-tok', agentToken: 'good-tok' });
+  });
+
+  it('proxy answers 401 → ok:false carrying 401', async () => {
+    const r = await request(app).post('/api/environments/test-mobile').send({ endpoint: `http://127.0.0.1:${stubPort}`, token: 'wrong' });
+    expect(r.body.ok).toBe(false);
+    expect(r.body.error).toContain('401');
+  });
+
+  it('refused endpoint → ok:false with fetch failed (real fetch, loopback so the token gate passes)', async () => {
+    const r = await request(app).post('/api/environments/test-mobile').send({ endpoint: 'http://127.0.0.1:1', token: 't' });
+    expect(r.body.ok).toBe(false);
+    expect(r.body.error).toMatch(/fetch failed|ECONNREFUSED/i);
+  });
+
+  it('non-loopback endpoint without any token → ok:false BEFORE any request is sent', async () => {
+    healthRequests = []; // isolate: earlier tests logged requests; this probe must add none
+    const r = await request(app).post('/api/environments/test-mobile').send({ endpoint: 'http://10.0.0.5:4310' });
+    expect(r.body.ok).toBe(false);
+    expect(r.body.error).toContain('令牌');
+    expect(healthRequests).toHaveLength(0);
+  });
+
+  it('empty endpoint → ok:false with the local-mode hint', async () => {
+    const r = await request(app).post('/api/environments/test-mobile').send({});
+    expect(r.body.ok).toBe(false);
+    expect(r.body.error).toContain('本地模式');
+  });
+
+  it('objectId that does not exist → 404 not_found', async () => {
+    const r = await request(app).post('/api/environments/test-mobile').send({ objectId: '00000000-0000-0000-0000-000000000000', endpoint: `http://127.0.0.1:${stubPort}`, token: 'good-tok' });
+    expect(r.status).toBe(404);
+    expect(r.body.error).toBe('not_found');
+  });
+
+  it('objectId pointing at a desktop object → 400 invalid_object_type', async () => {
+    const { objectId } = await makeObject('desktop', 'dt-not-mobile', { host: '127.0.0.1', port: 4311 });
+    const r = await request(app).post('/api/environments/test-mobile').send({ objectId, endpoint: `http://127.0.0.1:${stubPort}`, token: 'good-tok' });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('invalid_object_type');
+  });
+
+  it('empty form token + objectId → stored mobile secret used for both headers', async () => {
+    const { objectId } = await makeObject('mobile', 'm-stored-tok', { os: 'android', deviceRef: 'Pixel_7', token: 'good-tok' });
+    const r = await request(app).post('/api/environments/test-mobile').send({ objectId, endpoint: `http://127.0.0.1:${stubPort}` });
+    expect(r.body.ok).toBe(true);
+    expect(healthRequests.at(-1)).toEqual({ authorization: 'Bearer good-tok', agentToken: 'good-tok' });
+  });
+
+  it('invalid endpoint URL → ok:false with the URL hint', async () => {
+    const r = await request(app).post('/api/environments/test-mobile').send({ endpoint: 'not-a-url', token: 't' });
+    expect(r.body.ok).toBe(false);
+    expect(r.body.error).toContain('URL');
   });
 });
