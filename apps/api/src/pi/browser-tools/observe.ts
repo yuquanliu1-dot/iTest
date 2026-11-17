@@ -29,6 +29,9 @@ export interface ToolDeps {
   scopeOrigins: string[];
   /** Credential placeholder substitution (used by fill); when absent the placeholder is filled as-is. */
   valueSub?: (value: string) => string;
+  /** Desktop attach mode (attach_desktop channel): navigate is rejected (no navigation semantics on
+   *  an Electron window); scope/destructive gates still apply to the desktop window's actions. */
+  desktop?: boolean;
   /** Fatal error callback (fill with missing credentials EnvMissing/SecretMissing → runner terminates the session). */
   onFatal?: (err: Error) => void;
   /** Destructive-operation explicit authorization bit (false/absent = click hits rejected outright; charter wording does not count). */

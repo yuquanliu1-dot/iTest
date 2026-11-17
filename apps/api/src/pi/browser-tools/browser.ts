@@ -184,6 +184,12 @@ export function createNavigateTool(deps: ToolDeps) {
     parameters: Type.Object({ url: Type.String({ description: '绝对地址，如 https://host/path' }) }),
     executionMode: 'sequential',
     execute: async (_toolCallId, params) => {
+      if (deps.desktop) {
+        return toolErr(
+          '桌面实测通道不支持 navigate',
+          'navigate: error 桌面实测通道不支持 navigate——已附着在桌面应用的现有窗口上，应用当前状态即起点。用 observe 看当前界面元素再操作。',
+        );
+      }
       const url = params.url.trim();
       if (!/^https?:\/\//.test(url)) {
         return toolErr('导航地址非法（只接受 http/https 绝对地址）', `navigate ${url}: error 仅接受 http/https 绝对地址。`);
