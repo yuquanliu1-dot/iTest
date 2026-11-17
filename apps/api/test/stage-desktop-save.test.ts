@@ -126,4 +126,21 @@ describe('POST /threads/:id/stage/save — platform passthrough + desktop auto-b
     expect(row.desktop_service_ref).toBeNull();
     expect(resolveEnv).not.toHaveBeenCalled();
   });
+
+  // ai_stage_cases.platform is plain text with no CHECK constraint → an out-of-band writer can store
+  // 'mobile'/'WEB'/'' straight into the stage table. The save path must degrade unknown values to
+  // 'web' instead of persisting them verbatim (runCase dispatches desktop/mobile/web by value, so a
+  // leaked 'mobile' would silently replay a web case on the mobile engine).
+  it('带外写入的未知 platform（如 mobile）→ 落库归一为 web，不解析桌面环境', async () => {
+    const { threadId, localId, groupId } = await seedDraft('带外 platform 用例');
+    await pool.query(`UPDATE ai_stage_cases SET platform='mobile' WHERE local_id=$1`, [localId]);
+
+    const r = await request(app).post(`/api/assistant/threads/${threadId}/stage/save`)
+      .send({ cases: [{ localId, groupId }] });
+    expect(r.status).toBe(200);
+    const row = (await pool.query(`SELECT platform, desktop_service_ref FROM test_cases`)).rows[0]!;
+    expect(row.platform).toBe('web');
+    expect(row.desktop_service_ref).toBeNull();
+    expect(resolveEnv).not.toHaveBeenCalled();
+  });
 });
