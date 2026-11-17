@@ -572,6 +572,191 @@ describe('resolveEnv 命名 db', () => {
   });
 });
 
+describe('resolveEnv: mobile / desktop objects', () => {
+  /** Embedded ciphertext triple (matches encrypt's output). */
+  const secretOf = (pw: string) => {
+    const enc = encrypt(pw);
+    return { c: enc.ciphertext.toString('base64'), i: enc.iv.toString('base64'), t: enc.tag.toString('base64') };
+  };
+
+  it('resolves a mobile object by label (the label is the ref)', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        { id: 'm-1', environmentId: 'env-1', objectType: 'mobile', label: 'iPhone 15', isDefault: true,
+          payload: { os: 'ios', deviceRef: 'iPhone 15' } },
+        { id: 'm-2', environmentId: 'env-1', objectType: 'mobile', label: 'Pixel 7', isDefault: false,
+          payload: { os: 'android', deviceRef: 'Pixel 7' } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.mobiles).toHaveLength(2);
+    expect(env.resolveMobileEntry('Pixel 7')).toEqual({
+      label: 'Pixel 7', os: 'android', deviceRef: 'Pixel 7', isDefault: false,
+    });
+  });
+
+  it('empty ref takes the default mobile object', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        { id: 'm-1', environmentId: 'env-1', objectType: 'mobile', label: 'iPhone 15', isDefault: true,
+          payload: { os: 'ios', deviceRef: 'iPhone 15' } },
+        { id: 'm-2', environmentId: 'env-1', objectType: 'mobile', label: 'Pixel 7', isDefault: false,
+          payload: { os: 'android', deviceRef: 'Pixel 7' } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.resolveMobileEntry()?.label).toBe('iPhone 15');
+    expect(env.resolveMobileEntry(null)?.label).toBe('iPhone 15');
+  });
+
+  it('unknown mobile label → null', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        { id: 'm-1', environmentId: 'env-1', objectType: 'mobile', label: 'iPhone 15', isDefault: true,
+          payload: { os: 'ios', deviceRef: 'iPhone 15' } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.resolveMobileEntry('nope')).toBeNull();
+  });
+
+  it('a mobile object without deviceRef is skipped', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        { id: 'm-bad', environmentId: 'env-1', objectType: 'mobile', label: 'broken', isDefault: false,
+          payload: { os: 'ios' } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.mobiles).toHaveLength(0);
+    expect(env.resolveMobileEntry('broken')).toBeNull();
+  });
+
+  it('a remote mobile object without a token is skipped', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        { id: 'm-bad', environmentId: 'env-1', objectType: 'mobile', label: 'remote-no-token', isDefault: false,
+          payload: { os: 'ios', deviceRef: 'iPhone 15', remoteEndpoint: 'http://10.0.0.5:4310' } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.mobiles).toHaveLength(0);
+    expect(env.resolveMobileEntry('remote-no-token')).toBeNull();
+  });
+
+  it('a remote mobile object with a token resolves and carries the decrypted token', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        { id: 'm-1', environmentId: 'env-1', objectType: 'mobile', label: 'iPhone 15', isDefault: true,
+          payload: { os: 'ios', deviceRef: 'iPhone 15', remoteEndpoint: 'http://10.0.0.5:4310', secret: secretOf('tok') } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.resolveMobileEntry('iPhone 15')).toEqual({
+      label: 'iPhone 15', os: 'ios', deviceRef: 'iPhone 15',
+      remoteEndpoint: 'http://10.0.0.5:4310', token: 'tok', isDefault: true,
+    });
+  });
+
+  // Regression: an incomplete default device object is judged dead — never silently fall back to another complete entry.
+  it('an incomplete default mobile object is judged dead (no silent fallback)', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        // default but missing deviceRef
+        { id: 'm-bad-def', environmentId: 'env-1', objectType: 'mobile', label: 'broken-default', isDefault: true,
+          payload: { os: 'ios' } },
+        // non-default and complete
+        { id: 'm-ok', environmentId: 'env-1', objectType: 'mobile', label: 'good', isDefault: false,
+          payload: { os: 'android', deviceRef: 'Pixel 7' } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.mobiles.map((m) => m.label)).toEqual(['good']);
+    // Default selection judged dead — no silent fallback to 「good」
+    expect(env.resolveMobileEntry()).toBeNull();
+    expect(env.resolveMobileEntry('good')?.label).toBe('good');
+  });
+
+  it('resolves a desktop object by label', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        { id: 'd-1', environmentId: 'env-1', objectType: 'desktop', label: 'dev-box', isDefault: false,
+          payload: { host: '10.0.0.5', port: 4311, secret: secretOf('tok') } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.resolveDesktopEntry('dev-box')).toEqual({
+      label: 'dev-box', host: '10.0.0.5', port: 4311, token: 'tok', enabled: true, isDefault: false,
+    });
+  });
+
+  it('an incomplete desktop object is skipped (no secret / no host / non-integer port)', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        { id: 'd-nosec', environmentId: 'env-1', objectType: 'desktop', label: 'no-secret', isDefault: false,
+          payload: { host: '10.0.0.5', port: 4311 } },
+        { id: 'd-nohost', environmentId: 'env-1', objectType: 'desktop', label: 'no-host', isDefault: false,
+          payload: { port: 4311, secret: secretOf('tok') } },
+        { id: 'd-badport', environmentId: 'env-1', objectType: 'desktop', label: 'bad-port', isDefault: false,
+          payload: { host: '10.0.0.5', port: '4311', secret: secretOf('tok') } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.desktopNodes).toHaveLength(0);
+    expect(env.resolveDesktopEntry('no-secret')).toBeNull();
+    expect(env.resolveDesktopEntry('no-host')).toBeNull();
+    expect(env.resolveDesktopEntry('bad-port')).toBeNull();
+  });
+
+  it('a disabled desktop object is still resolved but carries enabled: false', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        { id: 'd-off', environmentId: 'env-1', objectType: 'desktop', label: 'x', isDefault: false,
+          payload: { host: '10.0.0.5', port: 4311, enabled: false, secret: secretOf('tok') } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.resolveDesktopEntry('x')?.enabled).toBe(false);
+  });
+
+  it('unknown desktop label → null; empty ref takes the default desktop object', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        { id: 'd-def', environmentId: 'env-1', objectType: 'desktop', label: 'default-box', isDefault: true,
+          payload: { host: '10.0.0.5', port: 4311, secret: secretOf('tok') } },
+        { id: 'd-2', environmentId: 'env-1', objectType: 'desktop', label: 'other-box', isDefault: false,
+          payload: { host: '10.0.0.6', port: 4312, secret: secretOf('tok') } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.resolveDesktopEntry('nope')).toBeNull();
+    expect(env.resolveDesktopEntry()?.label).toBe('default-box');
+    expect(env.resolveDesktopEntry(null)?.label).toBe('default-box');
+  });
+});
+
 describe('webServices / resolveWebOrigin', () => {
   it('构建 web 服务列表,resolveWebOrigin 默认取 isDefault', async () => {
     mockTables({

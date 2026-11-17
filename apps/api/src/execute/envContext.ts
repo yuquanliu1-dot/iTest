@@ -139,6 +139,28 @@ export interface SshEntry {
   isDefault: boolean;
 }
 
+/** Mobile device object resolved from an environment. `label` is the reference key
+ *  (test_cases.mobile_service_ref stores it). */
+export interface MobileEntry {
+  label: string;
+  os: 'ios' | 'android';
+  deviceRef: string;
+  remoteEndpoint?: string;
+  token?: string;
+  isDefault: boolean;
+}
+
+/** Desktop device object resolved from an environment. `label` is the reference key
+ *  (test_cases.desktop_service_ref stores it). */
+export interface DesktopEntry {
+  label: string;
+  host: string;
+  port: number;
+  token: string;
+  enabled: boolean;
+  isDefault: boolean;
+}
+
 /** The SUT's login credentials (derived from the default web service object's payload since 0041). */
 export interface LoginCtx {
   user: string;
@@ -184,6 +206,14 @@ export interface EnvCtx {
   /** By ref; empty ref → the complete default entry (default missing or incomplete → null); miss → null (never silently falling back to the default). */
   resolveSsh(ref?: string | null): SshCtx | null;
   ssh?: SshCtx;
+  /** All fully configured mobile device objects (the label is the ref). */
+  mobiles: MobileEntry[];
+  /** By ref; empty ref → the complete default entry (default missing or incomplete → null, never falling back to another entry); miss → null. */
+  resolveMobileEntry(ref?: string | null): MobileEntry | null;
+  /** All fully configured desktop device objects (the label is the ref). */
+  desktopNodes: DesktopEntry[];
+  /** By ref; empty ref → the complete default entry (default missing or incomplete → null, never falling back to another entry); miss → null. */
+  resolveDesktopEntry(ref?: string | null): DesktopEntry | null;
   login?: LoginCtx;
   /** Each named web service's own login credentials (only those with user+secret configured); unnamed objects never enter this map. */
   logins: WebLogins;
@@ -226,6 +256,22 @@ interface SshPayload {
   authType?: 'key' | 'password';
   secret?: { c?: string | null; i?: string | null; t?: string | null } | null;
 }
+/** Mobile device payload (environment_objects.payload). secret is the AES-256-GCM triple (base64). */
+interface MobilePayload {
+  os?: string | null;
+  deviceRef?: string | null;
+  /** Remote device machine endpoint (agent-device proxy URL); null = local simulator. */
+  remoteEndpoint?: string | null;
+  secret?: { c?: string | null; i?: string | null; t?: string | null } | null;
+}
+/** Desktop device payload (environment_objects.payload). secret is the AES-256-GCM triple (base64). */
+interface DesktopPayload {
+  host?: string | null;
+  port?: number | null;
+  /** Soft switch: a disabled desktop object rejects binding / probe / execution. */
+  enabled?: boolean | null;
+  secret?: { c?: string | null; i?: string | null; t?: string | null } | null;
+}
 /** Web service payload (embeds the application login credentials since 0041: user / loginUrl / secret). secret is the AES-256-GCM triple. */
 interface WebPayload {
   name?: string | null;
@@ -237,16 +283,21 @@ interface WebPayload {
   secret?: { c?: string | null; i?: string | null; t?: string | null } | null;
 }
 
-export function safeDecrypt(secret: { c?: string | null; i?: string | null; t?: string | null }): string {
+export function safeDecrypt(secret: { c?: string | null; i?: string | null; t?: string | null } | null | undefined): string {
   try {
     return decrypt({
-      ciphertext: Buffer.from(secret.c ?? '', 'base64'),
-      iv: Buffer.from(secret.i ?? '', 'base64'),
-      tag: Buffer.from(secret.t ?? '', 'base64'),
+      ciphertext: Buffer.from(secret?.c ?? '', 'base64'),
+      iv: Buffer.from(secret?.i ?? '', 'base64'),
+      tag: Buffer.from(secret?.t ?? '', 'base64'),
     });
   } catch (e) {
     throw new DecryptError(e instanceof Error ? e.message : String(e));
   }
+}
+
+/** Whether the payload carries a complete AES-GCM secret triplet. */
+function hasSecretTriplet(secret: { c?: string | null; i?: string | null; t?: string | null } | null | undefined): boolean {
+  return Boolean(secret?.c && secret?.i && secret?.t);
 }
 
 async function projectDefaultEnvId(projectId: string): Promise<string | null> {
@@ -327,7 +378,7 @@ export async function resolveEnv(
       port: p.port ?? defaultDbPort(dialect),
       database: p.dbName,
       user: p.user,
-      password: p.secret?.c && p.secret?.i && p.secret?.t ? safeDecrypt(p.secret) : '',
+      password: hasSecretTriplet(p.secret) ? safeDecrypt(p.secret) : '',
       isDefault: o.isDefault,
     });
   }
@@ -372,12 +423,12 @@ export async function resolveEnv(
     const obj = pick('ssh');
     if (!obj) return null;
     const p = (obj.payload ?? {}) as SshPayload;
-    if (!p.host || !p.user || !p.secret?.c || !p.secret?.i || !p.secret?.t) return null;
+    if (!p.host || !p.user || !hasSecretTriplet(p.secret)) return null;
     return obj.label;
   })();
   for (const o of objects.filter((x) => x.objectType === 'ssh')) {
     const p = (o.payload ?? {}) as SshPayload;
-    if (!p.host || !p.user || !p.secret?.c || !p.secret?.i || !p.secret?.t) continue;
+    if (!p.host || !p.user || !hasSecretTriplet(p.secret)) continue;
     const authType: SshCtx['authType'] = p.authType === 'password' ? 'password' : 'key';
     const secret = safeDecrypt(p.secret);
     sshHosts.push({
@@ -400,11 +451,71 @@ export async function resolveEnv(
   };
   const sshCfg = resolveSshEntry()?.ctx;
 
+  // Mobile device objects: the reference key is the object label (same convention as db / ssh).
+  // Completeness = deviceRef present; a remote device machine (remoteEndpoint) additionally requires a token.
+  const mobiles: MobileEntry[] = [];
+  // Same as db / ssh: select the default first, then validate completeness; an incomplete default is judged dead (no fallback).
+  const defaultMobileLabel: string | null = (() => {
+    const obj = pick('mobile');
+    if (!obj) return null;
+    const p = (obj.payload ?? {}) as MobilePayload;
+    if (!p.deviceRef) return null;
+    if (p.remoteEndpoint && !hasSecretTriplet(p.secret)) return null;
+    return obj.label;
+  })();
+  for (const o of objects.filter((x) => x.objectType === 'mobile')) {
+    const p = (o.payload ?? {}) as MobilePayload;
+    if (!p.deviceRef) continue;
+    if (p.remoteEndpoint && !hasSecretTriplet(p.secret)) continue;
+    const token = hasSecretTriplet(p.secret) ? safeDecrypt(p.secret) : undefined;
+    mobiles.push({
+      label: o.label,
+      os: p.os === 'ios' ? 'ios' : 'android',
+      deviceRef: p.deviceRef,
+      ...(p.remoteEndpoint ? { remoteEndpoint: p.remoteEndpoint } : {}),
+      ...(token ? { token } : {}),
+      isDefault: o.isDefault,
+    });
+  }
+  const resolveMobileEntry = (ref?: string | null): MobileEntry | null => {
+    if (ref) return mobiles.find((m) => m.label === ref) ?? null;
+    if (defaultMobileLabel === null) return null;
+    return mobiles.find((m) => m.label === defaultMobileLabel) ?? null;
+  };
+
+  // Desktop device objects: host + port + token are all required for the entry to be usable.
+  const desktopNodes: DesktopEntry[] = [];
+  // Same rule as db / ssh / mobile: select the default first, then validate completeness; an incomplete default is judged dead (no fallback).
+  const defaultDesktopLabel: string | null = (() => {
+    const obj = pick('desktop');
+    if (!obj) return null;
+    const p = (obj.payload ?? {}) as DesktopPayload;
+    if (!p.host || !Number.isInteger(p.port) || !hasSecretTriplet(p.secret)) return null;
+    return obj.label;
+  })();
+  for (const o of objects.filter((x) => x.objectType === 'desktop')) {
+    const p = (o.payload ?? {}) as DesktopPayload;
+    if (!p.host || !Number.isInteger(p.port) || !hasSecretTriplet(p.secret)) continue;
+    desktopNodes.push({
+      label: o.label,
+      host: p.host,
+      port: p.port as number,
+      token: safeDecrypt(p.secret),
+      enabled: p.enabled !== false,
+      isDefault: o.isDefault,
+    });
+  }
+  const resolveDesktopEntry = (ref?: string | null): DesktopEntry | null => {
+    if (ref) return desktopNodes.find((d) => d.label === ref) ?? null;
+    if (defaultDesktopLabel === null) return null;
+    return desktopNodes.find((d) => d.label === defaultDesktopLabel) ?? null;
+  };
+
   // Collect each named web's own embedded credentials (payload.user + secret); unnamed objects don't enter the map (not referable).
   const logins: WebLogins = new Map();
   for (const o of objects.filter((x) => x.objectType === 'web')) {
     const p = (o.payload ?? {}) as WebPayload;
-    if (!p.secret?.c || !p.secret?.i || !p.secret?.t || !p.user) continue;
+    if (!hasSecretTriplet(p.secret) || !p.user) continue;
     const name = typeof p.name === 'string' && p.name.length > 0 ? p.name : null;
     if (!name) continue;
     logins.set(name, { user: p.user, password: safeDecrypt(p.secret), loginUrl: p.loginUrl ?? null });
@@ -414,7 +525,7 @@ export async function resolveEnv(
   const webObj = pick('web');
   if (webObj) {
     const p = (webObj.payload ?? {}) as WebPayload;
-    if (p.user && p.secret?.c && p.secret?.i && p.secret?.t) {
+    if (p.user && hasSecretTriplet(p.secret)) {
       loginCfg = { user: p.user, password: safeDecrypt(p.secret), loginUrl: p.loginUrl ?? null };
     }
   }
@@ -471,6 +582,10 @@ export async function resolveEnv(
     ssh: sshCfg,
     sshHosts,
     resolveSsh: (ref?: string | null) => resolveSshEntry(ref)?.ctx ?? null,
+    mobiles,
+    resolveMobileEntry,
+    desktopNodes,
+    resolveDesktopEntry,
     login: loginCfg,
     logins,
     resolveLogin: (ref?: string | null) => {
