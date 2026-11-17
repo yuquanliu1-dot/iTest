@@ -118,8 +118,7 @@ export class DesktopEngine implements Engine {
 
 /** Window pick: Electron apps sometimes hold a hidden about:blank helper window ahead of the real
  *  BrowserWindow; prefer a concrete-URL page, falling back to the first page (probe-validated shape:
- *  single-window apps expose exactly one page here). */
-/** First page whose URL is not about:blank (fallback: the first page). Shared with the assistant desktop attach channel. */
+ *  single-window apps expose exactly one page here). Shared with the assistant desktop attach channel. */
 export function pickWindow(context: BrowserContext): Page | null {
   const pages = context.pages();
   if (pages.length === 0) return null;
