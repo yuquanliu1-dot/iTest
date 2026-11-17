@@ -122,7 +122,7 @@ async function bootstrapInto(ch: AssistantChannel, ctx: SpaceToolsContext): Prom
   const webRef = defaultWebRef({ envCtx });
   const cred = webRef ? envCtx.resolveLogin(webRef) : null;
   const startUrl = envCtx.baseUrl || cred?.loginUrl || '';
-  if (!startUrl) throw new Error('环境缺少 baseUrl/loginUrl，无法实测：请先在环境管理里为当前版本配置 Web 服务');
+  if (!startUrl) throw new Error('环境缺少 baseUrl/loginUrl，无法实测：请先在环境管理里为当前版本配置 WEB端');
   const startOrigin = originOf(startUrl);
   // Login cache read; cold cache → run the shared login routine once (perform_login's core; it saves the cache itself).
   if (cred && !getLoginState(loginStateKey(envCtx.envId, cred.user))) {
