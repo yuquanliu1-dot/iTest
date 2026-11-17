@@ -1,0 +1,34 @@
+/**
+ * Pure helpers for the desktop/mobile object config guides: token generation, copy-ready
+ * relay/proxy commands, and the raw-error → "what to do next" mapping. i18n-agnostic —
+ * placeholders are passed in by the caller (see pages/EnvironmentGuides.tsx).
+ */
+
+/** Step-1 desktop command from infra/desktop-node (language-neutral, so a constant, not i18n). */
+export const DESKTOP_DEBUG_CMD = './myapp --remote-debugging-port=9333 --remote-allow-origins=*';
+
+/** crypto.getRandomValues → hex; bytes=24 aligns with `openssl rand -hex 24` (48 chars). */
+export function randomHex(bytes: number): string {
+  const arr = new Uint8Array(bytes);
+  crypto.getRandomValues(arr);
+  return Array.from(arr, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+/** Relay start command; empty port falls back to the relay default 9444, empty token keeps the localized placeholder. */
+export function relayCommand(relayPort: string, token: string, tokenPlaceholder: string): string {
+  return `RELAY_TOKEN=${token || tokenPlaceholder} RELAY_PORT=${relayPort.trim() || '9444'} CDP_PORT=9333 node relay.mjs`;
+}
+
+/** agent-device proxy start command (fixed --daemon-auth-token mode from docs/remote-device-machine.md). */
+export function proxyCommand(token: string, tokenPlaceholder: string): string {
+  return `agent-device proxy --host 0.0.0.0 --port 4310 --daemon-auth-token ${token || tokenPlaceholder}`;
+}
+
+export type ProbeHintKey = 'hintRelayDown' | 'hintTokenMismatch';
+
+/** Raw probe error → i18n key of the "what to do next" hint; null means show the raw error only. */
+export function probeFailureHint(error: string): ProbeHintKey | null {
+  if (/ECONNREFUSED|fetch failed|ETIMEDOUT|timeout/i.test(error)) return 'hintRelayDown';
+  if (/401|Unauthorized|Invalid proxy token/i.test(error)) return 'hintTokenMismatch';
+  return null;
+}

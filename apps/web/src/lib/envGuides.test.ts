@@ -1,0 +1,57 @@
+import { describe, it, expect } from 'vitest';
+import { randomHex, relayCommand, proxyCommand, probeFailureHint, DESKTOP_DEBUG_CMD } from './envGuides';
+
+describe('randomHex', () => {
+  it('produces 2n lowercase hex chars of crypto randomness', () => {
+    expect(randomHex(24)).toMatch(/^[0-9a-f]{48}$/);
+    expect(randomHex(32)).toMatch(/^[0-9a-f]{64}$/);
+    expect(randomHex(24)).not.toBe(randomHex(24));
+  });
+});
+
+describe('relayCommand', () => {
+  it('embeds the token and RELAY_PORT', () => {
+    expect(relayCommand('5555', 'tok', '<先生成令牌>')).toBe('RELAY_TOKEN=tok RELAY_PORT=5555 CDP_PORT=9333 node relay.mjs');
+  });
+  it('empty port falls back to the relay default 9444', () => {
+    expect(relayCommand('', 'tok', '<先生成令牌>')).toBe('RELAY_TOKEN=tok RELAY_PORT=9444 CDP_PORT=9333 node relay.mjs');
+    expect(relayCommand('   ', 'tok', '<先生成令牌>')).toBe('RELAY_TOKEN=tok RELAY_PORT=9444 CDP_PORT=9333 node relay.mjs');
+  });
+  it('empty token keeps the localized placeholder', () => {
+    expect(relayCommand('9444', '', '<先生成令牌>')).toBe('RELAY_TOKEN=<先生成令牌> RELAY_PORT=9444 CDP_PORT=9333 node relay.mjs');
+  });
+});
+
+describe('proxyCommand', () => {
+  it('embeds the fixed daemon token', () => {
+    expect(proxyCommand('tok', '<先生成令牌>')).toBe('agent-device proxy --host 0.0.0.0 --port 4310 --daemon-auth-token tok');
+  });
+  it('empty token keeps the localized placeholder', () => {
+    expect(proxyCommand('', '<先生成令牌>')).toBe('agent-device proxy --host 0.0.0.0 --port 4310 --daemon-auth-token <先生成令牌>');
+  });
+});
+
+describe('DESKTOP_DEBUG_CMD', () => {
+  it('matches the runbook command', () => {
+    expect(DESKTOP_DEBUG_CMD).toBe('./myapp --remote-debugging-port=9333 --remote-allow-origins=*');
+  });
+});
+
+describe('probeFailureHint', () => {
+  it.each([
+    ['connect ECONNREFUSED 1.2.3.4:9444', 'hintRelayDown'],
+    ['fetch failed', 'hintRelayDown'],
+    ['The operation was aborted due to timeout', 'hintRelayDown'],
+    ['connect ETIMEDOUT 1.2.3.4:9444', 'hintRelayDown'],
+    ['401 Unauthorized', 'hintTokenMismatch'],
+    ['Invalid proxy token', 'hintTokenMismatch'],
+    ['代理响应 401', 'hintTokenMismatch'],
+    ['桌面端凭据解密失败', null],
+    ['随机错误', null],
+  ])('maps %s → %s', (error, expected) => {
+    expect(probeFailureHint(error)).toBe(expected);
+  });
+  it('checks unreachable BEFORE auth (ECONNREFUSED wins over a coincidental 401)', () => {
+    expect(probeFailureHint('connect ECONNREFUSED 127.0.0.1:401')).toBe('hintRelayDown');
+  });
+});
