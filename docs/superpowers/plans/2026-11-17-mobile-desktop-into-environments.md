@@ -1190,6 +1190,8 @@ git commit -m "feat(environments): probe desktop device objects"
 - Modify: `apps/api/src/services/projectAccess.ts`
 - Modify: `apps/api/src/pi/space/tools/stage.ts`
 - Modify: `apps/api/src/i18n.ts`
+- Modify: `docs/remote-device-machine.md`
+- Modify: `README.md`
 - Delete: `apps/api/src/services/deviceTargets.service.ts`
 - Delete: `apps/api/src/services/executionNodes.service.ts`
 - Delete: `apps/api/src/routes/deviceTargets.ts`
@@ -1270,7 +1272,35 @@ export type StageKind = 'case' | 'case_op' | 'scenario' | 'environment' | 'plan'
 
 `apps/api/src/i18n.ts`：删掉 `'device.updated'` 与 `'device.deleted'` 两个键（中英各一）。
 
-- [ ] **Step 7: 清理残留引用**
+- [ ] **Step 7: 改文档（runbook 与 README）**
+
+`docs/remote-device-machine.md` 的 §3「Configure the device target (project → Device Targets)」整段改成新模型：设备机地址与 token 现在配在**环境里的 mobile 对象**上（项目 → 环境 → 添加对象 → 移动端），字段名沿用「远程设备机地址 / 访问令牌」。
+
+同时**删掉「Single-machine shortcut」那一段**（`AGENT_DEVICE_DAEMON_AUTH_TOKEN` 环境变量兜底）。理由：
+
+- 旧兜底挂在 `deviceTargets.service.ts` 的 `resolveDeviceTarget()` 上（该文件本任务被删），新模型里**没有任何地方读这个环境变量**；
+- prod228 的 `infra/docker/docker-compose.yml` 里 api 服务**没有配这个变量**（已核实），且 prod 的 `device_targets` 存量 0 行 —— 没有存量配置依赖它；
+- 新模型坚持**单一 token 来源**（token 存在对象 payload.secret 里），不引入第二来源。
+
+故障排查表里那一行 `Remote daemon base URL for non-loopback hosts requires daemon authentication` 的 Fix 列，把「(or `AGENT_DEVICE_DAEMON_AUTH_TOKEN`)」删掉。
+
+全文把 "device target" 措辞换成 "mobile object"（英文表述保持英文runbook的调性）。
+
+`README.md` L126：
+
+```
+- A device target can point at a **remote device machine** (an agent-device proxy on another host) — see [docs/remote-device-machine.md](docs/remote-device-machine.md).
+```
+
+改成：
+
+```
+- A mobile device object can point at a **remote device machine** (an agent-device proxy on another host) — see [docs/remote-device-machine.md](docs/remote-device-machine.md).
+```
+
+> `docs/superpowers/plans/` 与 `docs/superpowers/specs/` 下的历史归档文档**不动**（历史说明允许保留旧术语）。
+
+- [ ] **Step 8: 清理残留引用**
 
 ```bash
 cd apps/api && grep -rn "deviceTarget\|executionNode\|device_targets\|execution_nodes\|mobileDeviceTargetId\|desktopNodeId" src/ test/ | grep -v "mobileOs\|mobile_os"
@@ -1280,7 +1310,7 @@ Expected: 无输出（`mobileOs` / `mobile_os` 的步骤级与报告级用法保
 
 若还有残留，逐个处理后重跑本步。
 
-- [ ] **Step 8: 跑 API 全量测试**
+- [ ] **Step 9: 跑 API 全量测试**
 
 ```bash
 cd apps/api && pnpm test 2>&1 | tail -60
@@ -1288,10 +1318,10 @@ cd apps/api && pnpm test 2>&1 | tail -60
 
 Expected: 无**新增**失败。判定口径 = 与改动前的同文件集对照（基线红的 console capture 类噪声忽略）。
 
-- [ ] **Step 9: 提交**
+- [ ] **Step 10: 提交**
 
 ```bash
-git add apps/api/src/db/schema.ts apps/api/test/helpers/db.ts apps/api/src/index.ts apps/api/src/services/projectAccess.ts apps/api/src/pi/space/tools/stage.ts apps/api/src/i18n.ts
+git add apps/api/src/db/schema.ts apps/api/test/helpers/db.ts apps/api/src/index.ts apps/api/src/services/projectAccess.ts apps/api/src/pi/space/tools/stage.ts apps/api/src/i18n.ts docs/remote-device-machine.md README.md
 git add -u apps/api/src/services apps/api/src/routes apps/api/test
 git diff --cached
 git commit -m "refactor(api): drop device target and execution node resources"
