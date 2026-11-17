@@ -108,7 +108,9 @@ async function assertWebPayload(
 /** Label uniqueness within (environment, objectType): the mobile / desktop reference key is the object label,
  *  so two objects of the same type sharing a label would make the reference ambiguous.
  *  Only enforced for mobile / desktop — db / ssh objects have never been label-checked, and existing
- *  production data may already contain duplicates. */
+ *  production data may already contain duplicates.
+ *  The label comparison is an exact, case-sensitive match: the label is the user-visible device name,
+ *  so "iPhone" and "iphone" are two distinct objects. */
 async function assertObjectLabelAvailable(
   tx: Pick<typeof db, 'select'>,
   environmentId: string,

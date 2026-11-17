@@ -164,6 +164,33 @@ describe('environment objects: mobile / desktop', () => {
     expect(payload.os).toBe('android');
     expect((payload.secret as { c: string }).c).toBeTruthy();
   });
+
+  it('upsert without a token keeps the previously stored ciphertext byte-identical', async () => {
+    const { createEnvironment, insertEnvironmentObject, upsertEnvironmentObject } =
+      await import('../src/services/environments.service.js');
+    const env = await createEnvironment(projectId, { name: 'upsert-empty-token-env' });
+    const created = await insertEnvironmentObject(env.id, {
+      objectType: 'desktop', label: 'relay', payload: { host: '10.0.0.1', port: 4311, token: 'tok' },
+    });
+    const before = await rawPayload(created.id);
+    const ciphertextBefore = (before.secret as { c: string }).c;
+    expect(ciphertextBefore).toBeTruthy();
+
+    // The incoming payload carries no token at all: the merge branch must keep the old ciphertext.
+    const merged = await upsertEnvironmentObject(env.id, {
+      objectType: 'desktop', label: 'relay', payload: { host: '10.0.0.2', port: 4312 },
+    });
+    expect(merged.id).toBe(created.id);
+    expect(merged.hasSecret).toBe(true);
+
+    const after = await rawPayload(merged.id);
+    expect((after.secret as { c: string }).c).toBe(ciphertextBefore);
+    expect(after.secret).toEqual(before.secret);
+    // The non-secret fields did take effect, so the merge path was genuinely exercised.
+    expect(after.host).toBe('10.0.0.2');
+    expect(after.port).toBe(4312);
+    expect(JSON.stringify(after)).not.toContain('tok');
+  });
 });
 
 describe('environment objects routes: mobile / desktop', () => {
