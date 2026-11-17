@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { randomHex, relayCommand, relayCommandWin, proxyCommand, DESKTOP_DEBUG_CMD } from '../lib/envGuides';
+import { copyTextToClipboard } from '../lib/clipboard';
 import Segmented from '../components/ui/Segmented';
 
 /** Shared mini-button style (guide-internal actions: generate / copy / download). */
@@ -8,25 +9,15 @@ function miniBtnStyle(color?: string): React.CSSProperties {
   return { borderColor: 'var(--border)', background: 'var(--card)', color: color ?? 'var(--foreground)' };
 }
 
-/** Mini copy button with transient "copied" feedback (clipboard API + execCommand fallback for non-secure contexts). */
+/** Mini copy button with transient "copied" feedback (shared helper handles the LAN-HTTP fallback). */
 function CopyButton({ text, disabled }: { text: string; disabled?: boolean }) {
   const { t } = useTranslation('environments');
   const [copied, setCopied] = useState(false);
   const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch {
-      const ta = document.createElement('textarea');
-      ta.value = text;
-      ta.style.position = 'fixed';
-      ta.style.opacity = '0';
-      document.body.appendChild(ta);
-      ta.select();
-      document.execCommand('copy');
-      document.body.removeChild(ta);
+    if (await copyTextToClipboard(text)) {
+      setCopied(true);
+      window.setTimeout(() => setCopied(false), 1200);
     }
-    setCopied(true);
-    window.setTimeout(() => setCopied(false), 1200);
   };
   return (
     <button
