@@ -51,11 +51,24 @@ beforeEach(async () => {
     test_steps, test_cases, test_environments, execution_plans, plan_case_groups, plan_cases RESTART IDENTITY CASCADE`);
 });
 
-/** Version thread + one staged case draft (with one compiled step, passing the dead-step guard). */
-async function seedDraft(title = '桌面用例'): Promise<{ threadId: string; localId: string; groupId: string; versionId: string }> {
-  const { versionId, groupId } = await seedProject(pool);
-  const threadId = randomUUID();
-  await pool.query(`INSERT INTO ai_threads(id, kind, version_id, pi_thread_id) VALUES ($1,'version',$2,'')`, [threadId, versionId]);
+/** Version thread + one staged case draft (with one compiled step, passing the dead-step guard).
+ *  opts.threadId reuses an existing thread (so two drafts can be saved in one request);
+ *  opts.versionId reuses the existing project/version (same project ⇒ the same group). */
+async function seedDraft(
+  title = '桌面用例',
+  opts: { threadId?: string; versionId?: string } = {},
+): Promise<{ threadId: string; localId: string; groupId: string; versionId: string }> {
+  const seeded = await seedProject(pool);
+  const versionId = opts.versionId ?? seeded.versionId;
+  // The case's group must live in the version's project (cross-project groups are rejected on save),
+  // so a reused version must reuse the group of ITS project — not the freshly seeded one.
+  const groupId = opts.versionId
+    ? (await pool.query(`SELECT id FROM "groups" WHERE project_id = (SELECT project_id FROM project_versions WHERE id = $1) LIMIT 1`, [versionId])).rows[0]!.id as string
+    : seeded.groupId;
+  const threadId = opts.threadId ?? randomUUID();
+  if (!opts.threadId) {
+    await pool.query(`INSERT INTO ai_threads(id, kind, version_id, pi_thread_id) VALUES ($1,'version',$2,'')`, [threadId, versionId]);
+  }
   const localId = randomUUID();
   await pool.query(
     `INSERT INTO ai_stage_cases(thread_id, local_id, version_id, title, steps) VALUES ($1, $2, $3, $4, $5::jsonb)`,
@@ -169,5 +182,32 @@ describe('POST /threads/:id/stage/save — platform passthrough + desktop auto-b
       { expectedProjectId: expect.any(String) },
     );
     expect(row.desktop_service_ref).toBe('Tester');
+  });
+
+  // A batch may mix desktop and web cases. The web case must not be bound to a desktop object, and the
+  // env lookup happens ONCE for the whole request (memoized per request), driven by the desktop case only.
+  it('混合批次（桌面 + Web）→ 桌面环境只解析一次，Web 用例不绑定桌面对象', async () => {
+    const desktop = await seedDraft('批次里的桌面用例');
+    await pool.query(`UPDATE ai_stage_cases SET platform='desktop' WHERE local_id=$1`, [desktop.localId]);
+    // Second draft in the SAME thread ⇒ both land in one save request.
+    const web = await seedDraft('批次里的 Web 用例', { threadId: desktop.threadId, versionId: desktop.versionId });
+    mockDesktopEnv({ label: 'Tester' });
+
+    const r = await request(app).post(`/api/assistant/threads/${desktop.threadId}/stage/save`)
+      .send({ cases: [
+        { localId: desktop.localId, groupId: desktop.groupId },
+        { localId: web.localId, groupId: web.groupId },
+      ] });
+    expect(r.status).toBe(200);
+
+    const rows = (await pool.query(`SELECT platform, desktop_service_ref FROM test_cases ORDER BY title`)).rows as
+      Array<{ platform: string; desktop_service_ref: string | null }>;
+    expect(rows).toHaveLength(2);
+    const desktopRow = rows.find((x) => x.platform === 'desktop')!;
+    const webRow = rows.find((x) => x.platform === 'web')!;
+    expect(desktopRow.desktop_service_ref).toBe('Tester');
+    expect(webRow.desktop_service_ref).toBeNull();
+    // One env lookup for the whole batch — not one per desktop case.
+    expect(resolveEnv).toHaveBeenCalledTimes(1);
   });
 });

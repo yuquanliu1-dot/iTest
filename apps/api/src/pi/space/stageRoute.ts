@@ -15,7 +15,7 @@ import {
   testEnvironments,
 } from '../../db/schema.js';
 import { HttpError } from '../../middleware/errorHandler.js';
-import { resolveEnv, type EnvCtx } from '../../execute/envContext.js';
+import { resolveEnv, EnvMissing, EnvProjectMismatch, type EnvCtx } from '../../execute/envContext.js';
 import * as casesSvc from '../../services/cases.service.js';
 import * as scenariosSvc from '../../services/scenarios.service.js';
 import * as environmentsSvc from '../../services/environments.service.js';
@@ -30,14 +30,15 @@ import { applyCaseOp, preflightCaseOps, type SpaceToolsContext } from './tools/c
 import { emptyRepoState } from './tools/context.js';
 import { assertSpaceThreadVisible } from './router.js';
 
-/** Auto-bind the environment's default desktop object at save time for platform='desktop' staged cases.
- *  Unresolvable (no desktop object / env error) → null: the case page lets the user pick one manually;
- *  saving is never blocked by desktop config gaps. The env pool is retired after the lookup.
- *  Replay parity: the bound label must live in the env the replay resolves — the VERSION env. The saved
- *  case carries no default env (CreateCaseInput has no defaultEnvId, so the staged default_env_id is
- *  dropped on save) and runCase resolves the version env, and attach_desktop also attaches against the
- *  version env. Looking up the staged row's default_env_id instead would bind a label from an env the
- *  replay never uses → resolveDesktopEntry returns null → the desktop case has no desktop node to drive. */
+/** Auto-bind the environment's DEFAULT desktop object at save time for platform='desktop' staged cases.
+ *  The default is the object flagged is_default — the same label the replay-side resolveDesktopEntry(null)
+ *  picks; unresolvable (no desktop object / env error) → null, the case page lets the user pick one
+ *  manually, and the save is never blocked by desktop config gaps. The env pool is retired after the lookup.
+ *  Replay parity: the bound label must live in the env replay resolves — the VERSION env (the saved case
+ *  carries no default env, so runCase resolves the version env, and attach_desktop attaches against it too).
+ *  Caveat: the label is env-scoped like a web service name, so a plan group that overrides the environment
+ *  must contain a desktop object with that name; otherwise the case fails explicitly at replay with
+ *  EngineUnavailable('desktop case missing desktop device configuration'). */
 async function resolveDefaultDesktopRef(versionId: string, projectId: string): Promise<string | null> {
   let envCtx: EnvCtx | null = null;
   try {
@@ -46,7 +47,12 @@ async function resolveDefaultDesktopRef(versionId: string, projectId: string): P
       { expectedProjectId: projectId },
     );
     return envCtx.resolveDesktopEntry(null)?.label ?? null;
-  } catch {
+  } catch (e) {
+    // EnvMissing / EnvProjectMismatch are expected "no usable env" outcomes → stay silent.
+    // Anything else (DecryptError, DB failures, …) is a real config fault worth surfacing.
+    if (!(e instanceof EnvMissing) && !(e instanceof EnvProjectMismatch)) {
+      logger.warn({ err: e, versionId, projectId }, 'desktop auto-bind env lookup failed; save unaffected');
+    }
     return null;
   } finally {
     await envCtx?.close().catch(() => {});
@@ -94,6 +100,11 @@ stageRoute.post('/threads/:id/stage/save', async (req, res) => {
   // 1. Resolve all local mappings outside the transaction first; on failure throw immediately without deleting stage rows (the user can re-select).
   const pid = await resolveVersionProjectId(versionId);
   if (!pid) throw new HttpError(500, 'invariant', 'version project missing');
+
+  // One env lookup per save request: every desktop case in the batch binds the same version env's default
+  // desktop object. Created lazily so a web-only batch never touches the desktop env.
+  let desktopRefPromise: Promise<string | null> | null = null;
+  const desktopRef = () => (desktopRefPromise ??= resolveDefaultDesktopRef(versionId, pid));
 
   // 1z. caseOps preflight (read-only): the checked ops first go through the whole batch's "shape + reference existence" checks; only if all pass may writes begin.
   //  Must happen before any write — when a doomed op sits mid-batch, the earlier inserts are already persisted and
@@ -172,7 +183,7 @@ stageRoute.post('/threads/:id/stage/save', async (req, res) => {
     const datasetId = row.datasetLocalId ? createdDatasetIds.get(row.datasetLocalId) : undefined;
     // Platform rides the whole staging chain (attach_desktop → stage_case → here): a desktop-authored
     // case saved as web would fail at replay's first navigate. Desktop rows additionally auto-bind the
-    // env's default desktop object (same convention as CaseDetail's platform-switch bind).
+    // env's default desktop object (the is_default one — the label the replay-side resolveDesktopEntry(null) picks).
     // The column is plain text with no CHECK constraint → normalize on read exactly like asStagedCase does
     // (an out-of-band 'mobile'/'WEB'/'' would otherwise reach test_cases.platform and silently replay on the web engine).
     const platform = row.platform === 'desktop' ? 'desktop' : 'web';
@@ -189,7 +200,7 @@ stageRoute.post('/threads/:id/stage/save', async (req, res) => {
       datasetId: datasetId ?? undefined,
       platform,
       ...(platform === 'desktop'
-        ? { desktopServiceRef: await resolveDefaultDesktopRef(versionId, pid) }
+        ? { desktopServiceRef: await desktopRef() }
         : {}),
       createdByUserId: creatorId,
       steps: draftSteps.map((s) => ({
