@@ -1,0 +1,129 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
+import request from 'supertest';
+import { randomUUID } from 'node:crypto';
+import { Pool } from 'pg';
+import { createTestDatabase } from './helpers/pg.js';
+import { SCHEMA_SQL, seedProject } from './helpers/db.js';
+
+// stage/save platform passthrough: desktop rows carry platform into test_cases and auto-bind the
+// env's default desktop object label; unresolvable → null without blocking; web rows never
+// resolve the desktop env at all.
+const { resolveEnv } = vi.hoisted(() => ({ resolveEnv: vi.fn() }));
+vi.mock('../src/execute/envContext.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../src/execute/envContext.js')>();
+  return { ...actual, resolveEnv };
+});
+
+let pool: Pool;
+let app: import('express').Express;
+
+beforeAll(async () => {
+  const pgDb = await createTestDatabase();
+  process.env.DATABASE_URL = pgDb.uri;
+  process.env.ENCRYPTION_KEY = process.env.ENCRYPTION_KEY ?? Buffer.alloc(32, 1).toString('base64');
+  pool = new Pool({ connectionString: pgDb.uri });
+  await pool.query(SCHEMA_SQL);
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS ai_stage_environments (thread_id text NOT NULL, local_id text NOT NULL, version_id uuid NOT NULL, name varchar(120) NOT NULL, base_url text, objects jsonb NOT NULL DEFAULT '[]', staged_at timestamp NOT NULL DEFAULT now(), CONSTRAINT ai_stage_environments_pk PRIMARY KEY(thread_id, local_id));
+    CREATE TABLE IF NOT EXISTS ai_stage_plans (thread_id text NOT NULL, local_id text NOT NULL, version_id uuid NOT NULL, name varchar(200) NOT NULL, environment_id uuid, case_local_ids text[] NOT NULL DEFAULT '{}', staged_at timestamp NOT NULL DEFAULT now(), CONSTRAINT ai_stage_plans_pk PRIMARY KEY(thread_id, local_id));`);
+  const { default: exp } = await import('express');
+  const { spaceRoute } = await import('../src/pi/space/router.js');
+  const { errorHandler } = await import('../src/middleware/errorHandler.js');
+  const { userId, username, orgId, orgPath } = await (await import('./helpers/db.js')).seedOrg(pool);
+  const { managerUserOf } = await import('./helpers/auth.js');
+  app = exp();
+  app.use(exp.json());
+  app.use((req, _res, next) => { req.user = managerUserOf(userId, username, orgId, orgPath); next(); });
+  app.use('/api/assistant', spaceRoute);
+  app.use(errorHandler);
+  await import('../src/db/client.js');
+}, 60_000);
+
+afterAll(async () => {
+  const { pool: dbPool } = await import('../src/db/client.js');
+  await dbPool.end();
+  await pool.end();
+});
+
+beforeEach(async () => {
+  resolveEnv.mockReset();
+  await pool.query(`TRUNCATE ai_threads, ai_stage_cases, ai_stage_case_ops, ai_stage_environments, ai_stage_plans,
+    test_steps, test_cases, test_environments, execution_plans, plan_case_groups, plan_cases RESTART IDENTITY CASCADE`);
+});
+
+/** Version thread + one staged case draft (with one compiled step, passing the dead-step guard). */
+async function seedDraft(title = '桌面用例'): Promise<{ threadId: string; localId: string; groupId: string; versionId: string }> {
+  const { versionId, groupId } = await seedProject(pool);
+  const threadId = randomUUID();
+  await pool.query(`INSERT INTO ai_threads(id, kind, version_id, pi_thread_id) VALUES ($1,'version',$2,'')`, [threadId, versionId]);
+  const localId = randomUUID();
+  await pool.query(
+    `INSERT INTO ai_stage_cases(thread_id, local_id, version_id, title, steps) VALUES ($1, $2, $3, $4, $5::jsonb)`,
+    [threadId, localId, versionId, title, JSON.stringify([{ action: '点击保存按钮', compiled: [{ kind: 'click', locator: [{ strategy: 'css', value: '#save' }] }] }])],
+  );
+  return { threadId, localId, groupId, versionId };
+}
+
+function mockDesktopEnv(entry: { label: string } | null) {
+  const envCtx = {
+    resolveDesktopEntry: vi.fn(() => entry),
+    close: vi.fn(async () => {}),
+  };
+  resolveEnv.mockResolvedValue(envCtx);
+  return envCtx;
+}
+
+describe('POST /threads/:id/stage/save — platform passthrough + desktop auto-bind', () => {
+  it('desktop 行 → 用例 platform=desktop 且自动绑定默认桌面对象 label；envCtx 用完关闭', async () => {
+    const { threadId, localId, groupId } = await seedDraft();
+    await pool.query(`UPDATE ai_stage_cases SET platform='desktop' WHERE local_id=$1`, [localId]);
+    const envCtx = mockDesktopEnv({ label: 'Tester' });
+
+    const r = await request(app).post(`/api/assistant/threads/${threadId}/stage/save`)
+      .send({ cases: [{ localId, groupId }] });
+    expect(r.status).toBe(200);
+
+    const row = (await pool.query(`SELECT platform, desktop_service_ref FROM test_cases`)).rows[0]!;
+    expect(row.platform).toBe('desktop');
+    expect(row.desktop_service_ref).toBe('Tester');
+    expect(resolveEnv).toHaveBeenCalledTimes(1);
+    expect(envCtx.close).toHaveBeenCalled();
+  });
+
+  it('desktop 行但环境解析不到桌面对象 → desktop_service_ref 存 null，保存不阻断', async () => {
+    const { threadId, localId, groupId } = await seedDraft();
+    await pool.query(`UPDATE ai_stage_cases SET platform='desktop' WHERE local_id=$1`, [localId]);
+    mockDesktopEnv(null);
+
+    const r = await request(app).post(`/api/assistant/threads/${threadId}/stage/save`)
+      .send({ cases: [{ localId, groupId }] });
+    expect(r.status).toBe(200);
+    const row = (await pool.query(`SELECT platform, desktop_service_ref FROM test_cases`)).rows[0]!;
+    expect(row.platform).toBe('desktop');
+    expect(row.desktop_service_ref).toBeNull();
+  });
+
+  it('resolveEnv 抛错（环境异常）→ 同样不阻断，desktop_service_ref 为 null', async () => {
+    const { threadId, localId, groupId } = await seedDraft();
+    await pool.query(`UPDATE ai_stage_cases SET platform='desktop' WHERE local_id=$1`, [localId]);
+    resolveEnv.mockRejectedValue(new Error('env gone'));
+
+    const r = await request(app).post(`/api/assistant/threads/${threadId}/stage/save`)
+      .send({ cases: [{ localId, groupId }] });
+    expect(r.status).toBe(200);
+    const row = (await pool.query(`SELECT platform, desktop_service_ref FROM test_cases`)).rows[0]!;
+    expect(row.desktop_service_ref).toBeNull();
+  });
+
+  it('web 行（默认）→ 不解析桌面环境，platform=web', async () => {
+    const { threadId, localId, groupId } = await seedDraft('Web 用例');
+
+    const r = await request(app).post(`/api/assistant/threads/${threadId}/stage/save`)
+      .send({ cases: [{ localId, groupId }] });
+    expect(r.status).toBe(200);
+    const row = (await pool.query(`SELECT platform, desktop_service_ref FROM test_cases`)).rows[0]!;
+    expect(row.platform).toBe('web');
+    expect(row.desktop_service_ref).toBeNull();
+    expect(resolveEnv).not.toHaveBeenCalled();
+  });
+});

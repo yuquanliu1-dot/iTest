@@ -15,6 +15,7 @@ import {
   testEnvironments,
 } from '../../db/schema.js';
 import { HttpError } from '../../middleware/errorHandler.js';
+import { resolveEnv, type EnvCtx } from '../../execute/envContext.js';
 import * as casesSvc from '../../services/cases.service.js';
 import * as scenariosSvc from '../../services/scenarios.service.js';
 import * as environmentsSvc from '../../services/environments.service.js';
@@ -28,6 +29,24 @@ import {
 import { applyCaseOp, preflightCaseOps, type SpaceToolsContext } from './tools/case-ops-tools.js';
 import { emptyRepoState } from './tools/context.js';
 import { assertSpaceThreadVisible } from './router.js';
+
+/** Auto-bind the environment's default desktop object at save time for platform='desktop' staged cases.
+ *  Unresolvable (no desktop object / env error) → null: the case page lets the user pick one manually;
+ *  saving is never blocked by desktop config gaps. The env pool is retired after the lookup. */
+async function resolveDefaultDesktopRef(versionId: string, projectId: string, caseEnvId: string | null): Promise<string | null> {
+  let envCtx: EnvCtx | null = null;
+  try {
+    envCtx = await resolveEnv(
+      { versionId, ...(caseEnvId ? { caseEnvId } : {}) },
+      { expectedProjectId: projectId },
+    );
+    return envCtx.resolveDesktopEntry(null)?.label ?? null;
+  } catch {
+    return null;
+  } finally {
+    await envCtx?.close().catch(() => {});
+  }
+}
 
 export const stageRoute = Router();
 
@@ -146,6 +165,12 @@ stageRoute.post('/threads/:id/stage/save', async (req, res) => {
     }
     // Companion dataset binding: datasetLocalId resolves only within this batch's datasets; unchecked/not found → skip binding (following the plans caseLocalIds precedent).
     const datasetId = row.datasetLocalId ? createdDatasetIds.get(row.datasetLocalId) : undefined;
+    // Platform rides the whole staging chain (attach_desktop → stage_case → here): a desktop-authored
+    // case saved as web would fail at replay's first navigate. Desktop rows additionally auto-bind the
+    // env's default desktop object (same convention as CaseDetail's platform-switch bind).
+    // The column is plain text with no CHECK constraint → normalize on read exactly like asStagedCase does
+    // (an out-of-band 'mobile'/'WEB'/'' would otherwise reach test_cases.platform and silently replay on the web engine).
+    const platform = row.platform === 'desktop' ? 'desktop' : 'web';
     const created = await casesSvc.createCaseWithSteps({
       groupId: gid,
       versionId,
@@ -157,6 +182,10 @@ stageRoute.post('/threads/:id/stage/save', async (req, res) => {
       requirementNo: row.requirementNo,
       coverageTypes: (row.coverageTypes ?? []) as string[],
       datasetId: datasetId ?? undefined,
+      platform,
+      ...(platform === 'desktop'
+        ? { desktopServiceRef: await resolveDefaultDesktopRef(versionId, pid, row.defaultEnvId ?? null) }
+        : {}),
       createdByUserId: creatorId,
       steps: draftSteps.map((s) => ({
         instruction: typeof s.action === 'string' ? s.action : '',
