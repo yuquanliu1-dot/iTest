@@ -125,7 +125,7 @@
   "pasteAfterSelected": "插入到最后一个选中步骤之后",
   "pasteAppend": "追加到末尾",
   "varCheckTitle": "变量体检提示（不阻断保存，回放时未定义变量会报错）",
-  "varUndefined": "步骤 {{order}} 引用了未定义变量 {{name}}（{{field}}）",
+  "varUndefined": "步骤 {{order}} 引用了未定义变量 {{name}}（{{field}}）：可能来自数据集列、本用例前置 extract/saveAs，或同一执行计划中前序用例的捕获",
   "varForwardRef": "步骤 {{order}} 前向引用 {{name}}（定义在后面的步骤）",
   "varDuplicate": "变量 {{name}} 在步骤 {{orders}} 重复定义，回放取最后一次赋值",
   "varInvalidName": "步骤 {{order}} 变量名 {{name}} 不合法：{{reason}}",

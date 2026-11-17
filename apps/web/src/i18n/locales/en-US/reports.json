@@ -89,7 +89,7 @@
   },
   "stepNote": {
     "var": "Variable",
-    "varUndefined": "Undefined: add an extract step before this step to capture the variable, or check the variable name spelling (the case page shows a variable check hint when saving steps).",
+    "varUndefined": "Undefined: the variable may come from a dataset column, a preceding extract/saveAs in this case, or a capture from an earlier case in the same execution plan; also check the variable name spelling (the case page shows a variable check hint when saving steps).",
     "degradedExec": "AI fallback execution",
     "warning": "Warning",
     "visionPassed": "Vision check passed",

@@ -87,7 +87,7 @@
   },
   "stepNote": {
     "var": "变量",
-    "varUndefined": "未定义：在该步骤之前添加 extract 步骤抽取该变量，或检查变量名拼写（用例页保存步骤时会显示变量体检提示）。",
+    "varUndefined": "未定义：变量可能来自数据集列、本用例前置 extract/saveAs，或同一执行计划中前序用例的捕获；也请检查变量名拼写（用例页保存步骤时会显示变量体检提示）。",
     "degradedExec": "AI 降级执行",
     "warning": "警告",
     "visionPassed": "视觉判定通过",

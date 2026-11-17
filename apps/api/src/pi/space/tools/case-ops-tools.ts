@@ -121,7 +121,7 @@ export const STAGE_CASE_OP_GUIDELINES = [
   'update_case 只传要改的字段：patch 与 HTTP PUT 同语义（缺省字段不动），不要为「顺便」重复回传没变化的值。',
   '步骤级 assertion（update_step / insert_step 可写）：该步机械回放的逐步判定依据，写自然语言即可（如「列表出现新行」「提示包含成功」），回放时按真实页面判；assertion=null 清除断言，缺省=不改动。改断言不受「只读 instruction/compiled」限制——断言写在步骤上,与用例级 expectedOutcome（终态判定）分工。',
   'localId 由你（LLM）用 UUID v4 自生成；同 localId 重复 stage 是幂等 UPSERT，可放心重发。',
-  '用例绑定/解绑数据集走 update_case(patch.datasetId)（跨项目数据集会被拒绝）；数据集列名即回放初始变量 {{列名}}，insert_step/update_step 响应会附「变量体检」反馈，引用未定义变量时请修正 compiled 或先确认数据集列名（manage_datasets list / get）。',
+  '用例绑定/解绑数据集走 update_case(patch.datasetId)（跨项目数据集会被拒绝）；回放初始变量有三个来源：数据集列名 {{列名}}、本用例前置 extract/saveAs 捕获的变量、同一执行计划中前序用例捕获的变量（跨用例传递运行时事实）。insert_step/update_step 响应会附「变量体检」反馈，引用未定义变量时请修正 compiled 或先确认数据集列名（manage_datasets list / get）。',
   '用例只跑数据集的部分行：update_case(patch.datasetRowIndexes=[下标,...])。下标是「启用行下标」（0 基，剔除禁用行后重新编号，与 manage_cases get 回带的 dataset.rowIndexes 同一空间）；[] = 所有启用行（默认）。换数据集或解绑会清空选择。注意 manage_datasets get 只回前 10 行，因此 AI 只能可靠地选择可见范围内的行；行数更多时宁可省略该字段（=所有行）也不猜下标。',
   '登录步骤的凭据不要写明文：用户名输入框 fill 的 value 写字面量 __ITEST_USERNAME__、密码输入框写字面量 __ITEST_PASSWORD__，回放（机械执行 DSL 步骤）会自动替换为环境默认 web 服务配置的登录凭据；环境未配置则该步报 env-missing 失败。除这两个字面量外不要臆造别的 __ITEST_xxx__。',
   '改 expectedOutcome 前先分清本用例是「观察型」还是「变更型」:观察型(进页面查看列表状态)只配「页面可达/数据可见」断言,把 expectedOutcome 改成业务结果(如"自动启动处置成功")会让回放终态判定必然失败,而你唯一的过关手段就成了弱化预期——把用例改成什么都测不出来。响应里的「预期体检」点名了这种不自洽,修正步骤(补造数步骤)或如实改预期,两者都要真改。',
