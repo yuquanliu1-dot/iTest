@@ -9,7 +9,6 @@ import type { StepAction } from '@itest/shared';
 import { substituteVars, materializeValue } from '@itest/shared';
 import { runCaseVisionAssert } from './visionAssert.js';
 import type { PreflightReport } from '@itest/shared';
-import { resolveDeviceTarget } from '../services/deviceTargets.service.js';
 
 const SCREENSHOTS_DIR = resolve(process.cwd(), 'screenshots');
 
@@ -25,32 +24,29 @@ export class MobileEngine implements Engine {
   readonly platform = 'mobile' as const;
   private session: AgentDeviceSession | null = null;
   private reportId: string | null = null;
+  /** OS of the resolved mobile device object; fixed for the MobileEngine's lifetime. */
+  private mobileOs: 'ios' | 'android' = 'android';
   /** Cache of caseRow.appRef.bundleId; unchanged for the MobileEngine's lifetime. */
   cachedBundleId: string | null = null;
 
   async prepare(input: EngineInput): Promise<void> {
-    if (!input.deviceTargetId || !input.mobileOs) {
-      throw new EngineUnavailable('mobile case missing deviceTargetId or mobileOs');
+    const mobile = input.mobile;
+    if (!mobile) {
+      throw new EngineUnavailable('mobile case missing mobile device configuration');
     }
     const appRef = input.appRef;
     if (!appRef?.bundleId) throw new EngineUnavailable('mobile case missing appRef.bundleId');
-    let target;
-    try {
-      target = await resolveDeviceTarget(input.deviceTargetId);
-    } catch (e) {
-      throw new EngineUnavailable(`device target resolution failed: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    if (!target) throw new EngineUnavailable(`device target not found: ${input.deviceTargetId}`);
     // The daemon refuses a non-loopback address without auth — fail before the run instead of
     // letting the SDK reject the first request.
-    if (target.remoteEndpoint && !target.authToken) {
-      throw new EngineUnavailable(`remote device machine ${target.remoteEndpoint} has no auth token`);
+    if (mobile.remoteEndpoint && !mobile.token) {
+      throw new EngineUnavailable(`remote device machine ${mobile.remoteEndpoint} has no auth token`);
     }
+    this.mobileOs = mobile.os;
     this.cachedBundleId = appRef.bundleId;
     try {
       this.session = await acquireDevice({
-        mobileOs: target.mobileOs,
-        deviceRef: target.deviceRef,
+        mobileOs: mobile.os,
+        deviceRef: mobile.deviceRef,
         bundleId: appRef.bundleId,
         // The app bundle is installed from the case's appRef (a path on the api host); on a remote
         // device machine the adapter skips the install — the device machine must have it preinstalled.
@@ -58,8 +54,8 @@ export class MobileEngine implements Engine {
         launchArgs: appRef.launchArgs ?? [],
         // One device session per run: concurrent runs must not share a session.
         session: `itest-mobile-${input.reportId}`,
-        remoteEndpoint: target.remoteEndpoint,
-        authToken: target.authToken,
+        ...(mobile.remoteEndpoint ? { remoteEndpoint: mobile.remoteEndpoint } : {}),
+        ...(mobile.token ? { authToken: mobile.token } : {}),
         runId: input.reportId,
         tenant: 'itest',
       });

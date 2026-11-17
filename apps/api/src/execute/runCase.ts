@@ -55,7 +55,6 @@ export async function insertRunningReportRow(
       platform: caseRow.platform,
       ...(createdByUserId ? { createdByUserId } : {}),
       ...(caseRow.mobileOs ? { mobileOs: caseRow.mobileOs } : {}),
-      ...(caseRow.mobileDeviceTargetId ? { deviceTargetId: caseRow.mobileDeviceTargetId } : {}),
       ...(rowPlan ? { datasetRowIndex: rowPlan.rowIndex, datasetSnapshot: rowPlan.snapshot } : {}),
       ...(rowPlan && datasetBatchId ? { datasetBatchId } : {}),
     })
@@ -69,8 +68,8 @@ export async function runCase(
     storageState?: unknown;
     forceFail?: boolean;
     envOverride?: { envId: string } | null;
-    /** Group-level unified override: deviceTargetId / browser context (plan_case_groups.target_config). */
-    targetOverride?: { deviceTargetId?: string; browserContext?: 'incognito' | 'persistent' } | null;
+    /** Group-level unified override: mobileServiceRef / browser context (plan_case_groups.target_config). */
+    targetOverride?: { mobileServiceRef?: string; browserContext?: 'incognito' | 'persistent' } | null;
     ownedBrowser?: Browser;
     ownedContext?: BrowserContext;
     /** playground live view source: passed through to the executor, following page switches (plan runs / single-case execution). */
@@ -221,8 +220,8 @@ async function runCaseOnceInner(
     storageState?: unknown;
     forceFail?: boolean;
     envOverride?: { envId: string } | null;
-    /** Group-level unified override: deviceTargetId / browser context (plan_case_groups.target_config). */
-    targetOverride?: { deviceTargetId?: string; browserContext?: 'incognito' | 'persistent' } | null;
+    /** Group-level unified override: mobileServiceRef / browser context (plan_case_groups.target_config). */
+    targetOverride?: { mobileServiceRef?: string; browserContext?: 'incognito' | 'persistent' } | null;
     ownedBrowser?: Browser;
     ownedContext?: BrowserContext;
     liveView?: import('./liveView.js').LiveViewHandle;
@@ -250,11 +249,10 @@ async function runCaseOnceInner(
     height: caseRow.windowHeight ?? undefined,
   };
   // Group-level targetOverride (plan_case_groups.target_config) takes priority over the case row:
-  // browserContext overrides incognito; deviceTargetId overrides mobileDeviceTargetId.
+  // browserContext overrides incognito; the plan-level mobileServiceRef overrides the case-level one.
   const incognito = opts?.targetOverride?.browserContext
     ? opts.targetOverride.browserContext === 'incognito'
     : !!caseRow.incognito;
-  const deviceTargetId = opts?.targetOverride?.deviceTargetId ?? caseRow.mobileDeviceTargetId ?? null;
 
   // Resolve envCtx before any CDP launch: planEnv > case defaultEnv > version link > project default.
   // EnvMissing/EnvProjectMismatch are surfaced as a single failed stepResult (no 500). DecryptError propagates.
@@ -306,6 +304,12 @@ async function runCaseOnceInner(
     }
     throw e;
   }
+
+  // Mobile / desktop devices live inside the environment: resolve them from the env context.
+  // The plan-level override wins over the case-level binding; an empty ref means "the environment's default object".
+  const mobileRef = opts?.targetOverride?.mobileServiceRef ?? caseRow.mobileServiceRef ?? null;
+  const mobileEntry = envCtx?.resolveMobileEntry(mobileRef) ?? null;
+  const desktopEntry = envCtx?.resolveDesktopEntry(caseRow.desktopServiceRef ?? null) ?? null;
 
   // Initial navigation: absolute url passes through; relative url joins the origin from the environment's web service (spec 2026-10-16).
   // WebServiceMissing is presented the same as EnvMissing: a single failed step report.
@@ -410,9 +414,6 @@ async function runCaseOnceInner(
     };
     // Mobile cases: go straight through MobileEngine; web cases: the login-preparation chain (ownedBrowser) goes through executeCaseInBrowser reusing the ctx,
     // the rest go through WebEngine.execute → executeCaseReal (preserving the storageState/incognito injection semantics).
-    const mobileOs = (caseRow.mobileOs === 'ios' || caseRow.mobileOs === 'android')
-      ? caseRow.mobileOs
-      : null;
     if (isMobile) {
       const engine = new MobileEngine();
       const engineInput: EngineInput = {
@@ -427,8 +428,7 @@ async function runCaseOnceInner(
         caseWindow,
         incognito,
         appRef: caseRow.appRef ?? null,
-        deviceTargetId,
-        mobileOs,
+        mobile: mobileEntry ?? undefined,
         ...(rowPlan ? { sensitiveVarKeys: rowPlan.sensitiveVarKeys } : {}),
         ...(initialVars ? { initialVars } : {}),
         ...(caseWebOrigin ? { caseWebOrigin } : {}),
@@ -475,7 +475,7 @@ async function runCaseOnceInner(
         reportId,
         projectId,
         incognito,
-        desktopNodeId: caseRow.desktopNodeId ?? null,
+        desktop: desktopEntry ?? undefined,
         ...(rowPlan ? { sensitiveVarKeys: rowPlan.sensitiveVarKeys } : {}),
         ...(initialVars ? { initialVars } : {}),
         ...(opts?.liveView ? { liveView: opts.liveView } : {}),
@@ -544,8 +544,6 @@ async function runCaseOnceInner(
         incognito,
         ...(opts?.storageState ? { storageState: opts.storageState } : {}),
         appRef: caseRow.appRef ?? null,
-        deviceTargetId,
-        mobileOs,
         ...(opts?.liveView ? { liveView: opts.liveView } : {}),
         ...(rowPlan ? { sensitiveVarKeys: rowPlan.sensitiveVarKeys } : {}),
         ...(initialVars ? { initialVars } : {}),
@@ -586,18 +584,10 @@ async function runCaseOnceInner(
   }
 
   const durationMs = Date.now() - startedAt;
-  // Mobile reports supplement deviceName: the deviceTargets service arrives with Task 5; dynamic import is the fallback here:
-  // when the service isn't implemented yet (MVP-stage ordering tolerance) or resolution fails, skip silently and deviceName stays null.
-  let deviceName: string | null = null;
-  if (caseRow.platform === 'mobile' && caseRow.mobileDeviceTargetId) {
-    try {
-      const { resolveDeviceTarget } = await import('../services/deviceTargets.service.js');
-      const t = await resolveDeviceTarget(caseRow.mobileDeviceTargetId);
-      if (t) deviceName = t.name;
-    } catch {
-      // service not implemented yet (MVP-stage ordering tolerance)
-    }
-  }
+  // Report snapshots: the label of the device object actually used at execution time.
+  const deviceName = mobileEntry?.label ?? null;
+  const desktopName = desktopEntry?.label ?? null;
+  const reportMobileOs = mobileEntry?.os ?? null;
   // Wait for all incremental writes to settle before writing the final state: otherwise a late incremental snapshot would overwrite the final stepResults with stale data.
   await Promise.all(pendingWrites);
   await db
@@ -611,6 +601,8 @@ async function runCaseOnceInner(
       summary: buildSummary(stepResults, preflightReport),
       preflight: preflightReport ?? null,
       ...(deviceName ? { deviceName } : {}),
+      ...(desktopName ? { desktopName } : {}),
+      ...(reportMobileOs ? { mobileOs: reportMobileOs } : {}),
       // Dual pass-rate criterion: passed and some step healed (AI self-heal succeeded after the aiTask cache divergence)
       healed: status === 'passed' && stepResults.some((r) => r.healed === true),
       // Degraded pass: passed but some mechanical step needed the AI fallback

@@ -444,7 +444,14 @@ export async function runPlanAsync(input: RunPlanInput): Promise<void> {
                 storageState: loginState,
                 forceFail: forceFailIds.has(c.caseId),
                 ...(groupEnv ? { envOverride: { envId: groupEnv.envId } } : {}),
-                targetOverride: group.targetConfig ?? null,
+                // The group snapshot still carries the legacy `deviceTargetId` key; map it to the
+                // environment object's label (mobileServiceRef) at the call boundary.
+                targetOverride: group.targetConfig
+                  ? {
+                    ...(group.targetConfig.deviceTargetId ? { mobileServiceRef: group.targetConfig.deviceTargetId } : {}),
+                    ...(group.targetConfig.browserContext ? { browserContext: group.targetConfig.browserContext } : {}),
+                  }
+                  : null,
                 // Plan-level row override: null→undefined→fall back to case-level; [] passed as-is→all rows (overriding case-level subsets); non-empty→subset
                 datasetRowIndexes: c.datasetRowIndexes ?? undefined,
                 liveView: live,

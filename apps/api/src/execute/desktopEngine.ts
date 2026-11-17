@@ -3,7 +3,7 @@ import { EngineUnavailable, type Engine, type EngineInput } from './engine.js';
 import { executeCaseInBrowser, type ExecContext, type ExecStepResult } from './cdp.js';
 import type { PreflightReport } from '@itest/shared';
 import { logger } from '../logger.js';
-import { resolveExecutionNode } from '../services/executionNodes.service.js';
+import type { DesktopEntry } from './envContext.js';
 
 /** CDP connect budget through the relay: a LAN host answers in ms; 15s absorbs one cold app/relay. */
 const CONNECT_TIMEOUT_MS = 15_000;
@@ -24,22 +24,20 @@ const CONNECT_TIMEOUT_MS = 15_000;
 export class DesktopEngine implements Engine {
   readonly platform = 'desktop' as const;
 
-  /** Validates the bound node (exists / enabled / token set) at prepare time so a misconfiguration
+  /** The resolved desktop device object (resolved by the caller and handed in). */
+  private desktop: DesktopEntry | null = null;
+
+  /** Validates the bound device (enabled / token set) at prepare time so a misconfiguration
    *  surfaces as EngineUnavailable before the report's step phase, same gate placement as MobileEngine.
    *  The CDP connection itself opens per execute and is never held between runs. */
   async prepare(input: EngineInput): Promise<void> {
-    if (!input.desktopNodeId) {
-      throw new EngineUnavailable('desktop case missing desktopNodeId');
+    const desktop = input.desktop;
+    if (!desktop) {
+      throw new EngineUnavailable('desktop case missing desktop device configuration');
     }
-    let node;
-    try {
-      node = await resolveExecutionNode(input.desktopNodeId);
-    } catch (e) {
-      throw new EngineUnavailable(`execution node resolution failed: ${e instanceof Error ? e.message : String(e)}`);
-    }
-    if (!node) throw new EngineUnavailable(`execution node not found: ${input.desktopNodeId}`);
-    if (!node.enabled) throw new EngineUnavailable(`execution node ${node.name} is disabled`);
-    if (!node.authToken) throw new EngineUnavailable(`execution node ${node.name} has no auth token`);
+    if (!desktop.enabled) throw new EngineUnavailable(`desktop device ${desktop.label} is disabled`);
+    if (!desktop.token) throw new EngineUnavailable(`desktop device ${desktop.label} has no auth token`);
+    this.desktop = desktop;
   }
 
   async release(_input: EngineInput): Promise<void> {
@@ -52,28 +50,28 @@ export class DesktopEngine implements Engine {
     preflightSink?: (r: PreflightReport) => void,
     onStep?: (r: ExecStepResult) => void,
   ): Promise<ExecStepResult[]> {
-    const node = await resolveExecutionNode(input.desktopNodeId!);
-    if (!node) throw new EngineUnavailable(`execution node not found: ${input.desktopNodeId}`);
+    const node = this.desktop;
+    if (!node) throw new EngineUnavailable('desktop case missing desktop device configuration');
 
     let browser: Browser;
     try {
       browser = await chromium.connectOverCDP(`http://${node.host}:${node.port}`, {
-        ...(node.authToken ? { headers: { Authorization: `Bearer ${node.authToken}` } } : {}),
+        ...(node.token ? { headers: { Authorization: `Bearer ${node.token}` } } : {}),
         timeout: CONNECT_TIMEOUT_MS,
       });
     } catch (e) {
       throw new EngineUnavailable(
-        `cannot connect to execution node ${node.name} (${node.host}:${node.port}): ${e instanceof Error ? e.message : String(e)}`,
+        `cannot connect to desktop device ${node.label} (${node.host}:${node.port}): ${e instanceof Error ? e.message : String(e)}`,
       );
     }
     try {
       const context = browser.contexts()[0];
       if (!context) {
-        throw new EngineUnavailable(`execution node ${node.name}: app has no browser context (is the SUT running?)`);
+        throw new EngineUnavailable(`desktop device ${node.label}: app has no browser context (is the SUT running?)`);
       }
       const page = pickWindow(context);
       if (!page) {
-        throw new EngineUnavailable(`execution node ${node.name}: no open window to drive`);
+        throw new EngineUnavailable(`desktop device ${node.label}: no open window to drive`);
       }
       const ctx: ExecContext = {
         reportId: input.reportId,

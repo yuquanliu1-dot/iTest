@@ -36,10 +36,10 @@ export interface EngineInput {
   /** Login state exported by plan-level loginPrepare (passed through runPlan → runCase); single-case execution has no value here. */
   storageState?: unknown;
   appRef?: { bundleId: string; appPath?: string; launchArgs?: string[] } | null;
-  deviceTargetId?: string | null;
-  mobileOs?: 'ios' | 'android' | null;
-  /** Desktop platform: bound execution node id (relay host/port + decrypted token are resolved by the engine). */
-  desktopNodeId?: string | null;
+  /** Resolved mobile device object (the environment object's label is the reference key). */
+  mobile?: import('./envContext.js').MobileEntry;
+  /** Resolved desktop device object (the environment object's label is the reference key). */
+  desktop?: import('./envContext.js').DesktopEntry;
   /** playground live-view source: setPage on each newly opened page so the view follows execution (plan runs / single-case runs). */
   liveView?: import('./liveView.js').LiveViewHandle;
   /** Abort checkpoint (plan-run cancel): runPlan injects isCancelRequested; the step loop polls before each step starts. */

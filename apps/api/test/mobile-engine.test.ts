@@ -6,19 +6,18 @@ import type { Locator } from '@itest/shared';
 
 /**
  * Engine-level tests for the mobile path: MobileEngine is driven with a stub session surface
- * (AgentDeviceClientSurface) and a stubbed device-target resolution. The adapter itself is
+ * (AgentDeviceClientSurface). The device object is resolved by the caller (runCase) and handed
+ * in as `input.mobile` — the engine never looks it up itself. The adapter itself is
  * covered by agent-device-adapter.test.ts; here we pin what the engine hands down — locator
  * arrays (not selector strings), materialized values, no swipe duration, per-run session names,
  * per-step screenshot paths, and the release() close lifecycle.
  */
 
-const { acquireDeviceMock, resolveTargetMock } = vi.hoisted(() => ({
+const { acquireDeviceMock } = vi.hoisted(() => ({
   acquireDeviceMock: vi.fn(),
-  resolveTargetMock: vi.fn(),
 }));
 
 vi.mock('../src/execute/agentDeviceClient.js', () => ({ acquireDevice: acquireDeviceMock }));
-vi.mock('../src/services/deviceTargets.service.js', () => ({ resolveDeviceTarget: resolveTargetMock }));
 
 // visionAssert is a no-op for mobile (page=undefined short-circuits internally); mock it so the
 // engine call doesn't pull in real LLM machinery.
@@ -48,16 +47,12 @@ function makeStubClient(): AgentDeviceClientSurface {
   };
 }
 
-const targetBase = {
-  id: 'target-1',
-  name: 'Local iPhone',
-  mobileOs: 'ios' as const,
+/** The resolved mobile device object the caller hands to the engine. */
+const mobileBase = {
+  label: 'Local iPhone',
+  os: 'ios' as const,
   deviceRef: 'iPhone 17 Pro',
-  remoteEndpoint: null,
-  authToken: null,
-  appBundleId: null,
-  appPath: null,
-  launchArgs: [] as string[],
+  isDefault: false,
 };
 
 let client: AgentDeviceClientSurface;
@@ -75,8 +70,7 @@ function buildEngineInput(overrides: Partial<EngineInput> = {}): EngineInput {
     projectId: 'proj-1',
     incognito: false,
     appRef: { bundleId: 'com.example.app' },
-    deviceTargetId: 'target-1',
-    mobileOs: 'ios',
+    mobile: { ...mobileBase },
     ...overrides,
   };
 }
@@ -106,16 +100,14 @@ const ID = (value: string): Locator => ({ strategy: 'accessibilityId', value });
 
 beforeEach(() => {
   acquireDeviceMock.mockReset();
-  resolveTargetMock.mockReset();
-  resolveTargetMock.mockResolvedValue({ ...targetBase });
   client = makeStubClient();
   acquireDeviceMock.mockResolvedValue({ deviceId: 'fake-device', client });
 });
 
 describe('MobileEngine.prepare', () => {
-  it('missing deviceTargetId or mobileOs is EngineUnavailable', async () => {
-    await expect(makeEngine(buildEngineInput({ deviceTargetId: undefined as unknown as string }))).rejects.toThrow(EngineUnavailable);
-    await expect(makeEngine(buildEngineInput({ mobileOs: undefined as unknown as 'ios' }))).rejects.toThrow(EngineUnavailable);
+  it('a missing mobile device object is EngineUnavailable', async () => {
+    await expect(makeEngine(buildEngineInput({ mobile: undefined }))).rejects.toThrow(EngineUnavailable);
+    expect(acquireDeviceMock).not.toHaveBeenCalled();
   });
 
   it('missing appRef.bundleId is EngineUnavailable and no session is opened', async () => {
@@ -123,15 +115,10 @@ describe('MobileEngine.prepare', () => {
     expect(acquireDeviceMock).not.toHaveBeenCalled();
   });
 
-  it('unknown device target is EngineUnavailable', async () => {
-    resolveTargetMock.mockResolvedValue(null);
-    await expect(makeEngine(buildEngineInput())).rejects.toThrow(/device target not found/);
-    expect(acquireDeviceMock).not.toHaveBeenCalled();
-  });
-
   it('a remote endpoint without an auth token is EngineUnavailable before any session', async () => {
-    resolveTargetMock.mockResolvedValue({ ...targetBase, remoteEndpoint: 'http://device-host:4310', authToken: null });
-    await expect(makeEngine(buildEngineInput())).rejects.toThrow(/device-host:4310 has no auth token/);
+    await expect(makeEngine(buildEngineInput({
+      mobile: { ...mobileBase, remoteEndpoint: 'http://device-host:4310' },
+    }))).rejects.toThrow(/device-host:4310 has no auth token/);
     expect(acquireDeviceMock).not.toHaveBeenCalled();
   });
 
@@ -140,14 +127,10 @@ describe('MobileEngine.prepare', () => {
     await expect(makeEngine(buildEngineInput())).rejects.toThrow(/agent-device session failed: device is busy/);
   });
 
-  it('opens a per-run session carrying target + remote overrides + cached bundleId', async () => {
-    resolveTargetMock.mockResolvedValue({
-      ...targetBase,
-      remoteEndpoint: 'http://device-host:4310',
-      authToken: 'tok',
-    });
+  it('opens a per-run session carrying the resolved device + remote overrides + cached bundleId', async () => {
     await makeEngine(buildEngineInput({
       appRef: { bundleId: 'com.example.app', appPath: '/tmp/app.app', launchArgs: ['-flag'] },
+      mobile: { ...mobileBase, remoteEndpoint: 'http://device-host:4310', token: 'tok' },
     }));
     expect(acquireDeviceMock).toHaveBeenCalledTimes(1);
     expect(acquireDeviceMock).toHaveBeenCalledWith(
@@ -163,6 +146,22 @@ describe('MobileEngine.prepare', () => {
         runId: 'rep-1',
         tenant: 'itest',
       }),
+    );
+  });
+
+  // A local simulator carries no remote endpoint / token: the keys must be absent, not empty strings
+  // (the client treats a truthy endpoint as "remote mode").
+  it('a local device omits remoteEndpoint / authToken entirely', async () => {
+    await makeEngine(buildEngineInput());
+    const arg = acquireDeviceMock.mock.calls[0]![0] as Record<string, unknown>;
+    expect('remoteEndpoint' in arg).toBe(false);
+    expect('authToken' in arg).toBe(false);
+  });
+
+  it('an android device object drives the session platform', async () => {
+    await makeEngine(buildEngineInput({ mobile: { ...mobileBase, os: 'android', deviceRef: 'Pixel 7' } }));
+    expect(acquireDeviceMock).toHaveBeenCalledWith(
+      expect.objectContaining({ mobileOs: 'android', deviceRef: 'Pixel 7' }),
     );
   });
 });

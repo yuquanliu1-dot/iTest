@@ -51,14 +51,16 @@ let app: import('express').Express;
 let projectId: string;
 let groupId: string;
 let versionId: string;
-let deviceTargetId: string;
+let envId: string;
+/** The label of the mobile device object inside the environment (the reference key). */
+let mobileServiceRef: string;
 let mobileCaseId: string;
 let webCaseId: string;
 
 async function insertMobileCase(title: string): Promise<string> {
   const r = await pool.query(
-    `INSERT INTO test_cases(group_id, version_id, title, platform, mobile_os, mobile_device_target_id, app_ref) VALUES ($1, $2, $3, 'mobile', 'ios', $4, $5) RETURNING id`,
-    [groupId, versionId, title, deviceTargetId, JSON.stringify({ bundleId: 'com.example.app' })],
+    `INSERT INTO test_cases(group_id, version_id, title, platform, default_env_id, mobile_service_ref, app_ref) VALUES ($1, $2, $3, 'mobile', $4, $5, $6) RETURNING id`,
+    [groupId, versionId, title, envId, mobileServiceRef, JSON.stringify({ bundleId: 'com.example.app' })],
   );
   return r.rows[0]!.id as string;
 }
@@ -96,13 +98,17 @@ beforeAll(async () => {
   versionId = seed.versionId;
   // default env (otherwise resolveEnv throws EnvMissing → runCase writes a failed
   // report before reaching the engine branch).
-  await pool.query(`INSERT INTO test_environments(project_id, name, is_default) VALUES ($1, '默认', true)`, [projectId]);
-  // FK for mobile cases.
-  const t = await pool.query(
-    `INSERT INTO device_targets(project_id, name, mobile_os, device_ref) VALUES ($1, 'runcase-target', 'ios', 'iPhone 17 Pro') RETURNING id`,
+  const env = await pool.query(
+    `INSERT INTO test_environments(project_id, name, is_default) VALUES ($1, '默认', true) RETURNING id`,
     [projectId],
   );
-  deviceTargetId = t.rows[0]!.id as string;
+  envId = env.rows[0]!.id as string;
+  // The mobile device now lives inside the environment as a 'mobile' object; its label is the reference key.
+  mobileServiceRef = 'runcase-device';
+  await pool.query(
+    `INSERT INTO environment_objects(environment_id, object_type, label, payload, is_default) VALUES ($1, 'mobile', $2, $3, true)`,
+    [envId, mobileServiceRef, JSON.stringify({ os: 'ios', deviceRef: 'iPhone 17 Pro' })],
+  );
   mobileCaseId = await insertMobileCase('runcase-mobile');
   webCaseId = await insertWebCase('runcase-web');
 
@@ -134,7 +140,7 @@ beforeEach(() => {
 });
 
 describe('runCase platform routing', () => {
-  it('mobile case → MobileEngine.execute called with correct appRef/mobileOs/deviceTargetId; web not called', async () => {
+  it('mobile case → MobileEngine.execute called with the resolved mobile device object; web not called', async () => {
     mobileExec.mockResolvedValue([{ order: 1, status: 'passed', durationMs: 0 }]);
     webExec.mockResolvedValue([{ order: 1, status: 'passed', durationMs: 0 }]);
     const r = await request(app).post(`/api/cases/${mobileCaseId}/execute`);
@@ -144,15 +150,17 @@ describe('runCase platform routing', () => {
     expect(webExec).not.toHaveBeenCalled();
     const input = mobileExec.mock.calls[0]![0] as import('../src/execute/engine.js').EngineInput;
     expect(input.appRef?.bundleId).toBe('com.example.app');
-    expect(input.mobileOs).toBe('ios');
-    expect(input.deviceTargetId).toBe(deviceTargetId);
+    expect(input.mobile?.label).toBe(mobileServiceRef);
+    expect(input.mobile?.os).toBe('ios');
+    expect(input.mobile?.deviceRef).toBe('iPhone 17 Pro');
 
     const rep = await request(app).get(`/api/reports/${r.body.reportId}`);
     expect(rep.status).toBe(200);
     expect(rep.body.status).toBe('passed');
     expect(rep.body.platform).toBe('mobile');
     expect(rep.body.mobileOs).toBe('ios');
-    expect(rep.body.deviceTargetId).toBe(deviceTargetId);
+    // The device snapshot carries the environment object's label.
+    expect(rep.body.deviceName).toBe(mobileServiceRef);
   });
 
   it('MobileEngine.prepare throws EngineUnavailable → report.failureReason=EngineUnavailable, status=failed', async () => {
@@ -202,8 +210,7 @@ describe('runCase platform routing', () => {
     expect(webExec).toHaveBeenCalledTimes(1);
     expect(mobileExec).not.toHaveBeenCalled();
     const input = webExec.mock.calls[0]![0] as import('../src/execute/engine.js').EngineInput;
-    expect(input.mobileOs).toBeNull();
-    expect(input.deviceTargetId).toBeNull();
+    expect(input.mobile).toBeUndefined();
 
     const rep = await request(app).get(`/api/reports/${r.body.reportId}`);
     expect(rep.body.status).toBe('passed');
