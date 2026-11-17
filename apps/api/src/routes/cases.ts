@@ -392,14 +392,22 @@ casesRoute.patch('/:id', async (req, res) => {
     }
   }
   // A surviving ref must name an object of the matching type in the bound environment.
+  // Two distinct causes, two distinct messages: the environment carries no such device at all,
+  // or it carries devices but not the one the request named.
   if (body.mobileServiceRef) {
-    if (!nextEnvId || !(await environmentHasObject(nextEnvId, 'mobile', body.mobileServiceRef))) {
+    if (!nextEnvId) {
       throw new HttpError(400, 'mobile_config_required', 'mobile case requires an environment with a mobile device object');
+    }
+    if (!(await environmentHasObject(nextEnvId, 'mobile', body.mobileServiceRef))) {
+      throw new HttpError(400, 'mobile_config_required', `mobile case requires a mobile device object named "${body.mobileServiceRef}" in the bound environment`);
     }
   }
   if (body.desktopServiceRef) {
-    if (!nextEnvId || !(await environmentHasObject(nextEnvId, 'desktop', body.desktopServiceRef))) {
+    if (!nextEnvId) {
       throw new HttpError(400, 'desktop_config_required', 'desktop case requires an environment with a desktop device object');
+    }
+    if (!(await environmentHasObject(nextEnvId, 'desktop', body.desktopServiceRef))) {
+      throw new HttpError(400, 'desktop_config_required', `desktop case requires a desktop device object named "${body.desktopServiceRef}" in the bound environment`);
     }
   }
   // scenario matching / env ownership / tag org checks are enforced by the service as fallback
@@ -409,10 +417,15 @@ casesRoute.patch('/:id', async (req, res) => {
 /** Whether the bound environment carries an object of the given type — optionally the one named by `label`
  *  (a mobile / desktop ref stores the object's label, so a supplied ref must resolve inside this environment). */
 async function environmentHasObject(environmentId: string, objectType: 'mobile' | 'desktop', label?: string): Promise<boolean> {
-  const rows = await db.select({ id: environmentObjects.id, label: environmentObjects.label })
+  const conditions = [
+    eq(environmentObjects.environmentId, environmentId),
+    eq(environmentObjects.objectType, objectType),
+  ];
+  if (label !== undefined) conditions.push(eq(environmentObjects.label, label));
+  const rows = await db.select({ id: environmentObjects.id })
     .from(environmentObjects)
-    .where(and(eq(environmentObjects.environmentId, environmentId), eq(environmentObjects.objectType, objectType)));
-  return label === undefined ? rows.length > 0 : rows.some((r) => r.label === label);
+    .where(and(...conditions));
+  return rows.length > 0;
 }
 
 async function copyOneCase(caseId: string, targetGroupId: string, targetVersionId: string | null, user: NonNullable<Express.Request['user']>): Promise<unknown> {

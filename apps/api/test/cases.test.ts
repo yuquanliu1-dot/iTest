@@ -592,7 +592,7 @@ describe('case platform binding via environment objects', () => {
     expect(r.status).toBe(200);
     expect(r.body.platform).toBe('mobile');
     expect(r.body.mobileServiceRef).toBe('iPhone 15');
-    // The old id-based binding is no longer accepted by the case API.
+    // The ref persists on the case and reads back unchanged.
     const detail = await request(app).get(`/api/cases/${c.body.id}`);
     expect(detail.body.mobileServiceRef).toBe('iPhone 15');
   });
@@ -604,11 +604,13 @@ describe('case platform binding via environment objects', () => {
     await seedDesktopObject(envId, 'relay-1');
     const c = await request(app).post('/api/cases').send({ title: 'WEB-清空', groupId, versionId });
     await request(app).patch(`/api/cases/${c.body.id}`).send({ defaultEnvId: envId });
-    const set = await request(app)
+    // Bind BOTH refs first: a "cleared" assertion only means something if the value was non-null before.
+    const bound = await request(app)
       .patch(`/api/cases/${c.body.id}`)
-      .send({ platform: 'mobile', mobileServiceRef: 'iPhone 15' });
-    expect(set.status).toBe(200);
-    expect(set.body.mobileServiceRef).toBe('iPhone 15');
+      .send({ mobileServiceRef: 'iPhone 15', desktopServiceRef: 'relay-1' });
+    expect(bound.status).toBe(200);
+    expect(bound.body.mobileServiceRef).toBe('iPhone 15');
+    expect(bound.body.desktopServiceRef).toBe('relay-1');
 
     const back = await request(app).patch(`/api/cases/${c.body.id}`).send({ platform: 'web' });
     expect(back.status).toBe(200);
@@ -655,6 +657,42 @@ describe('case platform binding via environment objects', () => {
     const detail = await request(app).get(`/api/cases/${c.body.id}`);
     expect(detail.body.defaultEnvId).toBe(envB);
     expect(detail.body.mobileServiceRef).toBe('Pixel 7');
+  });
+
+  it('changing the environment clears a desktop ref that is not re-supplied', async () => {
+    const { projectId, groupId, versionId } = await seedProject(pool);
+    const envA = await seedEnv(projectId, 'env-a-desktop');
+    await seedDesktopObject(envA, 'relay-1');
+    const envB = await seedEnv(projectId, 'env-b-desktop'); // no desktop object
+    const c = await request(app).post('/api/cases').send({ title: 'ENV-切换清桌面引用', groupId, versionId });
+    await request(app).patch(`/api/cases/${c.body.id}`).send({ defaultEnvId: envA });
+    const bind = await request(app).patch(`/api/cases/${c.body.id}`).send({ desktopServiceRef: 'relay-1' });
+    expect(bind.status).toBe(200);
+    expect(bind.body.desktopServiceRef).toBe('relay-1');
+    const r = await request(app).patch(`/api/cases/${c.body.id}`).send({ defaultEnvId: envB });
+    expect(r.status).toBe(200);
+    const detail = await request(app).get(`/api/cases/${c.body.id}`);
+    expect(detail.body.defaultEnvId).toBe(envB);
+    expect(detail.body.desktopServiceRef).toBeNull();
+  });
+
+  it('switching to desktop clears a stale mobile ref', async () => {
+    const { projectId, groupId, versionId } = await seedProject(pool);
+    const envId = await seedEnv(projectId, 'switch-env');
+    await seedMobileObject(envId, 'iPhone 15');
+    await seedDesktopObject(envId, 'relay-1');
+    const c = await request(app).post('/api/cases').send({ title: 'PLATFORM-清跨端引用', groupId, versionId });
+    await request(app).patch(`/api/cases/${c.body.id}`).send({ defaultEnvId: envId });
+    const bind = await request(app).patch(`/api/cases/${c.body.id}`).send({ mobileServiceRef: 'iPhone 15' });
+    expect(bind.status).toBe(200);
+    expect(bind.body.mobileServiceRef).toBe('iPhone 15');
+    const sw = await request(app)
+      .patch(`/api/cases/${c.body.id}`)
+      .send({ platform: 'desktop', desktopServiceRef: 'relay-1' });
+    expect(sw.status).toBe(200);
+    expect(sw.body.platform).toBe('desktop');
+    expect(sw.body.mobileServiceRef).toBeNull();
+    expect(sw.body.desktopServiceRef).toBe('relay-1');
   });
 
   it('rejects a supplied ref that does not exist in the bound environment', async () => {
