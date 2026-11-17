@@ -60,6 +60,8 @@ export interface StepResult {
   degraded?: boolean;
   /** This step's LLM usage; absent on zero-call steps */
   aiUsage?: AiUsage;
+  /** The runtime values this step captured (extract / httpRequest.saveAs / runCommand.saveAs); absent on legacy reports */
+  capturedVars?: Record<string, string>;
 }
 
 /** Thousand-scale token abbreviation: 1234 → 1.2k */
@@ -286,6 +288,17 @@ export default function ReportStepTimeline({ stepResults, isRunning, onZoomOpenC
           {s.http && <HttpResultCell http={s.http} />}
           {s.syslog && <SyslogResultCell syslog={s.syslog} />}
           {s.command && <CommandResultCell command={s.command} />}
+          {s.capturedVars && Object.keys(s.capturedVars).length > 0 && (
+            <div
+              className="flex gap-2 items-start text-[11px] px-2 py-1 rounded-[4px]"
+              style={{ background: 'var(--muted)', color: 'var(--muted-foreground)' }}
+            >
+              <span className="shrink-0 font-medium">{t('reports:capturedVars.label')}</span>
+              <span className="min-w-0 break-words font-mono">
+                {Object.entries(s.capturedVars).map(([k, v]) => `${k} = ${v}`).join(', ')}
+              </span>
+            </div>
+          )}
           {s.console && s.console.length > 0 && <ConsoleResultCell entries={s.console} />}
         </div>
         {s.screenshot && (

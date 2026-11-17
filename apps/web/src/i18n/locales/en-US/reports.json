@@ -99,6 +99,9 @@
     "reason": "Reason",
     "note": "Note"
   },
+  "capturedVars": {
+    "label": "Captured variables"
+  },
   "shots": {
     "stepShot": "Step #{{order}} screenshot",
     "stepShotVision": "Step #{{order}} vision check screenshot",

@@ -97,6 +97,9 @@
     "reason": "原因",
     "note": "说明"
   },
+  "capturedVars": {
+    "label": "捕获变量"
+  },
   "shots": {
     "stepShot": "Step #{{order}} 截图",
     "stepShotVision": "Step #{{order}} 视觉判定截图",
