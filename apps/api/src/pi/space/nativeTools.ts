@@ -43,6 +43,7 @@ import {
   setDestructiveAllowed,
   dropChannel,
   envOf,
+  attachDesktopChannel,
 } from './assistantBrowser.js';
 import type { SpaceToolsContext } from './tools/context.js';
 
@@ -125,6 +126,34 @@ export function buildSpaceNativeTools(ctx: SpaceToolsContext): ToolDefinition[] 
     // sql_probe resolves the environment lazily inside execute (envOf reads the channel's envCtx,
     // which only exists after the first ensure); dbRefs derive from env.dbs at execute time.
     wrap(createSqlProbeTool({ env: () => envOf(ctx.threadId), dbRefs: [] })),
+    // Desktop attach — NOT wrapped: wrap's lazy ensure would bootstrap the web browser first,
+    // which is exactly the channel attachDesktopChannel replaces. It swaps the thread's channel
+    // to the env's desktop object (Electron via relay CDP) and rewrites the shared deps in place.
+    defineTool({
+      name: 'attach_desktop',
+      label: 'attach_desktop',
+      description:
+        '附着到环境桌面端对象的现有应用窗口（attach 语义：不启动也不关闭应用，经中继 CDP 连到已在运行的 Electron）。附着后 navigate 不可用，应用当前状态即起点。',
+      promptGuidelines: [
+        '被测对象是桌面应用（Electron）时先调 attach_desktop（环境里只有一个桌面对象时 label 省略）；附着后 navigate 不可用，直接 observe 看语义树再 click/fill/select 操作',
+        '截图/live view 依赖被测窗口在节点机上可见：窗口最小化时截图不可用但语义树（observe）仍可用——需要截图取证时请用户把窗口恢复显示',
+        '桌面用例 stage_case 必须带 platform:"desktop"，否则落库后按 web 回放必挂',
+        '不要在同一会话轨迹混用 web 与 desktop 动作（collect_case_steps 只编译当前通道的留痕）；attach_desktop 附着时会清空旧轨迹，切换被测对象后重走实测流程即可',
+      ],
+      parameters: Type.Object({
+        label: Type.Optional(Type.String({ description: '环境桌面对象名（环境里只配置了一个时省略）' })),
+      }),
+      executionMode: 'sequential',
+      execute: async (_toolCallId, params) => {
+        try {
+          const info = await attachDesktopChannel(ctx, deps, params.label);
+          return toolOk(info, `attach_desktop: ok ${info}`);
+        } catch (e) {
+          const msg = e instanceof Error ? e.message : String(e);
+          return toolErr(`附着桌面端失败：${msg.slice(0, 120)}`, `attach_desktop: error ${msg.slice(0, 200)}`);
+        }
+      },
+    }),
     // Trail → case-step compiler (no browser needed: pure compile over the recorded trail).
     defineTool({
       name: 'collect_case_steps',

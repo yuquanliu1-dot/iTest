@@ -1,7 +1,7 @@
 /**
  * Space native toolset assembly tests (assistant case authoring, T4):
- * - the 15-tool name set: 11 browser action/observation tools + http_probe + sql_probe +
- *   collect_case_steps + authorize_destructive;
+ * - the 16-tool name set: 11 browser action/observation tools + http_probe + sql_probe +
+ *   collect_case_steps + authorize_destructive + attach_desktop;
  * - every wrapped tool lazy-bootstraps the per-thread browser (ensureAssistantBrowser with the
  *   SAME deps object) and records a trail entry with the fields trailToCaseSteps consumes
  *   (ok / label / validatedRoleLocator);
@@ -24,6 +24,7 @@ vi.mock('../src/pi/space/assistantBrowser.js', () => ({
   dropChannel: vi.fn(async () => {}),
   envOf: vi.fn(() => null),
   channelCount: vi.fn(() => 0),
+  attachDesktopChannel: vi.fn(),
 }));
 
 vi.mock('../src/pi/browser-tools/sqlProbe.js', () => ({
@@ -41,6 +42,7 @@ import {
   noteTrail,
   trailSnapshot,
   setDestructiveAllowed,
+  attachDesktopChannel,
 } from '../src/pi/space/assistantBrowser.js';
 import { buildSpaceNativeTools } from '../src/pi/space/nativeTools.js';
 
@@ -48,6 +50,7 @@ const EXPECTED_NAMES = [
   'navigate', 'click', 'fill', 'press', 'select', 'scroll', 'back', 'wait',
   'observe', 'screenshot', 'read_text',
   'http_probe', 'sql_probe', 'collect_case_steps', 'authorize_destructive',
+  'attach_desktop',
 ];
 
 /** Fake page with only what the wrapped tools under test actually call (navigate path). */
@@ -98,10 +101,10 @@ describe('buildSpaceNativeTools', () => {
     vi.mocked(trailSnapshot).mockReturnValue([]);
   });
 
-  it('工具名集合 = 11 个浏览器动作/观察 + http_probe + sql_probe + collect_case_steps + authorize_destructive', () => {
+  it('工具名集合 = 11 个浏览器动作/观察 + http_probe + sql_probe + collect_case_steps + authorize_destructive + attach_desktop', () => {
     const tools = buildSpaceNativeTools(makeCtx());
     expect(tools.map((t) => t.name).sort()).toEqual([...EXPECTED_NAMES].sort());
-    expect(tools).toHaveLength(15);
+    expect(tools).toHaveLength(16);
   });
 
   it('包裹的工具先 ensure（同一 deps 对象）再执行，并把 ok/label/validatedRoleLocator 记进留痕', async () => {
@@ -179,6 +182,37 @@ describe('buildSpaceNativeTools', () => {
     expect(ensureAssistantBrowser).toHaveBeenCalled();
     const text = (r.content as Array<{ type: string; text: string }>).map((c) => c.text).join('');
     expect(text).toMatch(/越界|不在允许范围/);
+  });
+
+  it('attach_desktop 未被 wrap：直接调 attachDesktopChannel（不发 web ensure），成功 toolOk', async () => {
+    const ctx = makeCtx();
+    vi.mocked(attachDesktopChannel).mockResolvedValue('已附着桌面端「Tester」窗口「Main」。');
+    const tools = buildSpaceNativeTools(ctx);
+    const attach = tools.find((t) => t.name === 'attach_desktop')!;
+    const r = await attach.execute('c1', {});
+    expect(r.isError).toBeFalsy();
+    expect(ensureAssistantBrowser).not.toHaveBeenCalled();
+    const [calledCtx, calledDeps, calledLabel] = vi.mocked(attachDesktopChannel).mock.calls[0]! as unknown as [
+      SpaceToolsContext,
+      { page: unknown },
+      string | undefined,
+    ];
+    expect(calledCtx.threadId).toBe('t-1');
+    expect(calledDeps).toBeDefined();
+    expect(calledLabel).toBeUndefined();
+    const text = (r.content as Array<{ type: string; text: string }>).map((c) => c.text).join('');
+    expect(text).toContain('Tester');
+  });
+
+  it('attach_desktop 失败 → toolErr 带下一步提示（不抛异常打断 agent loop）', async () => {
+    const tools = buildSpaceNativeTools(makeCtx());
+    vi.mocked(attachDesktopChannel).mockRejectedValue(new Error('环境没有可用的桌面端对象'));
+    const attach = tools.find((t) => t.name === 'attach_desktop')!;
+    const r = await attach.execute('c1', { label: 'X' });
+    expect(r.isError).toBe(true);
+    const text = (r.content as Array<{ type: string; text: string }>).map((c) => c.text).join('');
+    expect(text).toContain('attach_desktop: error');
+    expect(text).toContain('环境没有可用的桌面端对象');
   });
 });
 
