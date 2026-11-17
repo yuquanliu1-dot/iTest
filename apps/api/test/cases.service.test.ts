@@ -214,4 +214,38 @@ describe('cases.service', () => {
     expect(cleared!.webServiceRef).toBeNull();
     expect(cleared!.resolvedUrl).toBe('http://10.0.0.1:8080/login');
   }, 30_000);
+
+  it('mobileServiceRef / desktopServiceRef 随 patch 透传;copy 同项目带出、跨项目丢弃', async () => {
+    const a = await seedProject(pool);
+    const b = await seedProject(pool);
+    const svc = await import('../src/services/cases.service.js');
+    // Build an environment carrying a mobile + a desktop object
+    const env = await pool.query(
+      `INSERT INTO test_environments(project_id, name, is_default) VALUES ($1, '设备环境', true) RETURNING id`,
+      [a.projectId],
+    );
+    const envId = env.rows[0]!.id as string;
+    await pool.query(
+      `INSERT INTO environment_objects(environment_id, object_type, label, payload, is_default) VALUES
+        ($1, 'mobile', 'iPhone 15', '{"os":"ios","deviceRef":"iPhone 15"}'::jsonb, true),
+        ($1, 'desktop', 'relay-1', '{"host":"10.0.0.1","port":4311}'::jsonb, true)`,
+      [envId],
+    );
+
+    const c = await svc.createCase({ groupId: a.groupId, versionId: a.versionId, title: '设备用例' });
+    await svc.updateCase(c.id, { defaultEnvId: envId, platform: 'mobile', mobileServiceRef: 'iPhone 15' });
+    const bound = await svc.getCaseDetail(c.id);
+    expect(bound!.mobileServiceRef).toBe('iPhone 15');
+    expect(bound!.desktopServiceRef).toBeNull();
+
+    // Same-project copy: the environment-bound ref travels with the copy
+    const same = await svc.copyCaseCore({ caseId: c.id, targetGroupId: a.groupId, targetVersionId: null });
+    expect(same.mobileServiceRef).toBe('iPhone 15');
+    expect(same.defaultEnvId).toBe(envId);
+
+    // Cross-project copy: the environment binding is dropped, so the ref goes with it
+    const cross = await svc.copyCaseCore({ caseId: c.id, targetGroupId: b.groupId, targetVersionId: null });
+    expect(cross.defaultEnvId).toBeNull();
+    expect(cross.mobileServiceRef).toBeNull();
+  }, 30_000);
 });

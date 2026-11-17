@@ -161,6 +161,40 @@ describe('case copy', () => {
     expect(cross.body.defaultEnvId).toBeNull();
   });
 
+  it('copy carries the environment-bound mobile ref within the same project; drops it cross-project', async () => {
+    const a = await seedProject(pool);
+    const b = await seedProject(pool);
+    // Environment carrying a mobile device object
+    const env = await pool.query(
+      `INSERT INTO test_environments(project_id, name, is_default) VALUES ($1, '设备环境', true) RETURNING id`,
+      [a.projectId],
+    );
+    const envId = env.rows[0]!.id as string;
+    await pool.query(
+      `INSERT INTO environment_objects(environment_id, object_type, label, payload, is_default)
+       VALUES ($1, 'mobile', 'iPhone 15', '{"os":"ios","deviceRef":"iPhone 15"}'::jsonb, true)`,
+      [envId],
+    );
+    const src = await makeCaseWithSteps(a.groupId, a.versionId, '绑设备');
+    const bind = await request(app)
+      .patch(`/api/cases/${src.id}`)
+      .send({ defaultEnvId: envId, platform: 'mobile', mobileServiceRef: 'iPhone 15' });
+    expect(bind.status).toBe(200);
+    expect(bind.body.mobileServiceRef).toBe('iPhone 15');
+
+    // Same-project copy: the environment binding (and the ref pointing into it) travels with the copy
+    const same = await request(app).post(`/api/cases/${src.id}/copy`).send({ targetGroupId: a.groupId });
+    expect(same.status).toBe(200);
+    expect(same.body.defaultEnvId).toBe(envId);
+    expect(same.body.mobileServiceRef).toBe('iPhone 15');
+
+    // Cross-project copy: the environment is dropped, so the ref into it goes with it
+    const cross = await request(app).post(`/api/cases/${src.id}/copy`).send({ targetGroupId: b.groupId });
+    expect(cross.status).toBe(200);
+    expect(cross.body.defaultEnvId).toBeNull();
+    expect(cross.body.mobileServiceRef).toBeNull();
+  });
+
   it('batch copy to another group', async () => {
     const a = await seedProject(pool);
     const b = await seedProject(pool);

@@ -21,6 +21,10 @@ const CaseBodyBase = z.object({
   versionId: z.string().uuid().optional(),
   url: z.string().optional(),
   webServiceRef: z.string().max(64).nullable().optional(),
+  /** Mobile device object bound to the case (an environment_objects label of type 'mobile' in the bound environment). */
+  mobileServiceRef: z.string().max(120).nullable().optional(),
+  /** Desktop device object bound to the case (an environment_objects label of type 'desktop' in the bound environment). */
+  desktopServiceRef: z.string().max(120).nullable().optional(),
   windowStrategy: z.enum(['maximize', 'current', 'custom']).default('maximize'),
   windowWidth: z.number().int().min(200).max(10000).optional(),
   windowHeight: z.number().int().min(200).max(10000).optional(),
@@ -67,16 +71,13 @@ const PatchBody = CaseBodyBase.partial()
     // Cross-field validation (dataset must be bound first / indexes within range) is done in the service layer (superRefine at the end of PatchBody).
     datasetRowIndexes: z.array(z.number().int().min(0)).max(500).nullable().optional(),
     // 2026-10-07: mobile support; 2026-11-16: desktop (Electron) support
+    // 2026-11-17: the mobile / desktop device now lives inside the environment — the case binds it by object label.
     platform: z.enum(['web', 'mobile', 'desktop']).optional(),
-    mobileOs: z.enum(['ios', 'android']).nullable().optional(),
-    mobileDeviceTargetId: z.string().uuid().nullable().optional(),
     appRef: z.object({
       bundleId: z.string().min(1).max(256),
       appPath: z.string().optional(),
       launchArgs: z.array(z.string()).max(50).optional(),
     }).nullable().optional(),
-    // Desktop platform: bound execution node (execution_nodes id); null = unbind, undefined = leave unchanged
-    desktopNodeId: z.string().uuid().nullable().optional(),
   })
   .superRefine(checkWindowStrategy);
 
@@ -352,45 +353,40 @@ casesRoute.patch('/:id', async (req, res) => {
     const { assertDatasetVisible } = await import('../services/projectAccess.js');
     await assertDatasetVisible(body.datasetId, req.user!);
   }
-  // 2026-10-07: on mobile platform, mobileOs/mobileDeviceTargetId/appRef must all be present (merged with existing fields)
-  // 2026-11-16: on desktop platform, desktopNodeId must be present; cross-platform fields are cleared on switch
+  // Platform switch validation (2026-11-17): the mobile / desktop device now lives inside the environment.
+  // Switching to mobile / desktop requires an environment that actually carries such an object;
+  // switching to web clears the device references.
   if (body.platform !== undefined) {
     const existing = await getCaseDetail(req.params.id!);
+    const envId = body.defaultEnvId !== undefined ? body.defaultEnvId : (existing?.defaultEnvId ?? null);
     if (body.platform === 'mobile') {
-      const mOs = body.mobileOs ?? existing?.mobileOs ?? null;
-      const mDt = body.mobileDeviceTargetId ?? existing?.mobileDeviceTargetId ?? null;
-      const aRef = body.appRef ?? existing?.appRef ?? null;
-      if (!mOs || !mDt || !aRef?.bundleId) {
-        throw new HttpError(400, 'mobile_config_required', 'mobile case requires mobileOs, mobileDeviceTargetId, appRef.bundleId');
+      if (!envId || !(await environmentHasObject(envId, 'mobile'))) {
+        throw new HttpError(400, 'mobile_config_required', 'mobile case requires an environment with a mobile device object');
       }
-      body.desktopNodeId = null;
+      body.desktopServiceRef = null;
     } else if (body.platform === 'desktop') {
-      const node = body.desktopNodeId ?? existing?.desktopNodeId ?? null;
-      if (!node) {
-        throw new HttpError(400, 'desktop_config_required', 'desktop case requires desktopNodeId');
+      if (!envId || !(await environmentHasObject(envId, 'desktop'))) {
+        throw new HttpError(400, 'desktop_config_required', 'desktop case requires an environment with a desktop device object');
       }
-      body.mobileOs = null;
-      body.mobileDeviceTargetId = null;
+      body.mobileServiceRef = null;
       body.appRef = null;
     } else {
-      // platform=web: clear mobile and desktop fields (avoid leaving stale config on a web case)
-      body.mobileOs = null;
-      body.mobileDeviceTargetId = null;
+      // platform=web: clear the device references so a web case carries no device config
+      body.mobileServiceRef = null;
+      body.desktopServiceRef = null;
       body.appRef = null;
-      body.desktopNodeId = null;
     }
-  }
-  if (body.mobileDeviceTargetId !== undefined && body.mobileDeviceTargetId !== null) {
-    const { assertDeviceTargetVisible } = await import('../services/projectAccess.js');
-    await assertDeviceTargetVisible(body.mobileDeviceTargetId, req.user!);
-  }
-  if (body.desktopNodeId !== undefined && body.desktopNodeId !== null) {
-    const { assertExecutionNodeVisible } = await import('../services/projectAccess.js');
-    await assertExecutionNodeVisible(body.desktopNodeId, req.user!);
   }
   // scenario matching / env ownership / tag org checks are enforced by the service as fallback
   res.json(await updateCase(req.params.id!, body));
 });
+
+/** Whether the environment carries an object of the given type (mobile / desktop device availability check). */
+async function environmentHasObject(environmentId: string, objectType: 'mobile' | 'desktop'): Promise<boolean> {
+  const { getEnvironment } = await import('../services/environments.service.js');
+  const env = await getEnvironment(environmentId);
+  return Boolean(env?.objects.some((o) => o.objectType === objectType));
+}
 
 async function copyOneCase(caseId: string, targetGroupId: string, targetVersionId: string | null, user: NonNullable<Express.Request['user']>): Promise<unknown> {
   const src = (await db.select().from(testCases).where(eq(testCases.id, caseId)))[0];

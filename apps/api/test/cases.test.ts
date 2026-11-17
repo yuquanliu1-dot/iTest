@@ -533,6 +533,91 @@ describe('cases + steps', () => {
   });
 });
 
+describe('case platform binding via environment objects', () => {
+  /** Creates an environment in the project; the mobile / desktop objects live inside it. */
+  async function seedEnv(projectId: string, name: string): Promise<string> {
+    const row = await pool.query(
+      `INSERT INTO test_environments(project_id, name, is_default) VALUES ($1, $2, false) RETURNING id`,
+      [projectId, name],
+    );
+    return row.rows[0]!.id as string;
+  }
+
+  async function seedMobileObject(envId: string, label: string): Promise<void> {
+    await pool.query(
+      `INSERT INTO environment_objects(environment_id, object_type, label, payload, is_default)
+       VALUES ($1, 'mobile', $2, $3::jsonb, true)`,
+      [envId, label, JSON.stringify({ os: 'ios', deviceRef: label })],
+    );
+  }
+
+  async function seedDesktopObject(envId: string, label: string): Promise<void> {
+    await pool.query(
+      `INSERT INTO environment_objects(environment_id, object_type, label, payload, is_default)
+       VALUES ($1, 'desktop', $2, $3::jsonb, true)`,
+      [envId, label, JSON.stringify({ host: '10.0.0.1', port: 4311 })],
+    );
+  }
+
+  it('rejects switching to mobile without a mobile object in the bound environment', async () => {
+    const { projectId, groupId, versionId } = await seedProject(pool);
+    const envId = await seedEnv(projectId, 'no-mobile-env');
+    const c = await request(app).post('/api/cases').send({ title: 'MOBILE-无对象', groupId, versionId });
+    const bind = await request(app).patch(`/api/cases/${c.body.id}`).send({ defaultEnvId: envId });
+    expect(bind.status).toBe(200);
+    const r = await request(app).patch(`/api/cases/${c.body.id}`).send({ platform: 'mobile' });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('mobile_config_required');
+  });
+
+  it('rejects switching to desktop without a desktop object in the bound environment', async () => {
+    const { projectId, groupId, versionId } = await seedProject(pool);
+    const envId = await seedEnv(projectId, 'no-desktop-env');
+    const c = await request(app).post('/api/cases').send({ title: 'DESKTOP-无对象', groupId, versionId });
+    await request(app).patch(`/api/cases/${c.body.id}`).send({ defaultEnvId: envId });
+    const r = await request(app).patch(`/api/cases/${c.body.id}`).send({ platform: 'desktop' });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('desktop_config_required');
+  });
+
+  it('accepts switching to mobile when the bound environment has a mobile object', async () => {
+    const { projectId, groupId, versionId } = await seedProject(pool);
+    const envId = await seedEnv(projectId, 'mobile-env');
+    await seedMobileObject(envId, 'iPhone 15');
+    const c = await request(app).post('/api/cases').send({ title: 'MOBILE-有对象', groupId, versionId });
+    await request(app).patch(`/api/cases/${c.body.id}`).send({ defaultEnvId: envId });
+    const r = await request(app)
+      .patch(`/api/cases/${c.body.id}`)
+      .send({ platform: 'mobile', mobileServiceRef: 'iPhone 15' });
+    expect(r.status).toBe(200);
+    expect(r.body.platform).toBe('mobile');
+    expect(r.body.mobileServiceRef).toBe('iPhone 15');
+    // The old id-based binding is no longer accepted by the case API.
+    const detail = await request(app).get(`/api/cases/${c.body.id}`);
+    expect(detail.body.mobileServiceRef).toBe('iPhone 15');
+  });
+
+  it('clears mobileServiceRef and desktopServiceRef when switching to web', async () => {
+    const { projectId, groupId, versionId } = await seedProject(pool);
+    const envId = await seedEnv(projectId, 'both-objects-env');
+    await seedMobileObject(envId, 'iPhone 15');
+    await seedDesktopObject(envId, 'relay-1');
+    const c = await request(app).post('/api/cases').send({ title: 'WEB-清空', groupId, versionId });
+    await request(app).patch(`/api/cases/${c.body.id}`).send({ defaultEnvId: envId });
+    const set = await request(app)
+      .patch(`/api/cases/${c.body.id}`)
+      .send({ platform: 'mobile', mobileServiceRef: 'iPhone 15' });
+    expect(set.status).toBe(200);
+    expect(set.body.mobileServiceRef).toBe('iPhone 15');
+
+    const back = await request(app).patch(`/api/cases/${c.body.id}`).send({ platform: 'web' });
+    expect(back.status).toBe(200);
+    expect(back.body.platform).toBe('web');
+    expect(back.body.mobileServiceRef).toBeNull();
+    expect(back.body.desktopServiceRef).toBeNull();
+  });
+});
+
 describe('steps PUT migration', () => {
   it('upgrades legacy assertText on PUT, target=specifiedElement match=equals', async () => {
     const { groupId, versionId } = await seedProject(pool);
