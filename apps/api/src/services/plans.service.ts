@@ -27,10 +27,11 @@ export async function listPlansByVersion(versionId: string) {
   return attachCreators(plans.map((p) => ({ ...p, caseCount: countByPlan.get(p.id) ?? 0 })));
 }
 
-/** Plan-level override: a case's default device_target / browser context can be rewritten at "add to plan" time,
+/** Plan-level override: a case's mobile device / browser context can be rewritten at "add to plan" time,
  *  without touching the case itself; resolved per the override only for this plan's execution. null = use the case's own value. */
 export type TargetOverride = {
-  deviceTargetId?: string;
+  /** Mobile device object bound to the case (an environment_objects label of type 'mobile' in the bound environment). */
+  mobileServiceRef?: string;
   browserContext?: 'incognito' | 'persistent';
 } | null;
 
@@ -454,7 +455,7 @@ export interface CreatePlanGroupInput {
   environmentId?: string | null;
   loginPrepare?: PlanGroupLoginPrepareInput;
   failFast?: boolean;
-  targetConfig?: { deviceTargetId?: string; browserContext?: 'incognito' | 'persistent' } | null;
+  targetConfig?: { mobileServiceRef?: string; browserContext?: 'incognito' | 'persistent' } | null;
 }
 
 export interface UpdatePlanGroupPatch extends Partial<Omit<CreatePlanGroupInput, 'name'>> {

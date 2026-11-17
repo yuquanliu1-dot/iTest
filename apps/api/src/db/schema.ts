@@ -529,8 +529,8 @@ export const planCaseGroups = pgTable('plan_case_groups', {
   /** Login-case dataset row override (three states, same semantics as plan_cases.dataset_row_indexes):
    *  null = follow the case-level setting; [] = all enabled rows; non-empty = subset. Only effective when login_case_id points to a case bound to a dataset. */
   loginDatasetRowIndexes: integer('login_dataset_row_indexes').array(),
-  /** Effective uniformly at group level: deviceTargetId / browser context (same shape as plan_cases.target_override) */
-  targetConfig: jsonb('target_config').$type<{ deviceTargetId?: string; browserContext?: 'incognito' | 'persistent' } | null>(),
+  /** Effective uniformly at group level: mobileServiceRef / browser context (same shape as plan_cases.target_override) */
+  targetConfig: jsonb('target_config').$type<{ mobileServiceRef?: string; browserContext?: 'incognito' | 'persistent' } | null>(),
   createdAt: timestamp('created_at').defaultNow().notNull(),
   updatedAt: timestamp('updated_at').defaultNow().notNull(),
 }, (t) => ({
@@ -543,9 +543,9 @@ export const planCases = pgTable('plan_cases', {
   caseId: uuid('case_id').notNull().references(() => testCases.id, { onDelete: 'cascade' }),
   groupId: uuid('group_id').notNull().references(() => planCaseGroups.id, { onDelete: 'cascade' }),
   order: integer('order').notNull(),
-  // Plan-level override: the case's default device_target / browser context can be rewritten when "adding to the plan",
+  // Plan-level override: the case's default mobile device / browser context can be rewritten when "adding to the plan",
   // without touching the case itself; resolved per the override only for this plan execution. null = use the case's own value.
-  targetOverride: jsonb('target_override').$type<{ deviceTargetId?: string; browserContext?: 'incognito' | 'persistent' } | null>(),
+  targetOverride: jsonb('target_override').$type<{ mobileServiceRef?: string; browserContext?: 'incognito' | 'persistent' } | null>(),
   // Plan-level dataset row selection (three-state override): null = follow the case-level config (execution falls back to test_cases.dataset_row_indexes);
   // [] = all enabled rows; non-empty = subset of enabled-row indexes (same numbering space as the case level). Same case across groups = multiple rows, each independent.
   datasetRowIndexes: integer('dataset_row_indexes').array(),

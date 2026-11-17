@@ -39,10 +39,11 @@ const GroupLoginPrepareBody = z
   })
   .optional();
 
-/** planCases row-level override: when adding to a plan, may rewrite the case's device_target / browser context; absent/null = keep the case's own value. */
+/** planCases row-level override: when adding to a plan, may rewrite the case's mobile device / browser context; absent/null = keep the case's own value. */
 const TargetOverrideBody = z
   .object({
-    deviceTargetId: z.string().uuid().optional(),
+    /** Mobile device object bound to the case (an environment_objects label of type 'mobile' in the bound environment). */
+    mobileServiceRef: z.string().max(120).optional(),
     browserContext: z.enum(['incognito', 'persistent']).optional(),
   })
   .nullable()
@@ -229,7 +230,7 @@ plansRoute.delete('/:id/cases', async (req, res) => {
   res.json({ ok: true });
 });
 
-// planCases row-level PATCH: currently only supports targetOverride (device_target / browser context override).
+// planCases row-level PATCH: currently only supports targetOverride (mobile device / browser context override).
 // The body looks like { caseId, targetOverride }: caseId is required; targetOverride may be an object/null/undefined.
 plansRoute.patch('/:id/cases/:caseId', async (req, res) => {
   const { caseId } = req.params as { caseId?: string };

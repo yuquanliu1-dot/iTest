@@ -1073,3 +1073,42 @@ describe('登录用例数据集行选择（组级 loginPrepare.datasetRowIndexes
     expect(row.rows[0].login_dataset_row_indexes).toBeNull();
   });
 });
+
+describe('plan device override (environment-bound mobile object)', () => {
+  it('accepts a mobileServiceRef label on the plan case override', async () => {
+    const { projectId, groupId, versionId } = await seedProject(pool);
+    const plan = await request(app).post(`/api/projects/${projectId}/plans`).send({ name: 'P', versionId });
+    const g = await request(app).post(`/api/plans/${plan.body.id}/groups`).send({ name: 'G' });
+    const c = await makeCase(groupId, versionId, 'c');
+    await request(app).put(`/api/plans/${plan.body.id}/groups/${g.body.id}/cases`).send({ caseIds: [c] });
+    const r = await request(app)
+      .patch(`/api/plans/${plan.body.id}/cases/${c}`)
+      .send({ targetOverride: { mobileServiceRef: 'iPhone 15' } });
+    expect(r.status).toBe(200);
+    expect(r.body.targetOverride).toEqual({ mobileServiceRef: 'iPhone 15' });
+  });
+
+  it('does not persist the legacy id-based deviceTargetId key', async () => {
+    const { projectId, groupId, versionId } = await seedProject(pool);
+    const plan = await request(app).post(`/api/projects/${projectId}/plans`).send({ name: 'P', versionId });
+    const g = await request(app).post(`/api/plans/${plan.body.id}/groups`).send({ name: 'G' });
+    const c = await makeCase(groupId, versionId, 'c');
+    await request(app).put(`/api/plans/${plan.body.id}/groups/${g.body.id}/cases`).send({ caseIds: [c] });
+    // The old override key is stripped by zod — an unknown key never reaches the stored jsonb.
+    const r = await request(app)
+      .patch(`/api/plans/${plan.body.id}/cases/${c}`)
+      .send({ targetOverride: { deviceTargetId: randomUUID() } });
+    expect(r.status).toBe(200);
+    expect(r.body.targetOverride?.mobileServiceRef).toBeUndefined();
+  });
+
+  it('accepts a mobileServiceRef on the group targetConfig', async () => {
+    const { projectId, versionId } = await seedProject(pool);
+    const plan = await request(app).post(`/api/projects/${projectId}/plans`).send({ name: 'P', versionId });
+    const g = await request(app)
+      .post(`/api/plans/${plan.body.id}/groups`)
+      .send({ name: 'G', targetConfig: { mobileServiceRef: 'iPhone 15' } });
+    expect(g.status).toBe(200);
+    expect(g.body.targetConfig).toEqual({ mobileServiceRef: 'iPhone 15' });
+  });
+});

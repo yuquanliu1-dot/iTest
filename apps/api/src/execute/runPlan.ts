@@ -61,7 +61,7 @@ export interface PlanGroupExec {
   loginSuccessSelector: string | null;
   loginUnauthorizedKeywords: unknown;
   failFast: boolean;
-  targetConfig: { deviceTargetId?: string; browserContext?: 'incognito' | 'persistent' } | null;
+  targetConfig: { mobileServiceRef?: string; browserContext?: 'incognito' | 'persistent' } | null;
 }
 
 /** Login-reuse signature: storageState is reused only when environment + login config + target_config (+ failFast, per the plan-test criterion) are fully identical. */
@@ -444,11 +444,10 @@ export async function runPlanAsync(input: RunPlanInput): Promise<void> {
                 storageState: loginState,
                 forceFail: forceFailIds.has(c.caseId),
                 ...(groupEnv ? { envOverride: { envId: groupEnv.envId } } : {}),
-                // The group snapshot still carries the legacy `deviceTargetId` key; map it to the
-                // environment object's label (mobileServiceRef) at the call boundary.
+                // The group snapshot carries the plan-level mobile device / browser context override.
                 targetOverride: group.targetConfig
                   ? {
-                    ...(group.targetConfig.deviceTargetId ? { mobileServiceRef: group.targetConfig.deviceTargetId } : {}),
+                    ...(group.targetConfig.mobileServiceRef ? { mobileServiceRef: group.targetConfig.mobileServiceRef } : {}),
                     ...(group.targetConfig.browserContext ? { browserContext: group.targetConfig.browserContext } : {}),
                   }
                   : null,
