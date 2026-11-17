@@ -66,11 +66,11 @@ export const testCases = pgTable('test_cases', {
   /** Coverage types of this case (subset of COVERAGE_TYPE_KEYS). Carried down from stage_case.coverageTypes during AI generation:
    *  once persisted, coverage becomes queryable/countable instead of just a sentence in the prompt. */
   coverageTypes: jsonb('coverage_types').default([]),
-  // Mobile metadata: platform='web' means legacy web cases; 'android'|'ios' means the Appium driver.
-  // Reuses the test_cases dataset_id / default_env_id "nullable FK + set null" convention: deleting device_targets must not cascade into cases.
+  // Mobile/desktop metadata: platform='web' means legacy web cases; 'android'|'ios' means the Appium driver; 'desktop' the CDP driver.
+  // Binding model: cases reference mobile/desktop objects by LABEL (mobile_service_ref / desktop_service_ref varchar columns, no FK) —
+  // the label is resolved against environment_objects of the case's bound environment at execution time; deleting an object just unbinds.
   platform: varchar('platform', { length: 16 }).notNull().default('web'),
   mobileOs: varchar('mobile_os', { length: 16 }),
-  mobileDeviceTargetId: uuid('mobile_device_target_id').references(() => deviceTargets.id, { onDelete: 'set null' }),
   /** Mobile device object bound to the case (environment_objects label of an objectType='mobile' row in the bound environment).
    *  Empty = use the environment's default mobile object (resolved at execution time by resolveEnv). */
   mobileServiceRef: varchar('mobile_service_ref', { length: 120 }),
@@ -78,9 +78,6 @@ export const testCases = pgTable('test_cases', {
    *  Same convention as mobileServiceRef. */
   desktopServiceRef: varchar('desktop_service_ref', { length: 120 }),
   appRef: jsonb('app_ref').$type<AppRef | null>(),
-  /** Desktop execution node (execution_nodes.id); only meaningful when platform='desktop'.
-   *  Same "nullable FK + set null" convention as mobileDeviceTargetId: deleting a node unbinds without cascading into cases. */
-  desktopNodeId: uuid('desktop_node_id').references(() => executionNodes.id, { onDelete: 'set null' }),
   /** Creator (aligned with the plan_schedules.created_by_user_id convention); set to NULL on user deletion, cases unaffected */
   createdByUserId: uuid('created_by_user_id').references(() => users.id, { onDelete: 'set null' }),
   createdAt: timestamp('created_at').defaultNow().notNull(),
@@ -327,14 +324,13 @@ export const reports = pgTable('reports', {
   // Batch id of one dataset execution: shared by all rows of a single runCase call (no FK, pure grouping key).
   // The report detail page uses it to fetch "sibling rows of the same batch" for the row switcher; null on old reports (switcher not rendered).
   datasetBatchId: uuid('dataset_batch_id'),
-  // Mobile snapshot: the final resolved device_target value at execution time goes into the report for historical traceability.
-  // deviceName takes device_target.name's value at that moment (renaming a device_target does not retroactively affect historical reports).
+  // Mobile snapshot: the mobile environment object resolved at execution time goes into the report for historical traceability.
+  // deviceName takes the resolved object's label at that moment (renaming the object does not retroactively affect historical reports).
   platform: varchar('platform', { length: 16 }).notNull().default('web'),
   mobileOs: varchar('mobile_os', { length: 16 }),
   deviceName: varchar('device_name', { length: 128 }),
   /** Desktop snapshot: the label of the desktop object used at execution time (renaming the object does not retroactively affect history). */
   desktopName: varchar('desktop_name', { length: 128 }),
-  deviceTargetId: uuid('device_target_id').references(() => deviceTargets.id, { onDelete: 'set null' }),
   // Double pass-rate convention: passed with healed=true = passed via self-heal (aiTask cache diverged and the AI fallback succeeded);
   // passed with healed=false = passed on first attempt; failed is always false.
   healed: boolean('healed').notNull().default(false),
@@ -721,50 +717,6 @@ export interface AppRef {
   appPath?: string;
   launchArgs?: string[];
 }
-
-// Device target: each record represents a concrete real device/emulator, hung under a project; both cases and execution plans resolve via device_target.
-// Peer of test_environments but with a different purpose: environments manage baseUrl; device_target manages mobile_os + device_ref + app_ref.
-export const deviceTargets = pgTable('device_targets', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
-  name: varchar('name', { length: 128 }).notNull(),
-  mobileOs: varchar('mobile_os', { length: 16 }).notNull(),
-  deviceRef: varchar('device_ref', { length: 128 }).notNull(),
-  appBundleId: varchar('app_bundle_id', { length: 256 }),
-  appPath: text('app_path'),
-  launchArgs: jsonb('launch_args').$type<string[]>().notNull().default([]),
-  /** Remote device machine endpoint (agent-device proxy URL, e.g. http://10.0.0.5:4310).
-   *  null = local mode: the api drives a device on its own host. */
-  remoteEndpoint: text('remote_endpoint'),
-  /** Daemon auth token ciphertext: AES-256-GCM triple (isomorphic to environment_objects payload.secret). */
-  remoteAuthToken: jsonb('remote_auth_token').$type<{ c: string; i: string; t: string }>(),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-  updatedAt: timestamp('updated_at').defaultNow().notNull(),
-}, (t) => ({
-  uniqByProjectName: uniqueIndex('device_targets_project_name_uq').on(t.projectId, t.name),
-}));
-
-// Execution node: a remote machine hosting the desktop SUT (Electron) and exposing its DevTools CDP through a
-// token-authed TCP relay. Chromium hard-binds CDP to loopback (--remote-debugging-address is ignored), so the relay
-// is the only cross-host transport: platform → node:relayPort (Bearer token) → loopback:cdpPort.
-// Peer of device_targets (project-scoped resource with the same shape); cases bind via test_cases.desktop_node_id.
-export const executionNodes = pgTable('execution_nodes', {
-  id: uuid('id').primaryKey().defaultRandom(),
-  projectId: uuid('project_id').notNull().references(() => projects.id, { onDelete: 'cascade' }),
-  name: varchar('name', { length: 128 }).notNull(),
-  /** Relay host (LAN IP or resolvable name; the IP literal keeps Chromium's DevTools Host check happy). */
-  host: varchar('host', { length: 255 }).notNull(),
-  /** Relay TCP port (forwards to the app's loopback CDP port). */
-  port: integer('port').notNull(),
-  /** Relay auth token ciphertext: AES-256-GCM triple (isomorphic to device_targets.remote_auth_token). */
-  authToken: jsonb('auth_token').$type<{ c: string; i: string; t: string }>(),
-  /** Soft switch: disabled nodes stay listed but reject case binding / probe / execution. */
-  enabled: boolean('enabled').notNull().default(true),
-  createdAt: timestamp('created_at').defaultNow().notNull(),
-  updatedAt: timestamp('updated_at').defaultNow().notNull(),
-}, (t) => ({
-  uniqByProjectName: uniqueIndex('execution_nodes_project_name_uq').on(t.projectId, t.name),
-}));
 
 export const datasets = pgTable('datasets', {
   id: uuid('id').primaryKey().defaultRandom(),

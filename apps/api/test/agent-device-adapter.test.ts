@@ -42,7 +42,7 @@ const { fakeClient, sdkModule } = vi.hoisted(() => {
 
 vi.mock('agent-device', () => sdkModule);
 
-// ENCRYPTION_KEY is required by the secret-crypto import chain (deviceTargets service) —
+// ENCRYPTION_KEY is required by the secret-crypto import chain —
 // not used here directly, but keep the module graph loadable.
 process.env.ENCRYPTION_KEY = process.env.ENCRYPTION_KEY ?? 'nqh12UCAW+ZhepC+gqL/n1phEn5mo+xq82Key67ePXI=';
 

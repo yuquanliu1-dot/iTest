@@ -4,13 +4,13 @@ A **device machine** is a host that owns the simulators/emulators. The api drive
 through an [agent-device](https://github.com/callstack/agent-device) proxy, so the api itself needs
 neither Xcode nor the Android SDK.
 
-The connection is configured **per device target** (`/p/:projectId/device-targets`): a remote
-endpoint plus an auth token. A device target without a remote endpoint stays in local mode — the
-api drives a simulator on its own host.
+The connection is configured **per mobile object** inside a test environment (project →
+环境/Environments → add object → 移动端/mobile): a remote endpoint plus an auth token. A mobile
+object without a remote endpoint stays in local mode — the api drives a simulator on its own host.
 
 ```
 iTest api  ──HTTP──▶  agent-device proxy  ──▶  simulator / emulator
-   (device target:     (device machine)
+   (mobile object:     (device machine)
     endpoint + token)
 ```
 
@@ -56,15 +56,15 @@ Daemon auth token: <token>
 
 Flags: `--host <host>` (default `127.0.0.1`), `--port <port>` (default: a free port), and
 `--daemon-auth-token <token>`. Without `--daemon-auth-token` the proxy generates a random token
-and prints it — copy that value into the device target.
+and prints it — copy that value into the mobile object.
 
 Ports must be reachable from the api host. Exposing the proxy to an untrusted network gives full
 control over the device machine: treat the token as a production secret (rotate it, prefer a VPN or
 an SSH tunnel over a public port).
 
-## 3. Configure the device target
+## 3. Configure the mobile object
 
-In the device target form (project → Device Targets):
+In the environment object form (project → 环境/Environments → add object → 移动端/mobile):
 
 | Field | Value |
 | --- | --- |
@@ -75,17 +75,14 @@ The token is stored AES-256-GCM (`ENCRYPTION_KEY`) and always reads back masked;
 empty on an edit keeps the saved token. An endpoint without a token is rejected — a non-loopback
 address always requires authentication.
 
-Single-machine shortcut: leave the token empty and set `AGENT_DEVICE_DAEMON_AUTH_TOKEN` in the
-api container's environment. It is used when the device target has no stored token.
-
 > The remote device machine must have the app **preinstalled**. The api skips the install step for
-> a remote target (the `.app`/`.apk` path is a path on the api host), so install the bundle on
+> a remote object (the `.app`/`.apk` path is a path on the api host), so install the bundle on
 > the device machine yourself.
 
 ## 4. Run a mobile case
 
-Bind the case to the device target and execute it as usual. Each run gets its own agent-device
-session (`itest-mobile-<reportId>`) and, for a remote target, a device lease
+Bind the case to the mobile object and execute it as usual. Each run gets its own agent-device
+session (`itest-mobile-<reportId>`) and, for a remote object, a device lease
 (`ios-simulator` / `android-instance`) that is heartbeated every 60 s and released when the run
 ends.
 
@@ -102,12 +99,12 @@ absolute path.
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `Remote daemon is unavailable` | The api cannot reach the proxy, or `/health` fails | Check the endpoint URL, the port and any firewall between the hosts |
-| `Remote daemon base URL for non-loopback hosts requires daemon authentication` | The endpoint is not loopback but no token was sent | Set the token on the device target (or `AGENT_DEVICE_DAEMON_AUTH_TOKEN`) |
-| `Invalid proxy token` (401) | The stored token does not match the proxy token | Re-copy the token printed by the proxy and save the device target again |
+| `Remote daemon base URL for non-loopback hosts requires daemon authentication` | The endpoint is not loopback but no token was sent | Set the token on the mobile object |
+| `Invalid proxy token` (401) | The stored token does not match the proxy token | Re-copy the token printed by the proxy and save the mobile object again |
 | `DEVICE_IN_USE` | Another run holds the device | Wait for the other run to finish, or stop it |
 | `rpcProtocolVersion` mismatch | The proxy and the api use different SDK versions | Pin the device machine to the same version as `apps/api/package.json` (`agent-device@0.21.23`) |
 | iOS commands fail with a runner error | The simulator runner was never prepared | Run `agent-device prepare ios-runner` on the device machine |
-| The app does not start on a remote target | The bundle is not installed on the device machine | Install it there; the remote install path is not supported |
+| The app does not start on a remote object | The bundle is not installed on the device machine | Install it there; the remote install path is not supported |
 
 ## Notes
 
