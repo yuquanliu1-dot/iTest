@@ -90,7 +90,7 @@
     "mobileOsLabel": "OS",
     "deviceRef": "Device ref",
     "deviceRefPlaceholder": "e.g. iPhone 15, Pixel_7",
-    "remoteEndpoint": "Remote device machine address (optional)",
+    "remoteEndpoint": "Remote endpoint (optional)",
     "remoteEndpointPlaceholder": "e.g. http://10.0.0.5:4310; leave blank to use the local simulator",
     "desktopHost": "Desktop host",
     "desktopPort": "Relay port",

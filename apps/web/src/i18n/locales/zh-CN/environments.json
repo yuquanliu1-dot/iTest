@@ -90,7 +90,7 @@
     "mobileOsLabel": "系统",
     "deviceRef": "设备标识",
     "deviceRefPlaceholder": "如：iPhone 15、Pixel_7",
-    "remoteEndpoint": "远程设备机地址（可选）",
+    "remoteEndpoint": "远程端点（可选）",
     "remoteEndpointPlaceholder": "如：http://10.0.0.5:4310，留空则用本机模拟器",
     "desktopHost": "桌面主机",
     "desktopPort": "中继端口",
