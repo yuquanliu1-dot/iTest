@@ -143,4 +143,31 @@ describe('POST /threads/:id/stage/save — platform passthrough + desktop auto-b
     expect(row.desktop_service_ref).toBeNull();
     expect(resolveEnv).not.toHaveBeenCalled();
   });
+
+  // Replay parity: the saved case carries no default env (CreateCaseInput has no defaultEnvId, so the
+  // staged default_env_id is dropped on save) → replay resolves the VERSION env (runCase.ts:270-276),
+  // and attach_desktop also attaches against the version env (assistantBrowser.ts:121). If the save-time
+  // lookup followed the staged row's default_env_id instead, the bound label would live in an env replay
+  // never uses → resolveDesktopEntry returns null → the desktop case has no desktop node to drive.
+  it('暂存行带 default_env_id（≠ 版本环境）→ 仍绑定版本环境的默认桌面对象（回放一致性）', async () => {
+    const { threadId, localId, groupId } = await seedDraft('带 default_env_id 的桌面用例');
+    // A staged row pointing at a DIFFERENT environment than the version's env (the env need not exist —
+    // resolveEnv is mocked here).
+    await pool.query(`UPDATE ai_stage_cases SET default_env_id = $2, platform = 'desktop' WHERE local_id = $1`,
+      [localId, randomUUID()]);
+    mockDesktopEnv({ label: 'Tester' });
+
+    const r = await request(app).post(`/api/assistant/threads/${threadId}/stage/save`)
+      .send({ cases: [{ localId, groupId }] });
+    expect(r.status).toBe(200);
+
+    const row = (await pool.query(`SELECT platform, desktop_service_ref FROM test_cases`)).rows[0]!;
+    expect(row.platform).toBe('desktop');
+    // The pin: the env lookup must be the version env only — an extra caseEnvId slot makes this fail.
+    expect(resolveEnv).toHaveBeenCalledWith(
+      { versionId: expect.any(String) },
+      { expectedProjectId: expect.any(String) },
+    );
+    expect(row.desktop_service_ref).toBe('Tester');
+  });
 });

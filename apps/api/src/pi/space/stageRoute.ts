@@ -32,12 +32,17 @@ import { assertSpaceThreadVisible } from './router.js';
 
 /** Auto-bind the environment's default desktop object at save time for platform='desktop' staged cases.
  *  Unresolvable (no desktop object / env error) → null: the case page lets the user pick one manually;
- *  saving is never blocked by desktop config gaps. The env pool is retired after the lookup. */
-async function resolveDefaultDesktopRef(versionId: string, projectId: string, caseEnvId: string | null): Promise<string | null> {
+ *  saving is never blocked by desktop config gaps. The env pool is retired after the lookup.
+ *  Replay parity: the bound label must live in the env the replay resolves — the VERSION env. The saved
+ *  case carries no default env (CreateCaseInput has no defaultEnvId, so the staged default_env_id is
+ *  dropped on save) and runCase resolves the version env, and attach_desktop also attaches against the
+ *  version env. Looking up the staged row's default_env_id instead would bind a label from an env the
+ *  replay never uses → resolveDesktopEntry returns null → the desktop case has no desktop node to drive. */
+async function resolveDefaultDesktopRef(versionId: string, projectId: string): Promise<string | null> {
   let envCtx: EnvCtx | null = null;
   try {
     envCtx = await resolveEnv(
-      { versionId, ...(caseEnvId ? { caseEnvId } : {}) },
+      { versionId },
       { expectedProjectId: projectId },
     );
     return envCtx.resolveDesktopEntry(null)?.label ?? null;
@@ -184,7 +189,7 @@ stageRoute.post('/threads/:id/stage/save', async (req, res) => {
       datasetId: datasetId ?? undefined,
       platform,
       ...(platform === 'desktop'
-        ? { desktopServiceRef: await resolveDefaultDesktopRef(versionId, pid, row.defaultEnvId ?? null) }
+        ? { desktopServiceRef: await resolveDefaultDesktopRef(versionId, pid) }
         : {}),
       createdByUserId: creatorId,
       steps: draftSteps.map((s) => ({
