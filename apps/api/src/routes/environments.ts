@@ -300,12 +300,13 @@ environmentsRoute.post('/environments/test-mobile', async (req, res) => {
   try {
     // Global fetch: Authorization is NOT on undici's protected-header strip list, so both headers reach the proxy.
     const r = await fetch(new URL('/health', url), {
+      redirect: 'manual', // /health must not redirect; following one would forward the token headers to the redirect target
       headers: {
         ...(token ? { Authorization: `Bearer ${token}`, 'x-agent-device-token': token } : {}),
       },
       signal: AbortSignal.timeout(5000),
     });
-    if (!r.ok) {
+    if (!r.ok || (r.status >= 300 && r.status < 400)) {
       res.json({ ok: false, error: `代理响应 ${r.status}` });
       return;
     }

@@ -363,4 +363,28 @@ describe('POST /environments/test-mobile', () => {
     expect(r.body.ok).toBe(false);
     expect(r.body.error).toContain('URL');
   });
+
+  it('a redirecting proxy → ok:false, the redirect is not followed', async () => {
+    // 302 without a Location header: undici cannot follow it even with redirect:'follow' (default),
+    // so this pins that any 3xx lands in the ok:false branch rather than succeeding.
+    const redirector = http.createServer((_req, res) => {
+      res.writeHead(302);
+      res.end();
+    });
+    await new Promise<void>((resolve) => redirector.listen(0, '127.0.0.1', resolve));
+    const port = (redirector.address() as AddressInfo).port;
+    try {
+      const r = await request(app).post('/api/environments/test-mobile').send({ endpoint: `http://127.0.0.1:${port}`, token: 't' });
+      expect(r.body.ok).toBe(false);
+      expect(r.body.error).toContain('302');
+    } finally {
+      await new Promise<void>((resolve) => redirector.close(() => resolve()));
+    }
+  });
+
+  it('a non-http(s) endpoint scheme → ok:false with the URL hint', async () => {
+    const r = await request(app).post('/api/environments/test-mobile').send({ endpoint: 'ftp://10.0.0.5:4310', token: 't' });
+    expect(r.body.ok).toBe(false);
+    expect(r.body.error).toContain('URL');
+  });
 });
