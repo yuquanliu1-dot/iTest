@@ -220,6 +220,14 @@ export default function StagePanel({ projectId, versionId }: Props) {
           <div className="flex items-center gap-2">
             <span className="font-semibold">{p.title}</span>
             {p.priority && <PriorityBadge priority={p.priority} />}
+            {p.platform === 'desktop' && (
+              <span
+                className="text-[10px] px-1.5 py-0.5 rounded-full shrink-0"
+                style={{ border: '1px solid var(--primary)', color: 'var(--primary)', background: 'var(--popover)' }}
+              >
+                {t('cases:platformDesktop')}
+              </span>
+            )}
           </div>
           {p.description && (
             <div style={{ color: 'var(--muted-foreground)' }}>{p.description}</div>

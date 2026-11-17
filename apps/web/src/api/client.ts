@@ -1703,6 +1703,8 @@ export interface StagedStageCase {
   datasetLocalId: string | null;
   /** Test types this entry claims to cover (a subset of COVERAGE_TYPE_KEYS); the staging area uses it to see coverage distribution at a glance. */
   coverageTypes: string[];
+  /** Replay platform staged for this case ('web' default | 'desktop'); rendered as a badge, save requests carry no platform (backend reads the staged row). */
+  platform?: 'web' | 'desktop';
   stagedAt: string;
 }
 export interface StagedStageScenario {
