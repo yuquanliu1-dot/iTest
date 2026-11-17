@@ -10,6 +10,7 @@ import {
   users,
 } from '../db/schema.js';
 import { runCase } from './runCase.js';
+import { createPlanVarScope, mergeProducedVars, type PlanVarLog } from './planVars.js';
 import { loginPrepare } from './loginPrepare.js';
 import { publishRunEvent, subscribeRunEvent } from '../sse/planRunBus.js';
 import { registerLiveView } from './liveView.js';
@@ -167,6 +168,7 @@ export async function runPlanAsync(input: RunPlanInput): Promise<void> {
       groupId: planCases.groupId,
       caseId: planCases.caseId,
       order: planCases.order,
+      title: testCases.title,
       status: testCases.status,
       platform: testCases.platform,
       incognito: testCases.incognito,
@@ -177,6 +179,13 @@ export async function runPlanAsync(input: RunPlanInput): Promise<void> {
     .innerJoin(testCases, eq(testCases.id, planCases.caseId))
     .where(eq(planCases.planId, plan.id))
     .orderBy(asc(planCases.order));
+  // The plan-level variable table: one table per plan run, shared across groups and execution ends.
+  const planScope = createPlanVarScope();
+  // Overwrites and reserved-prefix skips go to the server log (never into the report).
+  const logPlanVar: PlanVarLog = (level, meta, msg) => {
+    if (level === 'warn') logger.warn({ planRunId, ...meta }, msg);
+    else logger.info({ planRunId, ...meta }, msg);
+  };
   const groupOfId = new Map(groups.map((g) => [g.id, g]));
   const legacyGroup = groups.find((g) => g.id === 'legacy');
   const fallbackGroupId = legacyGroup?.id ?? groups[0]!.id;
@@ -331,6 +340,7 @@ export async function runPlanAsync(input: RunPlanInput): Promise<void> {
                       shouldAbort: () => isCancelRequested(planRunId),
                       // Same as business cases: backfill report_id as soon as the report row is persisted, so the frontend sees login steps progress during execution.
                       onReportCreated: makeReportLinker(row.id),
+                      planScope,
                     });
                     await db
                       .update(planRunCases)
@@ -345,6 +355,9 @@ export async function runPlanAsync(input: RunPlanInput): Promise<void> {
                     if (r.status !== 'passed') {
                       publish(planRunId, { type: 'plan_run_case_complete', caseId: cid, stepKind: 'login_prepare', status: 'failed', reportId: r.reportId });
                       return { passed: false, storageState: undefined };
+                    }
+                    if (r.status === 'passed') {
+                      mergeProducedVars(planScope, r.producedVars ?? {}, '登录准备用例', logPlanVar);
                     }
                     publish(planRunId, { type: 'plan_run_case_complete', caseId: cid, stepKind: 'login_prepare', status: 'passed', reportId: r.reportId });
                     // Export the real storageState from the ctx the login case ran in; the browser is closed uniformly at the end of the group loop.
@@ -459,6 +472,7 @@ export async function runPlanAsync(input: RunPlanInput): Promise<void> {
                 // Abort checkpoint: the step loop/AI turns poll the cancel flag and stop on hit, no longer waiting for the whole case to finish.
                 shouldAbort: () => isCancelRequested(planRunId),
                 onReportCreated: makeReportLinker(ins[0]!.id),
+                planScope,
               });
               await db
                 .update(planRunCases)
@@ -472,7 +486,10 @@ export async function runPlanAsync(input: RunPlanInput): Promise<void> {
                 })
                 .where(eq(planRunCases.id, ins[0]!.id));
               publish(planRunId, { type: 'plan_run_case_complete', caseId: c.caseId, stepKind: 'business', status: r.status, reportId: r.reportId });
-              if (r.status === 'passed') passed += 1;
+              if (r.status === 'passed') {
+                passed += 1;
+                mergeProducedVars(planScope, r.producedVars ?? {}, c.title, logPlanVar);
+              }
               else {
                 failed += 1;
                 groupFailed = true;
