@@ -218,6 +218,18 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
     expect(screen.getByText(/中继\/代理没启动/)).toBeTruthy();
   });
 
+  it('desktop 弹窗探测：HTTP 级失败（异常）也走 toast，不静默', async () => {
+    probeDesktop.mockRejectedValue(new Error('boom'));
+    renderEnvironments();
+    fireEvent.click((await screen.findByRole('button', { name: '桌面端' })));
+    await waitFor(() => expect(screen.getByText('桌面主机')).toBeTruthy());
+    fireEvent.change(screen.getByPlaceholderText('192.168.30.50'), { target: { value: '10.0.0.9' } });
+    fireEvent.click(screen.getByRole('button', { name: '探测窗口' }));
+
+    await waitFor(() => expect(probeDesktop).toHaveBeenCalled());
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith('boom', 'error'));
+  });
+
   it('desktop 弹窗探测：成功显示窗口数', async () => {
     probeDesktop.mockResolvedValue({ ok: true, windows: [{ title: 'w1', url: 'about:blank' }] });
     renderEnvironments();

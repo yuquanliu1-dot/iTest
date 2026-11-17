@@ -297,6 +297,7 @@ export default function EnvironmentsPage() {
         port: Number(objForm.desktopPort.trim() || 9444),
         ...(objForm.token ? { token: objForm.token } : {}),
       }),
+    onError: (e: Error) => toast(localizeApiError(e), 'error'),
   });
 
   const openObjForm = (env: Environment, objectType: ObjType, object: EnvironmentObject | null) => {
@@ -836,7 +837,7 @@ export default function EnvironmentsPage() {
                 )}
                 {probeDesktopForm.isSuccess && !probeDesktopForm.data.ok && (
                   <span className="flex min-w-0 flex-col text-[12px]" style={{ color: 'var(--destructive)' }}>
-                    <span className="break-words">{probeDesktopForm.data.error}</span>
+                    <span className="break-words">{probeDesktopForm.data.error || t('environments:probeFailed')}</span>
                     {(() => {
                       const hintKey = probeFailureHint(probeDesktopForm.data.error ?? '');
                       return hintKey ? <span className="break-words">{t(`environments:${hintKey}`)}</span> : null;
