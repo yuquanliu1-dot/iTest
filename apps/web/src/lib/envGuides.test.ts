@@ -65,3 +65,15 @@ describe('静态资源漂移闸', () => {
     expect(served.equals(source)).toBe(true);
   });
 });
+
+describe('i18n 版本漂移闸', () => {
+  it('guide.mobileStep1Command pins agent-device to the version installed under apps/api (SDK upgrade → update the copy)', () => {
+    const pkg = JSON.parse(readFileSync(path.resolve(process.cwd(), '../../apps/api/node_modules/agent-device/package.json'), 'utf8')) as { version: string };
+    for (const lang of ['zh-CN', 'en-US'] as const) {
+      const json = JSON.parse(
+        readFileSync(path.resolve(process.cwd(), `src/i18n/locales/${lang}/environments.json`), 'utf8'),
+      ) as { guide: { mobileStep1Command: string } };
+      expect(json.guide.mobileStep1Command).toBe(`npm i -g agent-device@${pkg.version}`);
+    }
+  });
+});
