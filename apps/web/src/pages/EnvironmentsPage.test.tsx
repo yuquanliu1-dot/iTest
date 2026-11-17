@@ -294,16 +294,18 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
 
     // Radix single-type ToggleGroup items expose role="radio" (same as the OS segment above)
     fireEvent.click(screen.getByRole('radio', { name: 'Windows (cmd)' }));
-    // One executable line: the user pastes the whole thing into cmd
+    // One executable line: the user pastes the whole thing into cmd. Every assignment is quoted —
+    // bare `set K=V && next` keeps the space before && inside the value (trailing space on the
+    // token → relay denies every request).
     expect(
       screen.getByText(
-        `set RELAY_TOKEN=${tokenInput.value} && set RELAY_PORT=9444 && set CDP_PORT=9333 && node relay.mjs`,
+        `set "RELAY_TOKEN=${tokenInput.value}" && set "RELAY_PORT=9444" && set "CDP_PORT=9333" && node relay.mjs`,
       ),
     ).toBeTruthy();
 
     fireEvent.click(screen.getByRole('radio', { name: 'macOS / Linux' }));
     expect(screen.getByText(new RegExp(`RELAY_TOKEN=${tokenInput.value} RELAY_PORT=9444`))).toBeTruthy();
-    expect(screen.queryByText(/set RELAY_TOKEN=/)).toBeNull();
+    expect(screen.queryByText(/set "RELAY_TOKEN=/)).toBeNull();
   });
 
   it('desktop 弹窗探测：失败行内显示原始错误 + 下一步提示', async () => {

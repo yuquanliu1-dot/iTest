@@ -31,6 +31,12 @@ RELAY_TOKEN=<long-random-string> RELAY_PORT=9444 CDP_PORT=9333 node relay.mjs
 
 - `RELAY_TOKEN`: required. Generate once (`openssl rand -hex 24`); this exact value goes into the
   iTest execution-node form. Stored encrypted (AES-256-GCM) on the platform side.
+- The relay trims surrounding whitespace from `RELAY_TOKEN` and prints its **length** on startup
+  (`token auth enabled, 48-char token`) — never the token itself. If the probe says the token is
+  wrong while both sides look identical, compare that length against the form's token. In Windows
+  cmd, always quote assignments (`set "RELAY_TOKEN=…" && …`): in the unquoted `set K=V && next`
+  form cmd keeps the space before `&&` inside `V`, so the relay would authenticate `…c51d ` and
+  deny every request with `denied connection (bad token: got 49 chars, expected 48)`.
 - The relay authenticates every TCP connection by inspecting the first HTTP request head for
   `Authorization: Bearer <RELAY_TOKEN>`; anything else gets 401 and is closed before a single byte
   reaches the app.

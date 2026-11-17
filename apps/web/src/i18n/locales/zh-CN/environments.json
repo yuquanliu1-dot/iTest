@@ -48,7 +48,7 @@
   "objDeleteConfirm": "删除「{{label}}」？已配置的访问凭据会同时清除,执行期将无法再解析。",
   "hintRelayDown": "中继/代理没启动，或地址端口填错——在目标机执行第 ② 步命令后再试（RELAY_PORT / 代理端口要与表单一致）",
   "hintAppNotRunning": "中继是通的，但连不上被测应用的调试端口——先按第 ① 步把被测应用启动起来（带 --remote-debugging-port=9333），并确认 CDP_PORT 与它一致",
-  "hintTokenMismatch": "令牌不一致——重新点「生成」，复制新命令到目标机重启后再试",
+  "hintTokenMismatch": "令牌不一致——先看中继启动日志里报告的 token 位数:与表单的 48 位对不上,多半是旧中继进程还占着端口、新命令没真正启动成功(或 cmd 里 set 的值多了空格);确认老进程已停、再用「生成」的整条命令重启后重试",
   "form": {
     "nameLabel": "环境名",
     "namePlaceholder": "如：开发测试、预生产",

@@ -92,6 +92,31 @@ describe('relay.mjs status contract', () => {
     expect(r.body).toContain('ECONNREFUSED');
   });
 
+  // A token pasted from cmd's `set K=V && next` carries a trailing space into RELAY_TOKEN; without
+  // trimming, auth fails forever while the token looks identical on both sides.
+  it('tolerates surrounding whitespace in RELAY_TOKEN', async () => {
+    const spacedPort = await freePort();
+    const p = spawn(process.execPath, [RELAY], {
+      env: { ...process.env, RELAY_TOKEN: `  ${TOKEN}  `, RELAY_PORT: String(spacedPort), CDP_PORT: String(cdpPort) },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(() => reject(new Error('relay did not start')), 5000);
+        p.stdout!.on('data', (b: Buffer) => {
+          if (b.toString().includes('relay listening')) {
+            clearTimeout(timer);
+            resolve();
+          }
+        });
+      });
+      // Not 401 — auth accepted; the 502 shows the request got past the token check.
+      expect((await rawGet(spacedPort, '/json/version/', { Authorization: `Bearer ${TOKEN}` })).status).toBe(502);
+    } finally {
+      p.kill('SIGKILL');
+    }
+  });
+
   it('refuses to start without RELAY_TOKEN', async () => {
     const p = spawn(process.execPath, [RELAY], {
       env: { ...process.env, RELAY_TOKEN: '', RELAY_PORT: String(await freePort()) },
@@ -99,5 +124,19 @@ describe('relay.mjs status contract', () => {
     });
     const code = await new Promise((resolve) => p.once('exit', resolve));
     expect(code).toBe(1);
+  });
+
+  // Restarting the relay with a new token while the old process still runs is the most common way
+  // to end up probing "the new token" against "the old relay": the new process must die loudly.
+  it('exits non-zero with a port-in-use message when another relay owns the port', async () => {
+    const p = spawn(process.execPath, [RELAY], {
+      env: { ...process.env, RELAY_TOKEN: 'other-token', RELAY_PORT: String(relayPort), CDP_PORT: String(cdpPort) },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    let stderr = '';
+    p.stderr!.on('data', (b: Buffer) => { stderr += b.toString(); });
+    const code = await new Promise((resolve) => p.once('exit', resolve));
+    expect(code).toBe(1);
+    expect(stderr).toContain('already in use');
   });
 });

@@ -22,12 +22,17 @@ export function relayCommand(relayPort: string, token: string, tokenPlaceholder:
 /** Windows cmd.exe variant: `VAR=value command` prefixes are POSIX-only there, so set the vars with
  *  `set` first. Joined with `&&` into ONE line on purpose — this string is both displayed and copied,
  *  and users paste it whole; a multi-line block would render as one line (CSS collapses \n) and then
- *  fail when executed. (cmd supports &&; PowerShell 5.1 does not.) */
+ *  fail when executed. (cmd supports &&; PowerShell 5.1 does not.)
+ *
+ *  Each assignment is quoted (`set "K=V"`) on purpose: in cmd, `set K=V && next` stores the value
+ *  INCLUDING the space before `&&`. A trailing space on RELAY_TOKEN makes every request fail auth
+ *  with "bad/missing token" while the token looks identical on screen. Quoting ends the value at the
+ *  closing quote, so no stray whitespace can sneak in. */
 export function relayCommandWin(relayPort: string, token: string, tokenPlaceholder: string): string {
   return [
-    `set RELAY_TOKEN=${token || tokenPlaceholder}`,
-    `set RELAY_PORT=${relayPort.trim() || '9444'}`,
-    'set CDP_PORT=9333',
+    `set "RELAY_TOKEN=${token || tokenPlaceholder}"`,
+    `set "RELAY_PORT=${relayPort.trim() || '9444'}"`,
+    'set "CDP_PORT=9333"',
     'node relay.mjs',
   ].join(' && ');
 }

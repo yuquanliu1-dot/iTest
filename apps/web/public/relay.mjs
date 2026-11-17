@@ -30,7 +30,10 @@
  */
 import net from 'node:net';
 
-const TOKEN = process.env.RELAY_TOKEN || '';
+// Trim on read: the token is usually pasted from a shell command, and a stray leading/trailing
+// space (cmd's `set K=V && next` famously keeps the space before `&&` inside V) would otherwise
+// make every request fail auth while the token looks identical on both sides.
+const TOKEN = (process.env.RELAY_TOKEN || '').trim();
 const LISTEN_PORT = Number(process.env.RELAY_PORT || 9444);
 const CDP_PORT = Number(process.env.CDP_PORT || 9333);
 
@@ -61,10 +64,10 @@ function respond502(client, detail) {
   respond(client, 502, 'Bad Gateway', `relay: cannot reach the app DevTools port ${CDP_PORT} (${detail})`);
 }
 
-/** True when the HTTP request head carries the right Bearer token. */
-function authorized(head) {
+/** Extracted Bearer token from the request head, or null when the header is absent. */
+function bearer(head) {
   const m = /^authorization:[ \t]*Bearer[ \t]+(\S+)[ \t]*\r\n/im.exec(head);
-  return m !== null && m[1] === TOKEN;
+  return m ? m[1] : null;
 }
 
 const server = net.createServer((client) => {
@@ -72,8 +75,14 @@ const server = net.createServer((client) => {
   client.once('data', function onHead(chunk) {
     client.setTimeout(0);
     const head = chunk.toString('latin1');
-    if (!authorized(head)) {
-      console.log(new Date().toISOString(), 'denied connection (bad/missing token)');
+    const got = bearer(head);
+    if (got !== TOKEN) {
+      // Length only — never the secret. A length mismatch (e.g. 49 vs 48) points at a stray
+      // character in how the relay was started; equal lengths mean a genuinely different value.
+      console.log(
+        new Date().toISOString(),
+        `denied connection (${got === null ? 'missing token' : `bad token: got ${got.length} chars, expected ${TOKEN.length}`})`,
+      );
       respond401(client);
       return;
     }
@@ -102,6 +111,24 @@ const server = net.createServer((client) => {
   client.on('error', () => client.destroy());
 });
 
+server.on('error', (err) => {
+  if (err.code === 'EADDRINUSE') {
+    // The classic restart failure: the old relay still owns the port, so the platform keeps
+    // talking to the OLD token while the newly started process dies. Say so plainly.
+    console.error(
+      `cannot listen on port ${LISTEN_PORT}: it is already in use — an earlier relay process is ` +
+        `still running (stop it first), otherwise probes keep hitting the old token`,
+    );
+  } else {
+    console.error('relay error:', err.message);
+  }
+  process.exit(1);
+});
+
 server.listen(LISTEN_PORT, () => {
-  console.log(`relay listening on 0.0.0.0:${LISTEN_PORT} -> 127.0.0.1:${CDP_PORT} (token auth enabled)`);
+  // Token length on startup lets the operator compare against the form (a 48-char token is the
+  // platform's `openssl rand -hex 24` shape) without ever printing the secret.
+  console.log(
+    `relay listening on 0.0.0.0:${LISTEN_PORT} -> 127.0.0.1:${CDP_PORT} (token auth enabled, ${TOKEN.length}-char token)`,
+  );
 });

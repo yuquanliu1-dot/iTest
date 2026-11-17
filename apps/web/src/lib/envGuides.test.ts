@@ -38,7 +38,7 @@ describe('relayCommandWin', () => {
   // a multi-line block that renders as one line (CSS collapses \n) would fail when run.
   it('joins the set commands and the launch with && so it runs as a single command', () => {
     expect(relayCommandWin('5555', 'tok', '<先生成令牌>')).toBe(
-      'set RELAY_TOKEN=tok && set RELAY_PORT=5555 && set CDP_PORT=9333 && node relay.mjs',
+      'set "RELAY_TOKEN=tok" && set "RELAY_PORT=5555" && set "CDP_PORT=9333" && node relay.mjs',
     );
   });
   it('never contains a newline', () => {
@@ -46,11 +46,22 @@ describe('relayCommandWin', () => {
   });
   it('empty port falls back to 9444; empty token keeps the localized placeholder', () => {
     expect(relayCommandWin('', '', '<先生成令牌>')).toBe(
-      'set RELAY_TOKEN=<先生成令牌> && set RELAY_PORT=9444 && set CDP_PORT=9333 && node relay.mjs',
+      'set "RELAY_TOKEN=<先生成令牌>" && set "RELAY_PORT=9444" && set "CDP_PORT=9333" && node relay.mjs',
     );
     expect(relayCommandWin('   ', 'tok', '<先生成令牌>')).toBe(
-      'set RELAY_TOKEN=tok && set RELAY_PORT=9444 && set CDP_PORT=9333 && node relay.mjs',
+      'set "RELAY_TOKEN=tok" && set "RELAY_PORT=9444" && set "CDP_PORT=9333" && node relay.mjs',
     );
+  });
+  // cmd's `set K=V && next` keeps the space before && inside the value, so an unquoted token would
+  // carry a trailing space and the relay would deny every request ("bad/missing token") while the
+  // command looks correct on screen. Quoting is the only defence — assert it directly.
+  it('quotes every assignment so cmd cannot swallow the space before && into the value', () => {
+    const cmd = relayCommandWin('9444', 'abc123', '<placeholder>');
+    for (const kv of ['RELAY_TOKEN=abc123', 'RELAY_PORT=9444', 'CDP_PORT=9333']) {
+      expect(cmd).toContain(`set "${kv}"`);
+    }
+    // No bare assignment may survive (a bare one would eat the following space).
+    expect(cmd).not.toMatch(/set [A-Z_]+=/);
   });
 });
 
