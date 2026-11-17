@@ -340,6 +340,18 @@ export const api = {
         method: 'POST',
         body: JSON.stringify(body),
       }),
+    /** Form-value desktop probe: mirrors testDb/testSsh — 200 + ok:false IS the failure (no enabled gate). */
+    probeDesktop: (body: { objectId?: string; host: string; port: number; token?: string }) =>
+      request<{ ok: boolean; windows: Array<{ title: string; url: string }>; error?: string }>('/environments/probe-desktop', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
+    /** Form-value mobile proxy test: GET <endpoint>/health with both auth headers; local mode (empty endpoint) fails on the server too. */
+    testMobile: (body: { objectId?: string; endpoint?: string; token?: string }) =>
+      request<{ ok: boolean; latencyMs?: number; error?: string }>('/environments/test-mobile', {
+        method: 'POST',
+        body: JSON.stringify(body),
+      }),
   },
   datasets: {
     list: (projectId: string) => request<DatasetSummary[]>(`/projects/${projectId}/datasets`),
