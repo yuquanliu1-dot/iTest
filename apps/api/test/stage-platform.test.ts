@@ -14,6 +14,54 @@ beforeAll(async () => {
   process.env.ENCRYPTION_KEY = process.env.ENCRYPTION_KEY ?? Buffer.alloc(32, 1).toString('base64');
   pool = new Pool({ connectionString: pgDb.uri });
   await pool.query(SCHEMA_SQL);
+  // listStage queries all 6 stage tables in parallel; the other 4 are topped up as empty tables
+  // (column definitions per src/db/schema.ts) — same pattern as space-tools-datasets.test.ts.
+  await pool.query(`
+    CREATE TABLE ai_stage_scenarios (
+      thread_id text NOT NULL,
+      local_id text NOT NULL,
+      version_id uuid NOT NULL,
+      requirement_id uuid NOT NULL,
+      title varchar(200) NOT NULL,
+      description text,
+      case_local_ids text[] NOT NULL DEFAULT '{}',
+      staged_at timestamp NOT NULL DEFAULT now(),
+      CONSTRAINT ai_stage_scenarios_pk PRIMARY KEY(thread_id, local_id)
+    )`);
+  await pool.query(`
+    CREATE TABLE ai_stage_environments (
+      thread_id text NOT NULL,
+      local_id text NOT NULL,
+      version_id uuid NOT NULL,
+      name varchar(120) NOT NULL,
+      base_url text,
+      objects jsonb NOT NULL DEFAULT '[]',
+      staged_at timestamp NOT NULL DEFAULT now(),
+      CONSTRAINT ai_stage_environments_pk PRIMARY KEY(thread_id, local_id)
+    )`);
+  await pool.query(`
+    CREATE TABLE ai_stage_plans (
+      thread_id text NOT NULL,
+      local_id text NOT NULL,
+      version_id uuid NOT NULL,
+      name varchar(200) NOT NULL,
+      environment_id uuid,
+      case_local_ids text[] NOT NULL DEFAULT '{}',
+      staged_at timestamp NOT NULL DEFAULT now(),
+      CONSTRAINT ai_stage_plans_pk PRIMARY KEY(thread_id, local_id)
+    )`);
+  await pool.query(`
+    CREATE TABLE ai_stage_datasets (
+      thread_id text NOT NULL,
+      local_id text NOT NULL,
+      version_id uuid NOT NULL,
+      name varchar(120) NOT NULL,
+      description text,
+      columns jsonb NOT NULL DEFAULT '[]',
+      rows jsonb NOT NULL DEFAULT '[]',
+      staged_at timestamp NOT NULL DEFAULT now(),
+      CONSTRAINT ai_stage_datasets_pk PRIMARY KEY(thread_id, local_id)
+    )`);
   await import('../src/db/client.js');
 }, 60_000);
 
@@ -87,5 +135,21 @@ describe('stage_case platform', () => {
   it('STAGE_PROMPT_GUIDELINES 带 desktop platform 纪律', async () => {
     const { STAGE_PROMPT_GUIDELINES } = await stageTools();
     expect(STAGE_PROMPT_GUIDELINES.join('\n')).toContain('platform:"desktop"');
+  });
+
+  it('读回路径 listStage → desktop 行读作 desktop、缺省行读作 web', async () => {
+    const ctx = makeCtx();
+    const { buildStageTools } = await stageTools();
+    const tool = buildStageTools(ctx).find((t) => t.name === 'stage_case')!;
+    const desktopId = randomUUID();
+    const defaultId = randomUUID();
+    // Same ctx → same thread, so both rows land in one staging area.
+    expect((await tool.execute({ localId: desktopId, title: '桌面用例', platform: 'desktop' })).ok).toBe(true);
+    expect((await tool.execute({ localId: defaultId, title: 'Web 用例' })).ok).toBe(true);
+
+    const { listStage } = await import('../src/pi/space/tools/stage-tools.js');
+    const doc = await listStage(ctx.threadId);
+    expect(doc.cases.find((c) => c.localId === desktopId)?.platform).toBe('desktop');
+    expect(doc.cases.find((c) => c.localId === defaultId)?.platform).toBe('web');
   });
 });

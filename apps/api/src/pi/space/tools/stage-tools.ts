@@ -111,7 +111,7 @@ function asStagedCase(row: typeof aiStageCases.$inferSelect): StagedCase & { sta
     expectedOutcome: row.expectedOutcome,
     datasetLocalId: row.datasetLocalId,
     coverageTypes: (row.coverageTypes ?? []) as string[],
-    platform: (row.platform as 'web' | 'desktop' | null) ?? 'web',
+    platform: row.platform === 'desktop' ? 'desktop' : 'web',
     stagedAt: row.stagedAt.toISOString(),
   };
 }
@@ -613,7 +613,7 @@ export function buildStageTools(ctx: SpaceToolsContext): ToolExecutor[] {
           ...s,
           compiled: Array.isArray(s.compiled) && s.compiled.length === 0 ? null : s.compiled,
         }));
-        const body: StagedCase = { ...v.data, steps };
+        const body: StagedCase = { ...v.data, steps, platform: v.data.platform ?? 'web' };
         await stageCase(ctx.threadId, ctx.versionId, body);
         emitStage(ctx, { kind: 'case', id: v.data.localId, action: 'stage', payload: { ...body, stagedAt: new Date().toISOString() } });
         const varNote = await caseVarNote(ctx.threadId, body).catch(() => '');
