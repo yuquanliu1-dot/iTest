@@ -186,28 +186,41 @@ describe('POST /threads/:id/stage/save — platform passthrough + desktop auto-b
 
   // A batch may mix desktop and web cases. The web case must not be bound to a desktop object, and the
   // env lookup happens ONCE for the whole request (memoized per request), driven by the desktop case only.
-  it('混合批次（桌面 + Web）→ 桌面环境只解析一次，Web 用例不绑定桌面对象', async () => {
-    const desktop = await seedDraft('批次里的桌面用例');
+  // TWO desktop cases are needed to actually pin the memo: with a single desktop case the lookup count
+  // is 1 whether or not the per-request memo exists (a per-case lookup would also be 1).
+  it('混合批次（2 个桌面 + 1 个 Web）→ 桌面环境只解析一次，Web 用例不绑定桌面对象', async () => {
+    const desktop = await seedDraft('批次里的桌面用例 A');
     await pool.query(`UPDATE ai_stage_cases SET platform='desktop' WHERE local_id=$1`, [desktop.localId]);
-    // Second draft in the SAME thread ⇒ both land in one save request.
+    // The other two drafts live in the SAME thread (⇒ one save request) and reuse the SAME version
+    // (⇒ the same project ⇒ the same group; a cross-project group is rejected on save).
+    const desktopB = await seedDraft('批次里的桌面用例 B', { threadId: desktop.threadId, versionId: desktop.versionId });
+    await pool.query(`UPDATE ai_stage_cases SET platform='desktop' WHERE local_id=$1`, [desktopB.localId]);
     const web = await seedDraft('批次里的 Web 用例', { threadId: desktop.threadId, versionId: desktop.versionId });
     mockDesktopEnv({ label: 'Tester' });
 
     const r = await request(app).post(`/api/assistant/threads/${desktop.threadId}/stage/save`)
       .send({ cases: [
         { localId: desktop.localId, groupId: desktop.groupId },
+        { localId: desktopB.localId, groupId: desktopB.groupId },
         { localId: web.localId, groupId: web.groupId },
       ] });
     expect(r.status).toBe(200);
 
-    const rows = (await pool.query(`SELECT platform, desktop_service_ref FROM test_cases ORDER BY title`)).rows as
-      Array<{ platform: string; desktop_service_ref: string | null }>;
-    expect(rows).toHaveLength(2);
-    const desktopRow = rows.find((x) => x.platform === 'desktop')!;
-    const webRow = rows.find((x) => x.platform === 'web')!;
-    expect(desktopRow.desktop_service_ref).toBe('Tester');
+    const rows = (await pool.query(`SELECT title, platform, desktop_service_ref FROM test_cases ORDER BY title`)).rows as
+      Array<{ title: string; platform: string; desktop_service_ref: string | null }>;
+    expect(rows).toHaveLength(3);
+    const byTitle = new Map(rows.map((x) => [x.title, x]));
+    const desktopA = byTitle.get('批次里的桌面用例 A')!;
+    const desktopBRow = byTitle.get('批次里的桌面用例 B')!;
+    const webRow = byTitle.get('批次里的 Web 用例')!;
+    expect(desktopA.platform).toBe('desktop');
+    expect(desktopA.desktop_service_ref).toBe('Tester');
+    expect(desktopBRow.platform).toBe('desktop');
+    expect(desktopBRow.desktop_service_ref).toBe('Tester');
+    expect(webRow.platform).toBe('web');
     expect(webRow.desktop_service_ref).toBeNull();
-    // One env lookup for the whole batch — not one per desktop case.
+    // One env lookup for the whole batch — NOT one per desktop case (two desktop cases ⇒ a
+    // per-case lookup would be 2 and fail here).
     expect(resolveEnv).toHaveBeenCalledTimes(1);
   });
 });
