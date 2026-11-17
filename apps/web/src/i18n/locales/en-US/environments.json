@@ -22,7 +22,9 @@
   "objTypes": {
     "db": "Database",
     "ssh": "SSH host",
-    "web": "Web service"
+    "web": "Web service",
+    "mobile": "Mobile",
+    "desktop": "Desktop"
   },
   "createdByWithName": "Created by {{name}}",
   "created": "Environment created",
@@ -32,6 +34,9 @@
   "objConfigSaved": "Configuration saved",
   "objAdded": "Object added",
   "objDeleted": "Object deleted",
+  "probeObj": "Probe windows",
+  "probeOk": "Connected · {{count}} window(s)",
+  "probeFailed": "Probe failed",
   "saving": "Saving...",
   "testing": "Testing...",
   "connecting": "Connecting...",
@@ -77,6 +82,19 @@
     "sshPassword": "SSH password",
     "sshPrivateKeyPem": "SSH private key (PEM)",
     "firstAddFill": "Fill in on first add",
-    "sshHelp": "This host backs the “run command” step: the command text is passed through as-is, a non-zero exit code fails the step, and stdout can be asserted on or saved into a variable."
+    "sshHelp": "This host backs the “run command” step: the command text is passed through as-is, a non-zero exit code fails the step, and stdout can be asserted on or saved into a variable.",
+    "objNameLabel": "Name",
+    "objNamePlaceholder": "e.g. iPhone 15, Test device A",
+    "mobileOsLabel": "OS",
+    "deviceRef": "Device ref",
+    "deviceRefPlaceholder": "e.g. iPhone 15, Pixel_7",
+    "remoteEndpoint": "Remote device machine address (optional)",
+    "remoteEndpointPlaceholder": "e.g. http://10.0.0.5:4310; leave blank to use the local simulator",
+    "desktopHost": "Desktop host",
+    "desktopPort": "Relay port",
+    "enabledLabel": "Enabled",
+    "token": "Access token",
+    "mobileHelp": "Mobile objects are bound by “mobile” cases; the name is the key referenced in the case.",
+    "desktopHelp": "Desktop objects are bound by “desktop” cases; the token is the Bearer credential for accessing the relay."
   }
 }

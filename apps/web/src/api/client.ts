@@ -148,7 +148,7 @@ export const api = {
       request<{ count: number }>(`/plans/batch-delete`, { method: 'POST', body: JSON.stringify({ planIds }) }),
     createGroup: (id: string, body: { name: string; environmentId?: string | null; failFast?: boolean }) =>
       request<PlanCaseGroup>(`/plans/${id}/groups`, { method: 'POST', body: JSON.stringify(body) }),
-    patchGroup: (id: string, groupId: string, body: Partial<{ name: string; environmentId: string | null; failFast: boolean; loginPrepare: { enabled: boolean; caseId: string | null; detectionUrl: string | null; successSelector: string | null; unauthorizedKeywords: string[] | null; datasetRowIndexes: number[] | null }; targetConfig: { deviceTargetId?: string; browserContext?: 'incognito' | 'persistent' } | null }>) =>
+    patchGroup: (id: string, groupId: string, body: Partial<{ name: string; environmentId: string | null; failFast: boolean; loginPrepare: { enabled: boolean; caseId: string | null; detectionUrl: string | null; successSelector: string | null; unauthorizedKeywords: string[] | null; datasetRowIndexes: number[] | null }; targetConfig: { mobileServiceRef?: string; browserContext?: 'incognito' | 'persistent' } | null }>) =>
       request<PlanCaseGroup>(`/plans/${id}/groups/${groupId}`, { method: 'PATCH', body: JSON.stringify(body) }),
     deleteGroup: (id: string, groupId: string) =>
       request<{ ok: boolean }>(`/plans/${id}/groups/${groupId}`, { method: 'DELETE' }),
@@ -300,7 +300,7 @@ export const api = {
       projectId: string,
       body: {
         name: string;
-        objects?: Array<{ objectType: 'db' | 'ssh' | 'web'; label?: string; payload: Record<string, unknown>; isDefault?: boolean }>;
+        objects?: Array<{ objectType: 'db' | 'ssh' | 'web' | 'mobile' | 'desktop'; label?: string; payload: Record<string, unknown>; isDefault?: boolean }>;
       },
     ) =>
       request<Environment>(`/projects/${projectId}/environments`, {
@@ -316,7 +316,7 @@ export const api = {
       ),
     createObject: (
       envId: string,
-      body: { objectType: 'db' | 'ssh' | 'web'; label?: string; payload: Record<string, unknown>; isDefault?: boolean },
+      body: { objectType: 'db' | 'ssh' | 'web' | 'mobile' | 'desktop'; label?: string; payload: Record<string, unknown>; isDefault?: boolean },
     ) =>
       request<EnvironmentObject>(`/environments/${envId}/objects`, {
         method: 'POST',
@@ -326,6 +326,10 @@ export const api = {
       request<EnvironmentObject>(`/environment-objects/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
     removeObject: (id: string) =>
       request<{ ok: boolean }>(`/environment-objects/${id}`, { method: 'DELETE' }),
+    /** Probe a desktop object through its relay: 200 + { ok:false, error } IS the connection failure (error is already user-facing Chinese). */
+    probeObject: (id: string) =>
+      request<{ ok: boolean; windows: Array<{ title: string; url: string }>; error?: string }>(
+        `/environment-objects/${id}/probe`, { method: 'POST' }),
     testDb: (body: { objectId?: string; dbType?: 'postgres' | 'mysql' | 'gauss100'; host: string; port?: number; dbName: string; user: string; password?: string }) =>
       request<{ ok: boolean; latencyMs?: number; error?: string }>('/environments/test-db', {
         method: 'POST',
@@ -996,11 +1000,12 @@ export interface Creator {
 export interface EnvironmentObject {
   id: string;
   environmentId: string;
-  objectType: 'db' | 'ssh' | 'web';
+  objectType: 'db' | 'ssh' | 'web' | 'mobile' | 'desktop';
   label: string;
   /** db: { host, port, dbName, user, password?, secret? }; ssh: { host, user, sshPort, authType, privateKey?, secret? };
-   *  web: { name?, scheme, host, port?, user?, loginUrl?, password?, secret? } (since 0041, web embeds the application login credential).
-   *  In responses secret is the '••••••••' mask; requests pass plaintext password/privateKey; leaving them empty does not overwrite the stored ciphertext. */
+   *  web: { name?, scheme, host, port?, user?, loginUrl?, password?, secret? } (since 0041, web embeds the application login credential);
+   *  mobile: { os, deviceRef, remoteEndpoint?, token? }; desktop: { host, port, enabled?, token? } — for both, the label is the reference key cases bind by.
+   *  In responses secret/token are masks; requests pass plaintext password/privateKey/token; leaving them empty does not overwrite the stored ciphertext. */
   payload: Record<string, unknown>;
   /** Flag added by the backend from the DB row: whether the original payload.secret exists; the frontend uses it to decide "credentials configured", without reverse-parsing the masked secret. */
   hasSecret: boolean;
@@ -1125,7 +1130,7 @@ export interface PlanCaseGroup {
   loginSuccessSelector: string | null;
   loginUnauthorizedKeywords: string[] | null;
   failFast: boolean;
-  targetConfig: { deviceTargetId?: string; browserContext?: 'incognito' | 'persistent' } | null;
+  targetConfig: { mobileServiceRef?: string; browserContext?: 'incognito' | 'persistent' } | null;
   cases: Array<{
     planCaseId: string; id: string; order: number; title: string; url: string | null;
     versionId: string | null; versionName: string | null; projectId: string | null; projectName: string | null;
@@ -1818,7 +1823,6 @@ export interface TestCaseDetail extends TestCase {
   platform?: 'web' | 'mobile' | 'desktop';
   mobileOs?: 'ios' | 'android' | null;
   deviceName?: string | null;
-  deviceTargetId?: string | null;
   /** Self-heal passed flag: passed and the AI self-heal succeeded after the aiTask cache diverged; always false for failed. */
   healed?: boolean;
   /** Start/end times of the actual execution phase (null on legacy reports). startedAt = the moment steps started running, on the same baseline as durationMs. */

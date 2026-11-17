@@ -1,0 +1,160 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+
+// Replace the api environments slice wholesale: only the 4 endpoints exercised here get fakes.
+const { envList, createObject, patchObject, probeObject, showToast } = vi.hoisted(() => ({
+  envList: vi.fn(),
+  createObject: vi.fn(),
+  patchObject: vi.fn(),
+  probeObject: vi.fn(),
+  showToast: vi.fn(),
+}));
+vi.mock('../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../api/client')>();
+  return {
+    ...actual,
+    api: {
+      ...actual.api,
+      environments: { ...actual.api.environments, list: envList, createObject, patchObject, probeObject },
+    },
+  };
+});
+
+// Toasts render through the sonner Toaster (mounted in App.tsx, absent here); capture the store's showToast instead.
+// Every consumer in this page's tree only selects s.showToast, so a selector-shaped stub is enough.
+vi.mock('../stores/ui', () => ({
+  useUIStore: (selector: (s: { showToast: typeof showToast }) => unknown) => selector({ showToast }),
+}));
+
+import EnvironmentsPage from './EnvironmentsPage';
+import '../i18n';
+
+const mobileObject = {
+  id: 'mb-1',
+  environmentId: 'env-1',
+  objectType: 'mobile',
+  label: 'Pixel 7',
+  payload: { os: 'android', deviceRef: 'Pixel_7', remoteEndpoint: 'http://10.0.0.5:4310' },
+  hasSecret: true,
+  isDefault: false,
+  createdAt: '',
+  updatedAt: '',
+};
+
+const desktopObject = {
+  id: 'dt-1',
+  environmentId: 'env-1',
+  objectType: 'desktop',
+  label: 'win-node',
+  payload: { host: '192.168.30.50', port: 4311, enabled: true },
+  hasSecret: false,
+  isDefault: true,
+  createdAt: '',
+  updatedAt: '',
+};
+
+const emptyEnv = {
+  id: 'env-1',
+  projectId: 'p1',
+  name: '开发环境',
+  isDefault: true,
+  objects: [],
+  createdAt: '',
+  updatedAt: '',
+};
+
+function renderEnvironments(objects: unknown[] = []) {
+  envList.mockResolvedValue([{ ...emptyEnv, objects }]);
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={['/p/p1/environments']}>
+        <Routes>
+          <Route path="/p/:projectId/environments" element={<EnvironmentsPage />} />
+        </Routes>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+describe('EnvironmentsPage mobile/desktop 环境对象', () => {
+  beforeEach(() => {
+    envList.mockReset();
+    createObject.mockReset();
+    patchObject.mockReset();
+    probeObject.mockReset();
+    showToast.mockReset();
+    createObject.mockResolvedValue({ ...mobileObject, id: 'new-1' });
+  });
+
+  it('mobile 表单：系统分段 + 设备标识/令牌字段，保存带 objectType/payload/label', async () => {
+    renderEnvironments();
+    // Wait for the query to render (envList being called alone doesn't mean the list markup exists yet)
+    fireEvent.click((await screen.findByRole('button', { name: '移动端' })));
+    await waitFor(() => expect(screen.getByText('设备标识')).toBeTruthy());
+    // Radix single-type ToggleGroup items expose role="radio" with aria-checked
+    expect(screen.getByRole('radio', { name: 'iOS' })).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: 'Android' }));
+    expect(screen.getByPlaceholderText('如：iPhone 15、Pixel_7')).toBeTruthy();
+    expect(screen.getByPlaceholderText('留空表示不设置')).toBeTruthy();
+
+    fireEvent.change(screen.getByPlaceholderText('如：iPhone 15、测试机 A'), { target: { value: 'Pixel 7' } });
+    fireEvent.change(screen.getByPlaceholderText('如：iPhone 15、Pixel_7'), { target: { value: 'Pixel_7' } });
+    fireEvent.change(screen.getByPlaceholderText('留空表示不设置'), { target: { value: 'tok-1' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加' }));
+
+    await waitFor(() => expect(createObject).toHaveBeenCalled());
+    expect(createObject).toHaveBeenCalledWith('env-1', {
+      objectType: 'mobile',
+      label: 'Pixel 7',
+      payload: { os: 'android', deviceRef: 'Pixel_7', token: 'tok-1' },
+      isDefault: true,
+    });
+  });
+
+  it('desktop 表单：主机/端口/启用/令牌字段，端口按数字发送', async () => {
+    renderEnvironments();
+    fireEvent.click((await screen.findByRole('button', { name: '桌面端' })));
+    await waitFor(() => expect(screen.getByText('桌面主机')).toBeTruthy());
+    const enabled = screen.getByRole('checkbox', { name: '启用' }) as HTMLInputElement;
+    expect(enabled.checked).toBe(true);
+
+    fireEvent.change(screen.getByPlaceholderText('192.168.30.50'), { target: { value: '10.0.0.9' } });
+    fireEvent.change(screen.getByPlaceholderText('4311'), { target: { value: '4311' } });
+    fireEvent.change(screen.getByPlaceholderText('留空表示不设置'), { target: { value: 'relay-tk' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加' }));
+
+    await waitFor(() => expect(createObject).toHaveBeenCalled());
+    expect(createObject).toHaveBeenCalledWith('env-1', {
+      objectType: 'desktop',
+      label: undefined,
+      payload: { host: '10.0.0.9', port: 4311, enabled: true, token: 'relay-tk' },
+      isDefault: true,
+    });
+  });
+
+  it('列表：mobile/desktop 行渲染各自摘要，仅 desktop 行有探测按钮', async () => {
+    renderEnvironments([mobileObject, desktopObject]);
+    await waitFor(() => expect(envList).toHaveBeenCalled());
+
+    await waitFor(() => expect(screen.getByText('移动端 · Pixel 7')).toBeTruthy());
+    expect(screen.getByText('桌面端 · win-node')).toBeTruthy();
+    expect(screen.getByText('Pixel_7 · http://10.0.0.5:4310')).toBeTruthy();
+    expect(screen.getByText('192.168.30.50:4311')).toBeTruthy();
+
+    const probeButtons = screen.getAllByRole('button', { name: '探测窗口' });
+    expect(probeButtons).toHaveLength(1);
+  });
+
+  it('探测失败：调用 probeObject，ok:false 把错误文案抛给 toast', async () => {
+    probeObject.mockResolvedValue({ ok: false, windows: [], error: '中继连接失败' });
+    renderEnvironments([mobileObject, desktopObject]);
+    await waitFor(() => expect(screen.getByText('桌面端 · win-node')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: '探测窗口' }));
+    await waitFor(() => expect(probeObject).toHaveBeenCalledWith('dt-1'));
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith('中继连接失败', 'error'));
+  });
+});

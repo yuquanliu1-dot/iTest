@@ -30,7 +30,7 @@ interface EnvFormState {
 }
 const EMPTY_ENV_FORM: EnvFormState = { open: false, mode: 'create', id: null, name: '' };
 
-type ObjType = 'db' | 'ssh' | 'web';
+type ObjType = 'db' | 'ssh' | 'web' | 'mobile' | 'desktop';
 interface ObjFormState {
   open: boolean;
   envId: string;
@@ -52,6 +52,16 @@ interface ObjFormState {
   /** web service: payload.name (optional, empty means the default service) + scheme + host + port (reuses the host/port fields). */
   webName: string;
   webScheme: 'http' | 'https';
+  /** mobile / desktop: the object label is the reference key used by cases. */
+  label: string;
+  mobileOs: 'ios' | 'android';
+  deviceRef: string;
+  remoteEndpoint: string;
+  desktopHost: string;
+  desktopPort: string;
+  desktopEnabled: boolean;
+  /** plaintext token for mobile / desktop; empty on edit keeps the stored ciphertext. */
+  token: string;
 }
 const EMPTY_OBJ_FORM: ObjFormState = {
   open: false, envId: '', envName: '', objectType: 'db', object: null,
@@ -59,7 +69,12 @@ const EMPTY_OBJ_FORM: ObjFormState = {
   host: '', port: '', dbName: '', user: '', password: '', sshPort: '22', filePath: '', privateKey: '',
   loginUrl: '',
   webName: '', webScheme: 'http',
+  label: '', mobileOs: 'ios', deviceRef: '', remoteEndpoint: '',
+  desktopHost: '', desktopPort: '', desktopEnabled: true, token: '',
 };
+
+/** Object type → icon name in the shared Icon registry (row rendering + add-object buttons). */
+const OBJ_TYPE_ICON: Record<ObjType, string> = { db: 'database', ssh: 'terminal', web: 'globe', mobile: 'tablet', desktop: 'monitor' };
 
 /** db form → connection params: save payload and "test connection" share the same mapping. An empty password is not sent (backend keeps the old ciphertext). */
 function dbFormConn(f: ObjFormState) {
@@ -103,6 +118,22 @@ function buildObjectPayload(f: ObjFormState): Record<string, unknown> {
       ...(f.password ? { password: f.password } : {}),
     };
   }
+  if (f.objectType === 'mobile') {
+    return {
+      os: f.mobileOs,
+      deviceRef: f.deviceRef.trim(),
+      ...(f.remoteEndpoint.trim() ? { remoteEndpoint: f.remoteEndpoint.trim() } : {}),
+      ...(f.token ? { token: f.token } : {}),
+    };
+  }
+  if (f.objectType === 'desktop') {
+    return {
+      host: f.desktopHost.trim(),
+      port: Number(f.desktopPort),
+      enabled: f.desktopEnabled,
+      ...(f.token ? { token: f.token } : {}),
+    };
+  }
   return {
     ...sshFormConn(f),
     // Legacy log file path (no input anymore): preserved as-is so editing an unrelated field doesn't break a legacy observeLog case
@@ -117,6 +148,12 @@ function objectSummary(o: EnvironmentObject): string {
   }
   if (o.objectType === 'web') {
     return [p.user ? `${p.user}@` : null, `${p.scheme}://${p.host}`, p.port != null ? String(p.port) : null].filter(Boolean).join(':');
+  }
+  if (o.objectType === 'mobile') {
+    return [p.deviceRef, p.remoteEndpoint].filter(Boolean).join(' · ');
+  }
+  if (o.objectType === 'desktop') {
+    return [p.host, p.port].filter(Boolean).join(':');
   }
   return [p.host, p.user].filter(Boolean).join(' · ');
 }
@@ -194,11 +231,13 @@ export default function EnvironmentsPage() {
   const saveObj = useMutation({
     mutationFn: () => {
       const payload = buildObjectPayload(objForm);
-      if (objForm.object) return api.environments.patchObject(objForm.object.id, { payload });
+      if (objForm.object) return api.environments.patchObject(objForm.object.id, { label: objForm.label.trim(), payload });
       const env = envsQ.data?.find((e) => e.id === objForm.envId);
       const typeHasDefault = env?.objects.some((o) => o.objectType === objForm.objectType && o.isDefault) ?? false;
       return api.environments.createObject(objForm.envId, {
         objectType: objForm.objectType,
+        // The label is the reference key cases bind by — it must persist even when the user leaves it empty on a db/ssh legacy flow
+        label: objForm.label.trim() || undefined,
         payload,
         isDefault: !typeHasDefault,
       });
@@ -216,6 +255,16 @@ export default function EnvironmentsPage() {
     onSuccess: () => {
       toast(t('environments:objDeleted'), 'success');
       invalidate();
+    },
+    onError: (e: Error) => toast(localizeApiError(e), 'error'),
+  });
+
+  // Desktop probe: asks the relay for its window list; 200 + ok:false IS the failure convention (the error text is already user-facing)
+  const probeObj = useMutation({
+    mutationFn: (id: string) => api.environments.probeObject(id),
+    onSuccess: (r) => {
+      if (r.ok) toast(t('environments:probeOk', { count: r.windows.length }), 'success');
+      else toast(r.error || t('environments:probeFailed'), 'error');
     },
     onError: (e: Error) => toast(localizeApiError(e), 'error'),
   });
@@ -256,6 +305,15 @@ export default function EnvironmentsPage() {
       loginUrl: String(p.loginUrl ?? ''),
       webName: String(p.name ?? ''),
       webScheme: p.scheme === 'https' ? 'https' : 'http',
+      // mobile / desktop read-back: the label is the reference key; the token is never echoed back (empty keeps the stored ciphertext)
+      label: object?.label ?? '',
+      mobileOs: p.os === 'android' ? 'android' : 'ios',
+      deviceRef: String(p.deviceRef ?? ''),
+      remoteEndpoint: String(p.remoteEndpoint ?? ''),
+      desktopHost: String(p.host ?? ''),
+      desktopPort: p.port != null ? String(p.port) : '',
+      desktopEnabled: p.enabled !== false,
+      token: '',
     });
   };
 
@@ -351,12 +409,12 @@ export default function EnvironmentsPage() {
                       style={{ borderColor: 'var(--muted)' }}
                     >
                       <Icon
-                        name={o.objectType === 'db' ? 'database' : o.objectType === 'web' ? 'globe' : 'terminal'}
+                        name={OBJ_TYPE_ICON[o.objectType]}
                         size={12}
                         style={{ color: 'var(--muted-foreground)', flexShrink: 0 }}
                       />
                       <span className="text-[12px] font-medium" style={{ color: 'var(--muted-foreground)' }}>
-                        {o.objectType === 'db' ? t('environments:objTypes.db') : o.objectType === 'web' ? t('environments:objTypes.web') : t('environments:objTypes.ssh')}
+                        {t(`environments:objTypes.${o.objectType}`)}
                         {o.label ? ` · ${o.label}` : ''}
                       </span>
                       {o.isDefault && (
@@ -395,12 +453,20 @@ export default function EnvironmentsPage() {
                       )}
                       <div className="flex-1" />
                       <div className="flex items-center gap-1">
+                        {o.objectType === 'desktop' && (
+                          <IconButton
+                            icon="plug"
+                            title={t('environments:probeObj')}
+                            onClick={() => probeObj.mutate(o.id)}
+                            disabled={probeObj.isPending}
+                          />
+                        )}
                         <IconButton icon="pencil" title={t('environments:editObj')} onClick={() => openObjForm(env, o.objectType, o)} />
                         <IconButton
                           icon="trash"
                           title={t('environments:deleteObj')}
                           tone="destructive"
-                          onClick={() => setConfirmObj({ id: o.id, label: `${o.objectType === 'db' ? t('environments:objTypes.db') : o.objectType === 'web' ? t('environments:objTypes.web') : t('environments:objTypes.ssh')}${o.label ? ` · ${o.label}` : ''}` })}
+                          onClick={() => setConfirmObj({ id: o.id, label: `${t(`environments:objTypes.${o.objectType}`)}${o.label ? ` · ${o.label}` : ''}` })}
                         />
                       </div>
                     </div>
@@ -433,6 +499,24 @@ export default function EnvironmentsPage() {
                       <Icon name="globe" size={12} />
                       {t('environments:objTypes.web')}
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => openObjForm(env, 'mobile', null)}
+                      className="flex items-center gap-1.5 text-[12px]"
+                      style={{ background: 'transparent', border: 'none', color: 'var(--primary)', cursor: 'pointer', padding: 0 }}
+                    >
+                      <Icon name="tablet" size={12} />
+                      {t('environments:objTypes.mobile')}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openObjForm(env, 'desktop', null)}
+                      className="flex items-center gap-1.5 text-[12px]"
+                      style={{ background: 'transparent', border: 'none', color: 'var(--primary)', cursor: 'pointer', padding: 0 }}
+                    >
+                      <Icon name="monitor" size={12} />
+                      {t('environments:objTypes.desktop')}
+                    </button>
                   </div>
                 </div>
               </div>
@@ -464,12 +548,12 @@ export default function EnvironmentsPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Object (DB / SSH host / web) edit dialog */}
+      {/* Object (DB / SSH host / web / mobile / desktop) edit dialog */}
       <Dialog open={objForm.open} onOpenChange={(open) => setObjForm((f) => ({ ...f, open }))}>
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {t(objForm.object ? 'environments:form.modeEdit' : 'environments:form.modeAdd')}{objForm.objectType === 'db' ? ` ${t('environments:objTypes.db')}` : objForm.objectType === 'web' ? ` ${t('environments:objTypes.web')}` : ` ${t('environments:objTypes.ssh')}`} · {objForm.envName}
+              {t(objForm.object ? 'environments:form.modeEdit' : 'environments:form.modeAdd')} {t(`environments:objTypes.${objForm.objectType}`)} · {objForm.envName}
             </DialogTitle>
           </DialogHeader>
           <div className="flex-1 min-h-0 px-5 py-4 overflow-y-auto flex flex-col gap-3">
@@ -559,6 +643,87 @@ export default function EnvironmentsPage() {
                 />
                 <p className="text-[11px] m-0" style={{ color: 'var(--muted-foreground)' }}>
                   {t('environments:form.loginHelp')}
+                </p>
+              </>
+            ) : objForm.objectType === 'mobile' ? (
+              <>
+                <Input
+                  label={t('environments:form.objNameLabel')}
+                  value={objForm.label}
+                  onChange={(e) => setObjForm((f) => ({ ...f, label: e.target.value }))}
+                  placeholder={t('environments:form.objNamePlaceholder')}
+                />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <label style={{ fontSize: 12, fontWeight: 500, color: 'var(--muted-foreground)' }}>{t('environments:form.mobileOsLabel')}</label>
+                  <Segmented
+                    value={objForm.mobileOs}
+                    onChange={(v) => setObjForm((f) => ({ ...f, mobileOs: v }))}
+                    options={[
+                      { value: 'ios', label: 'iOS' },
+                      { value: 'android', label: 'Android' },
+                    ]}
+                  />
+                </div>
+                <Input
+                  label={t('environments:form.deviceRef')}
+                  value={objForm.deviceRef}
+                  onChange={(e) => setObjForm((f) => ({ ...f, deviceRef: e.target.value }))}
+                  placeholder={t('environments:form.deviceRefPlaceholder')}
+                />
+                <Input
+                  label={t('environments:form.remoteEndpoint')}
+                  value={objForm.remoteEndpoint}
+                  onChange={(e) => setObjForm((f) => ({ ...f, remoteEndpoint: e.target.value }))}
+                  placeholder={t('environments:form.remoteEndpointPlaceholder')}
+                />
+                <Input
+                  label={t('environments:form.token')}
+                  type="password"
+                  value={objForm.token}
+                  onChange={(e) => setObjForm((f) => ({ ...f, token: e.target.value }))}
+                  placeholder={objForm.object ? t('environments:form.leaveBlankModify') : t('environments:form.leaveBlankUnset')}
+                />
+                <p className="text-[11px] m-0" style={{ color: 'var(--muted-foreground)' }}>
+                  {t('environments:form.mobileHelp')}
+                </p>
+              </>
+            ) : objForm.objectType === 'desktop' ? (
+              <>
+                <Input
+                  label={t('environments:form.objNameLabel')}
+                  value={objForm.label}
+                  onChange={(e) => setObjForm((f) => ({ ...f, label: e.target.value }))}
+                  placeholder={t('environments:form.objNamePlaceholder')}
+                />
+                <Input
+                  label={t('environments:form.desktopHost')}
+                  value={objForm.desktopHost}
+                  onChange={(e) => setObjForm((f) => ({ ...f, desktopHost: e.target.value }))}
+                  placeholder="192.168.30.50"
+                />
+                <Input
+                  label={t('environments:form.desktopPort')}
+                  value={objForm.desktopPort}
+                  onChange={(e) => setObjForm((f) => ({ ...f, desktopPort: e.target.value }))}
+                  placeholder="4311"
+                />
+                <label className="flex items-center gap-2 text-[13px] cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={objForm.desktopEnabled}
+                    onChange={(e) => setObjForm((f) => ({ ...f, desktopEnabled: e.target.checked }))}
+                  />
+                  {t('environments:form.enabledLabel')}
+                </label>
+                <Input
+                  label={t('environments:form.token')}
+                  type="password"
+                  value={objForm.token}
+                  onChange={(e) => setObjForm((f) => ({ ...f, token: e.target.value }))}
+                  placeholder={objForm.object ? t('environments:form.leaveBlankModify') : t('environments:form.leaveBlankUnset')}
+                />
+                <p className="text-[11px] m-0" style={{ color: 'var(--muted-foreground)' }}>
+                  {t('environments:form.desktopHelp')}
                 </p>
               </>
             ) : (

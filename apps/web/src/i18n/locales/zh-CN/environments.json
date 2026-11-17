@@ -22,7 +22,9 @@
   "objTypes": {
     "db": "数据库",
     "ssh": "SSH 主机",
-    "web": "Web 服务"
+    "web": "Web 服务",
+    "mobile": "移动端",
+    "desktop": "桌面端"
   },
   "createdByWithName": "创建人 {{name}}",
   "created": "环境已创建",
@@ -32,6 +34,9 @@
   "objConfigSaved": "配置已保存",
   "objAdded": "对象已添加",
   "objDeleted": "对象已删除",
+  "probeObj": "探测窗口",
+  "probeOk": "连接成功 · {{count}} 个窗口",
+  "probeFailed": "探测失败",
   "saving": "保存中...",
   "testing": "测试中...",
   "connecting": "正在连接...",
@@ -77,6 +82,19 @@
     "sshPassword": "SSH 密码",
     "sshPrivateKeyPem": "SSH 私钥（PEM）",
     "firstAddFill": "首次添加时填写",
-    "sshHelp": "该主机用于「命令执行」步骤：命令原文透传执行，退出码非 0 即该步失败，stdout 可做关键字断言或存成变量。"
+    "sshHelp": "该主机用于「命令执行」步骤：命令原文透传执行，退出码非 0 即该步失败，stdout 可做关键字断言或存成变量。",
+    "objNameLabel": "名称",
+    "objNamePlaceholder": "如：iPhone 15、测试机 A",
+    "mobileOsLabel": "系统",
+    "deviceRef": "设备标识",
+    "deviceRefPlaceholder": "如：iPhone 15、Pixel_7",
+    "remoteEndpoint": "远程设备机地址（可选）",
+    "remoteEndpointPlaceholder": "如：http://10.0.0.5:4310，留空则用本机模拟器",
+    "desktopHost": "桌面主机",
+    "desktopPort": "中继端口",
+    "enabledLabel": "启用",
+    "token": "访问令牌",
+    "mobileHelp": "移动端对象供「移动端」用例绑定；名称即用例里引用的键。",
+    "desktopHelp": "桌面端对象供「桌面端」用例绑定；令牌是访问中继的 Bearer 凭据。"
   }
 }

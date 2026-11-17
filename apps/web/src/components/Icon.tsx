@@ -42,6 +42,7 @@ import Tablet from '@carbon/icons-react/es/Tablet';
 import Chat from '@carbon/icons-react/es/Chat';
 import Asleep from '@carbon/icons-react/es/Asleep';
 import Light from '@carbon/icons-react/es/Light';
+import Laptop from '@carbon/icons-react/es/Laptop';
 import OverflowMenuHorizontal from '@carbon/icons-react/es/OverflowMenuHorizontal';
 import SidePanelOpen from '@carbon/icons-react/es/SidePanelOpen';
 import Pause from '@carbon/icons-react/es/Pause';
@@ -118,6 +119,7 @@ const iconMap: Record<string, CarbonIconType> = {
   message: Chat,
   minimize: Minimize,
   mobile: Mobile,
+  monitor: Laptop,
   tablet: Tablet,
   moon: Asleep,
   moreHorizontal: OverflowMenuHorizontal,
