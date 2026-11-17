@@ -193,6 +193,7 @@
   "desktopNodeHint": "Desktop objects are configured under Project → Environments; the case runs through the relay on that machine to reach the Electron app, which keeps running between runs.",
   "desktopNoNodesHint": "No desktop object available",
   "desktopNoNodesAction": "→ Add one in Environments",
+  "desktopNoNodesInEnvHint": "The bound environment has no desktop object; \"{{env}}\" does — select it as Default environment and save.",
   "mobileUnbound": "No mobile object bound",
   "mobileRecording": "Mobile recording",
   "recordMobile": "Record Mobile",

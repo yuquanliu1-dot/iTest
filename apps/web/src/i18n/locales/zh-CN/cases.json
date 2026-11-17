@@ -182,6 +182,7 @@
   "desktopNodeHint": "桌面端对象在「项目 → 环境」里添加；用例通过该机器上的中继连接 Electron 应用执行，应用保持运行不被关闭。",
   "desktopNoNodesHint": "没有可用的桌面端对象",
   "desktopNoNodesAction": "→ 去环境里添加",
+  "desktopNoNodesInEnvHint": "当前环境里没有桌面端对象；「{{env}}」里有，先在「默认环境」里选中它并保存。",
   "mobileUnbound": "未绑定移动端",
   "mobileRecording": "移动录制",
   "recordMobile": "录制 Mobile",

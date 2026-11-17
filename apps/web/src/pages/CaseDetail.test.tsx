@@ -171,3 +171,38 @@ describe('CaseDetail 数据集行选择', () => {
     });
   });
 });
+
+describe('CaseDetail 桌面端对象缺失提示', () => {
+  beforeEach(() => {
+    caseGet.mockReset();
+    casePatch.mockReset();
+    datasetList.mockReset();
+    projectGroups.mockReset();
+    tagList.mockReset();
+    envList.mockReset();
+    datasetList.mockResolvedValue([]);
+    projectGroups.mockResolvedValue([{ id: 'g1', name: '分组' }]);
+    tagList.mockResolvedValue([]);
+  });
+
+  it('项目里别的环境有桌面端对象、用例未绑定环境 → 提示去选默认环境，不给「去环境里添加」', async () => {
+    caseGet.mockResolvedValue({ ...caseDetail, platform: 'desktop', desktopServiceRef: null, defaultEnvId: null });
+    envList.mockResolvedValue([
+      { id: 'e1', name: 'E2E登录环境', isDefault: false, objects: [{ objectType: 'desktop', label: 'Tester', payload: {} }] },
+      { id: 'e2', name: '空环境', isDefault: false, objects: [] },
+    ]);
+    renderCase();
+    await waitFor(() => expect(screen.getByText(/「E2E登录环境」里有/)).toBeTruthy());
+    expect(screen.queryByText('→ 去环境里添加')).toBeNull();
+  });
+
+  it('项目里没有任何桌面端对象 → 保留原提示 + 去环境里添加', async () => {
+    caseGet.mockResolvedValue({ ...caseDetail, platform: 'desktop', desktopServiceRef: null, defaultEnvId: null });
+    envList.mockResolvedValue([
+      { id: 'e2', name: '空环境', isDefault: false, objects: [] },
+    ]);
+    renderCase();
+    await waitFor(() => expect(screen.getByText('没有可用的桌面端对象')).toBeTruthy());
+    expect(screen.getByText('→ 去环境里添加')).toBeTruthy();
+  });
+});

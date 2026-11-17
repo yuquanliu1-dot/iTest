@@ -357,6 +357,13 @@ export default function CaseDetail() {
     if (!env) return [];
     return env.objects.filter((o) => o.objectType === 'desktop').map((o) => o.label);
   }, [environments, caseEnvId]);
+  // Empty desktopOptions has two very different causes: the bound environment carries no desktop object
+  // (go add one), or no environment is bound at all while some environment does carry one (pick that
+  // environment in 默认环境). Telling them apart matters — the second case looks like "the object vanished".
+  const envWithDesktop = useMemo(
+    () => (environments ?? []).find((e) => e.objects.some((o) => o.objectType === 'desktop')) ?? null,
+    [environments],
+  );
 
   const { data: datasetList } = useQuery({
     queryKey: ['datasets', projectId],
@@ -1465,16 +1472,23 @@ export default function CaseDetail() {
                   {desktopOptions.length === 0 && (
                     <>
                       <p className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
-                        {t('cases:desktopNoNodesHint')}
+                        {/* Two causes, two messages: a desktop object exists elsewhere in the project but not in
+                            the case's environment (pick that environment — 「去环境里添加」 would be misleading),
+                            or no environment carries one at all (go add it). */}
+                        {envWithDesktop
+                          ? t('cases:desktopNoNodesInEnvHint', { env: envWithDesktop.name })
+                          : t('cases:desktopNoNodesHint')}
                       </p>
-                      <button
-                        type="button"
-                        className="text-[11px] text-left mt-1 cursor-pointer"
-                        style={{ color: 'var(--info)' }}
-                        onClick={() => navigate(projectId ? `/p/${projectId}/environments` : '/')}
-                      >
-                        {t('cases:desktopNoNodesAction')}
-                      </button>
+                      {!envWithDesktop && (
+                        <button
+                          type="button"
+                          className="text-[11px] text-left mt-1 cursor-pointer"
+                          style={{ color: 'var(--info)' }}
+                          onClick={() => navigate(projectId ? `/p/${projectId}/environments` : '/')}
+                        >
+                          {t('cases:desktopNoNodesAction')}
+                        </button>
+                      )}
                     </>
                   )}
                   <p className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
