@@ -18,7 +18,9 @@ const { connectOverCDPMock, realConnectOverCDP } = vi.hoisted(() => ({
 
 vi.mock('playwright-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('playwright-core')>();
-  realConnectOverCDP.impl = actual.chromium.connectOverCDP;
+  // Bind the receiver: playwright's connectOverCDP is a method that reads `this.name()` first, so an
+  // unbound delegate would reject with a TypeError instead of ever reaching the network layer.
+  realConnectOverCDP.impl = actual.chromium.connectOverCDP.bind(actual.chromium);
   // Override on top of the real chromium object (prototype preserved): a plain spread would drop
   // prototype methods (launch, launchPersistentContext, …) and turn them into undefined.
   return { ...actual, chromium: Object.assign(Object.create(actual.chromium), { connectOverCDP: connectOverCDPMock }) };
@@ -119,7 +121,9 @@ describe('POST /environment-objects/:id/probe', () => {
     expect(r.body.ok).toBe(false);
     expect(r.body.windows).toEqual([]);
     expect(typeof r.body.error).toBe('string');
-    expect(r.body.error.length).toBeGreaterThan(0);
+    // Matching the refusal text is what proves the REAL client reached the network layer; a binding
+    // or typing bug in the delegate would surface as a TypeError instead.
+    expect(r.body.error).toMatch(/ECONNREFUSED/i);
   });
 
   it('probing an unknown object id → 404 not_found', async () => {
