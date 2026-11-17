@@ -718,7 +718,12 @@ export default function EnvironmentsPage() {
                   <Input
                     label={t('environments:form.remoteEndpoint')}
                     value={objForm.remoteEndpoint}
-                    onChange={(e) => setObjForm((f) => ({ ...f, remoteEndpoint: e.target.value }))}
+                    onChange={(e) => {
+                      // Any endpoint edit invalidates the previous result — clear it so a stale
+                      // success/error never contradicts the endpoint currently in the form.
+                      testMobileForm.reset();
+                      setObjForm((f) => ({ ...f, remoteEndpoint: e.target.value }));
+                    }}
                     placeholder={t('environments:form.remoteEndpointPlaceholder')}
                   />
                   <p className="text-[11px] m-0" style={{ color: 'var(--muted-foreground)' }}>ⓘ {t('environments:form.endpointHint')}</p>
@@ -882,7 +887,7 @@ export default function EnvironmentsPage() {
                 )}
                 {testMobileForm.isSuccess && !testMobileForm.data.ok && (
                   <span className="flex min-w-0 flex-col text-[12px]" style={{ color: 'var(--destructive)' }}>
-                    <span className="break-words">{testMobileForm.data.error || t('environments:probeFailed')}</span>
+                    <span className="break-words">{testMobileForm.data.error || t('common:testConnectionFailed')}</span>
                     {(() => {
                       const hintKey = probeFailureHint(testMobileForm.data.error ?? '');
                       return hintKey ? <span className="break-words">{t(`environments:${hintKey}`)}</span> : null;

@@ -212,9 +212,13 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
     fireEvent.click((await screen.findByRole('button', { name: '桌面端' })));
     await waitFor(() => expect(screen.getByText('桌面主机')).toBeTruthy());
     fireEvent.change(screen.getByPlaceholderText('192.168.30.50'), { target: { value: '10.0.0.9' } });
+    // The generated token must reach the request — the relay rejects a probe without it.
+    fireEvent.click(screen.getByRole('button', { name: '生成' }));
+    const tokenInput = screen.getByPlaceholderText('点「生成」，生成后立即复制下方命令') as HTMLInputElement;
+    expect(tokenInput.value).toMatch(/^[0-9a-f]{48}$/);
     fireEvent.click(screen.getByRole('button', { name: '探测窗口' }));
 
-    await waitFor(() => expect(probeDesktop).toHaveBeenCalledWith({ objectId: undefined, host: '10.0.0.9', port: 9444 }));
+    await waitFor(() => expect(probeDesktop).toHaveBeenCalledWith({ objectId: undefined, host: '10.0.0.9', port: 9444, token: tokenInput.value }));
     await waitFor(() => expect(screen.getByText(/ECONNREFUSED/)).toBeTruthy());
     expect(screen.getByText(/中继\/代理没启动/)).toBeTruthy();
   });
@@ -271,8 +275,13 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
     fireEvent.change(screen.getByPlaceholderText('如：http://10.0.0.5:4310，留空则用本机模拟器'), { target: { value: 'http://10.0.0.5:4310' } });
     expect((screen.getByRole('button', { name: '测试连接' }) as HTMLButtonElement).disabled).toBe(false);
 
+    // The generated token must reach the request — the proxy rejects a non-loopback endpoint without it.
+    fireEvent.click(screen.getByRole('button', { name: '生成' }));
+    const tokenInput = screen.getByPlaceholderText('点「生成」，生成后立即复制下方命令') as HTMLInputElement;
+    expect(tokenInput.value).toMatch(/^[0-9a-f]{64}$/);
+
     fireEvent.click(screen.getByRole('button', { name: '测试连接' }));
-    await waitFor(() => expect(testMobile).toHaveBeenCalledWith({ endpoint: 'http://10.0.0.5:4310' }));
+    await waitFor(() => expect(testMobile).toHaveBeenCalledWith({ objectId: undefined, endpoint: 'http://10.0.0.5:4310', token: tokenInput.value }));
     await waitFor(() => expect(screen.getByText('连接成功 · 34ms')).toBeTruthy());
   });
 
