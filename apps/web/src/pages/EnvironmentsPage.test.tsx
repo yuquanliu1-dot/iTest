@@ -226,6 +226,26 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
     expect(screen.getByText(/RELAY_PORT=5555/)).toBeTruthy();
   });
 
+  it('desktop 弹窗：OS 切到 Windows 后命令变 cmd 多行 set 写法，切回恢复单行', async () => {
+    renderEnvironments();
+    fireEvent.click((await screen.findByRole('button', { name: '桌面端' })));
+    await waitFor(() => expect(screen.getByText('桌面主机')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '生成' }));
+    const tokenInput = screen.getByPlaceholderText('点「生成」，生成后立即复制下方命令') as HTMLInputElement;
+    expect(tokenInput.value).toMatch(/^[0-9a-f]{48}$/);
+
+    // Radix single-type ToggleGroup items expose role="radio" (same as the OS segment above)
+    fireEvent.click(screen.getByRole('radio', { name: 'Windows (cmd)' }));
+    // jsdom collapses the multi-line block to spaces — assert the distinctive cmd.exe fragments
+    expect(screen.getByText(new RegExp(`set RELAY_TOKEN=${tokenInput.value}`))).toBeTruthy();
+    expect(screen.getByText(/set RELAY_PORT=9444/)).toBeTruthy();
+    expect(screen.getByText(/set CDP_PORT=9333/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('radio', { name: 'macOS / Linux' }));
+    expect(screen.getByText(new RegExp(`RELAY_TOKEN=${tokenInput.value} RELAY_PORT=9444`))).toBeTruthy();
+    expect(screen.queryByText(/set RELAY_TOKEN=/)).toBeNull();
+  });
+
   it('desktop 弹窗探测：失败行内显示原始错误 + 下一步提示', async () => {
     probeDesktop.mockResolvedValue({ ok: false, windows: [], error: 'connect ECONNREFUSED 10.0.0.9:9444' });
     renderEnvironments();

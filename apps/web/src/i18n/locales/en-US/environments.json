@@ -129,6 +129,8 @@
     "editTokenKeepHint": "Leave blank to keep the stored token; regenerate for a complete command — saving will replace the stored token",
     "tokenCommandPlaceholder": "<generate a token first>",
     "generate": "Generate",
+    "osUnix": "macOS / Linux",
+    "osWin": "Windows (cmd)",
     "copy": "Copy",
     "copied": "Copied",
     "downloadRelay": "Download relay.mjs",

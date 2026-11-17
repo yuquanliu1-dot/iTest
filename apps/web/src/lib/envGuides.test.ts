@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { randomHex, relayCommand, proxyCommand, probeFailureHint, DESKTOP_DEBUG_CMD } from './envGuides';
+import { randomHex, relayCommand, relayCommandWin, proxyCommand, probeFailureHint, DESKTOP_DEBUG_CMD } from './envGuides';
 import { readFileSync } from 'node:fs';
 import path from 'node:path';
 
@@ -30,6 +30,22 @@ describe('proxyCommand', () => {
   });
   it('empty token keeps the localized placeholder', () => {
     expect(proxyCommand('', '<先生成令牌>')).toBe('agent-device proxy --host 0.0.0.0 --port 4310 --daemon-auth-token <先生成令牌>');
+  });
+});
+
+describe('relayCommandWin', () => {
+  it('emits per-line set commands for cmd.exe (no VAR=value prefix syntax there)', () => {
+    expect(relayCommandWin('5555', 'tok', '<先生成令牌>')).toBe(
+      'set RELAY_TOKEN=tok\nset RELAY_PORT=5555\nset CDP_PORT=9333\nnode relay.mjs',
+    );
+  });
+  it('empty port falls back to 9444; empty token keeps the localized placeholder', () => {
+    expect(relayCommandWin('', '', '<先生成令牌>')).toBe(
+      'set RELAY_TOKEN=<先生成令牌>\nset RELAY_PORT=9444\nset CDP_PORT=9333\nnode relay.mjs',
+    );
+    expect(relayCommandWin('   ', 'tok', '<先生成令牌>')).toBe(
+      'set RELAY_TOKEN=tok\nset RELAY_PORT=9444\nset CDP_PORT=9333\nnode relay.mjs',
+    );
   });
 });
 

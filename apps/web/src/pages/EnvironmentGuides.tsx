@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
-import { randomHex, relayCommand, proxyCommand, DESKTOP_DEBUG_CMD } from '../lib/envGuides';
+import { randomHex, relayCommand, relayCommandWin, proxyCommand, DESKTOP_DEBUG_CMD } from '../lib/envGuides';
+import Segmented from '../components/ui/Segmented';
 
 /** Shared mini-button style (guide-internal actions: generate / copy / download). */
 function miniBtnStyle(color?: string): React.CSSProperties {
@@ -121,7 +122,8 @@ function TokenRow({ value, onChange, placeholder, bytes }: { value: string; onCh
   );
 }
 
-/** Desktop object guide: 3 steps from infra/desktop-node; RELAY_PORT live-follows the form's relay-port field. */
+/** Desktop object guide: 3 steps from infra/desktop-node; RELAY_PORT live-follows the form's relay-port field.
+ *  Step-2 command has an OS toggle — the POSIX `VAR=value cmd` prefix does not run on Windows cmd. */
 export function DesktopGuide({ token, onTokenChange, relayPort, isEdit }: {
   token: string;
   onTokenChange: (token: string) => void;
@@ -129,7 +131,12 @@ export function DesktopGuide({ token, onTokenChange, relayPort, isEdit }: {
   isEdit: boolean;
 }) {
   const { t } = useTranslation('environments');
-  const cmd = relayCommand(relayPort, token, t('guide.tokenCommandPlaceholder'));
+  // Per-open state like the collapse toggle (design §2): never persisted.
+  const [osKind, setOsKind] = useState<'unix' | 'win'>('unix');
+  const placeholder = t('guide.tokenCommandPlaceholder');
+  const cmd = osKind === 'win'
+    ? relayCommandWin(relayPort, token, placeholder)
+    : relayCommand(relayPort, token, placeholder);
   return (
     <GuideShell title={t('guide.desktopTitle')} subtitle={t('guide.desktopSubtitle')}>
       <Step no={1} title={t('guide.desktopStep1Title')} why={t('guide.desktopStep1Why')}>
@@ -143,6 +150,16 @@ export function DesktopGuide({ token, onTokenChange, relayPort, isEdit }: {
           placeholder={isEdit ? t('guide.tokenPlaceholderKeep') : t('guide.tokenPlaceholder')}
           bytes={24}
         />
+        <div className="flex items-center">
+          <Segmented
+            value={osKind}
+            onChange={(v) => setOsKind(v)}
+            options={[
+              { value: 'unix', label: t('guide.osUnix') },
+              { value: 'win', label: t('guide.osWin') },
+            ]}
+          />
+        </div>
         <CmdBlock cmd={cmd} copyDisabled={!token} />
         {isEdit && <p className="m-0 text-[11px]" style={{ color: 'var(--muted-foreground)' }}>{t('guide.editTokenKeepHint')}</p>}
         <div className="flex items-center gap-2 text-[11px]" style={{ color: 'var(--muted-foreground)' }}>

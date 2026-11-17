@@ -19,6 +19,16 @@ export function relayCommand(relayPort: string, token: string, tokenPlaceholder:
   return `RELAY_TOKEN=${token || tokenPlaceholder} RELAY_PORT=${relayPort.trim() || '9444'} CDP_PORT=9333 node relay.mjs`;
 }
 
+/** Windows cmd.exe variant: `VAR=value command` prefixes are POSIX-only there, so emit one `set` per line. */
+export function relayCommandWin(relayPort: string, token: string, tokenPlaceholder: string): string {
+  return [
+    `set RELAY_TOKEN=${token || tokenPlaceholder}`,
+    `set RELAY_PORT=${relayPort.trim() || '9444'}`,
+    'set CDP_PORT=9333',
+    'node relay.mjs',
+  ].join('\n');
+}
+
 /** agent-device proxy start command (fixed --daemon-auth-token mode from docs/remote-device-machine.md). */
 export function proxyCommand(token: string, tokenPlaceholder: string): string {
   return `agent-device proxy --host 0.0.0.0 --port 4310 --daemon-auth-token ${token || tokenPlaceholder}`;
