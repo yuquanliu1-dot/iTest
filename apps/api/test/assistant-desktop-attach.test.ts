@@ -192,6 +192,23 @@ describe('attachDesktopChannel', () => {
     expect(deps.desktop).toBe(false);
   });
 
+  it('deps 改写后失败（live view 注册抛错）→ zombie 闸生效：deps.page/desktop 复位、CDP 断开、通道拆除', async () => {
+    const ctx = makeCtx();
+    const deps = makeDeps();
+    const envCtx = makeEnvCtx(makeEntry());
+    resolveEnv.mockResolvedValue(envCtx);
+    const browser = makeBrowser([makePage('file:///app/index.html')]);
+    connectOverCDP.mockResolvedValue(browser);
+    registerLiveView.mockImplementation(() => { throw new Error('live boom'); });
+
+    await expect(attachDesktopChannel(ctx, deps)).rejects.toThrow(/live boom/);
+    expect(deps.page).toBeNull();
+    expect(deps.desktop).toBe(false);
+    expect(envOf('th1')).toBeNull();
+    expect(browser.close).toHaveBeenCalled();
+    expect(envCtx.close).toHaveBeenCalled();
+  });
+
   it('contexts 为空（应用未启动）→ 报错并断开 CDP', async () => {
     const ctx = makeCtx();
     const deps = makeDeps();

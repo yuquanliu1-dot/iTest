@@ -159,6 +159,9 @@ async function bootstrapInto(ch: AssistantChannel, ctx: SpaceToolsContext): Prom
  * new envCtx installed) any failure tears the WHOLE channel down and resets the shared deps —
  * tools hold deps by reference, so a stale non-null deps.page would make the next
  * ensureAssistantBrowser skip re-bootstrap (zombie channel serving a dead page).
+ *
+ * Single-threaded per channel: relies on the same sequential-execution model as ensureAssistantBrowser
+ * (executionMode:'sequential' + the thread-run lock) — concurrent attaches on one thread are out of contract.
  */
 export async function attachDesktopChannel(
   ctx: SpaceToolsContext,
