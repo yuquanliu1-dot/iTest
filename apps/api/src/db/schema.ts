@@ -145,6 +145,9 @@ export const aiStageCases = pgTable(
      *  Coverage requirements checked in the dialog used to be just a sentence concatenated into the prompt — invisible to the tool layer, unverifiable after generation;
      *  landing in this column turns the coverage intent into queryable data: the staging area can display it and a coverage matrix can be built later. */
     coverageTypes: jsonb('coverage_types').default([]),
+    /** Replay platform decided at staging time ('web' default | 'desktop'): the save route passes it to
+     *  test_cases.platform, which selects the replay engine — a desktop-authored case saved as web would fail at replay. */
+    platform: text('platform').notNull().default('web'),
     stagedAt: timestamp('staged_at').defaultNow().notNull(),
   },
   (t) => ({
