@@ -15,6 +15,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '
 import DatasetRowPickerDialog from '../DatasetRowPickerDialog';
 import { DropdownMenu, DropdownMenuTrigger, DropdownMenuContent, DropdownMenuItem } from '../ui/shadcn/dropdown-menu';
 import LoginCasePickerDialog from './LoginCasePickerDialog';
+import PlatformBadge from './PlatformBadge';
 
 /** Login prepare candidates (/plans/:id/login-cases, delivered by the page-level query). */
 export type LoginCaseOption = { id: string; title: string; groupId: string };
@@ -374,6 +375,8 @@ export default function PlanGroupCard({
                   >
                     {c.title}
                   </span>
+                  {/* Execution platform: a plan may mix platforms (desktop action → web verification); unmarked = web (the default). */}
+                  <PlatformBadge platform={c.platform} />
                   {fromOtherProject && c.projectName && (
                     <span
                       className="text-[10px] font-semibold px-1.5 py-[1px] rounded shrink-0"

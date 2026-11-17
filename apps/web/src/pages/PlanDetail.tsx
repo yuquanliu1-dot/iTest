@@ -12,6 +12,7 @@ import Button from '../components/ui/Button';
 import InlineEdit from '../components/ui/InlineEdit';
 import ScheduleListCard from '../components/plans/ScheduleListCard';
 import PlanGroupCard from '../components/plans/PlanGroupCard';
+import PlatformBadge from '../components/plans/PlatformBadge';
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogFooter } from '../components/ui/Modal';
 import { Popover, PopoverTrigger, PopoverContent } from '../components/ui/shadcn/popover';
 import { caseStatusLabel } from '../lib/format';
@@ -470,6 +471,9 @@ export default function PlanDetail() {
                   >
                     <input type="checkbox" readOnly checked={checked} />
                     <span className="text-[12px] flex-1 truncate" style={{ color: 'var(--foreground)' }}>{c.title}</span>
+                    {/* Execution platform of the pickable case: picking the wrong platform is the easiest way to
+                        compose a broken cross-platform plan (desktop action → web verification), so it is shown upfront. */}
+                    <PlatformBadge platform={c.platform} />
                     {/* Cross-group duplicates are legal: candidates already in the plan can still be checked (into another group), hint only, no blocking */}
                     {inPlan && (
                       <span

@@ -1129,6 +1129,8 @@ export interface PlanCaseGroup {
   cases: Array<{
     planCaseId: string; id: string; order: number; title: string; url: string | null;
     versionId: string | null; versionName: string | null; projectId: string | null; projectName: string | null;
+    /** Execution platform of the case (web|mobile|desktop) — selects the replay engine and drives the platform badge. */
+    platform: 'web' | 'mobile' | 'desktop';
     /** Bound dataset (null when unbound) with name/enabled row count/case-level row selection.
      *  When unbound: datasetId=null, datasetName=null, datasetEnabledRowCount=0, caseRowIndexes=[].
      *  caseRowIndexes=[] means "all enabled rows" (also the empty-set fallback when no dataset is bound),

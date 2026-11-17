@@ -160,6 +160,9 @@ export async function getPlanDetail(planId: string) {
           versionName: projectVersions.name,
           projectId: groups.projectId,
           projectName: projects.name,
+          // Execution platform (web|mobile|desktop): a plan may mix platforms (desktop action → web verification),
+          // and the plan view must show which engine each case runs on — otherwise the rows look alike.
+          platform: testCases.platform,
           // Needed for the plan-level row-selection three-state display: bound dataset id + case-level selection
           datasetId: testCases.datasetId,
           caseRowIndexes: testCases.datasetRowIndexes,
@@ -211,6 +214,8 @@ export async function getPlanDetail(planId: string) {
       versionName: c?.versionName ?? null,
       projectId: c?.projectId ?? null,
       projectName: c?.projectName ?? null,
+      // Execution platform of the case (defaults to web for rows written before the column existed).
+      platform: (c?.platform ?? 'web') as 'web' | 'mobile' | 'desktop',
       // Needed for the plan-level row-selection three-state display (datasetId null when no dataset is bound)
       datasetId: c?.datasetId ?? null,
       datasetName: ds?.name ?? null,

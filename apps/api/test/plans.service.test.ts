@@ -83,6 +83,20 @@ describe('plans.service', () => {
     expect(detail2!.groups!.find((x) => x.id === g.id)!.cases).toEqual([]);
   }, 30_000);
 
+  it('getPlanDetail 带出用例执行平台（缺省 web / 明示 desktop）', async () => {
+    const { groupId, versionId, projectId } = await seedProject(pool);
+    const svc = await import('../src/services/plans.service.js');
+    const webCase = await makeCase(groupId, versionId, 'web 用例');
+    const desktopCase = await makeCase(groupId, versionId, '桌面用例');
+    await pool.query(`UPDATE test_cases SET platform='desktop' WHERE id=$1`, [desktopCase]);
+    const plan = await svc.createPlan(projectId, { name: '混端', versionId });
+    await svc.addPlanCases(plan.id, [webCase, desktopCase]);
+    const detail = await svc.getPlanDetail(plan.id);
+    const byId = new Map(detail!.cases.map((c) => [c.id, c.platform]));
+    expect(byId.get(webCase)).toBe('web');
+    expect(byId.get(desktopCase)).toBe('desktop');
+  }, 30_000);
+
   it('listPlansByVersion 带 caseCount;updatePlan 归属校验', async () => {
     const { groupId, versionId, projectId } = await seedProject(pool);
     const svc = await import('../src/services/plans.service.js');
