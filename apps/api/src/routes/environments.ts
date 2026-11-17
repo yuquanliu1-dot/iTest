@@ -8,7 +8,7 @@ import { HttpError } from '../middleware/errorHandler.js';
 import {
   listEnvironments, createEnvironment, updateEnvironment, deleteEnvironment, environmentUsage,
   insertEnvironmentObject, updateEnvironmentObject, deleteEnvironmentObject, getEnvironment,
-  maskObjectPayload,
+  maskObjectPayload, probeEnvironmentObject,
 } from '../services/environments.service.js';
 import { assertEnvironmentVisible, assertProjectVisible } from '../services/projectAccess.js';
 import { createQueryPool, safeDecrypt, type SshCtx } from '../execute/envContext.js';
@@ -90,6 +90,15 @@ environmentsRoute.delete('/environment-objects/:id', async (req, res) => {
   await assertEnvironmentVisible(existing.environmentId, req.user!);
   await deleteEnvironmentObject(req.params.id!);
   res.json({ ok: true });
+});
+
+// Probe a desktop device object: connect through its relay and list the remote app's windows.
+// 200 + ok:false means the probe failed (same convention as /environments/test-db and /environments/test-ssh).
+environmentsRoute.post('/environment-objects/:id/probe', async (req, res) => {
+  const existing = (await db.select().from(environmentObjects).where(eq(environmentObjects.id, req.params.id)))[0];
+  if (!existing) throw new HttpError(404, 'not_found', 'environment object not found');
+  await assertEnvironmentVisible(existing.environmentId, req.user!);
+  res.json(await probeEnvironmentObject(req.params.id!));
 });
 
 type SecretTriple = { c?: string; i?: string; t?: string } | null | undefined;

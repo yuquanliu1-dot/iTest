@@ -4,11 +4,12 @@
  * User visibility (assertProjectVisible/assertEnvironmentVisible) is the caller's job (HTTP boundary).
  */
 import { and, asc, eq, inArray } from 'drizzle-orm';
+import { chromium, type Browser } from 'playwright-core';
 import { VAR_NAME_RE, dialectFromJdbcUrl } from '@itest/shared';
 import { db } from '../db/client.js';
 import { environmentObjects, executionPlans, planCaseGroups, testCases, testEnvironments } from '../db/schema.js';
 import { HttpError } from '../middleware/errorHandler.js';
-import { encrypt } from '../lib/secret-crypto.js';
+import { encrypt, decrypt } from '../lib/secret-crypto.js';
 import { attachCreators, attachCreator } from '../lib/creator.js';
 
 export const OBJECT_MASK = '••••••••';
@@ -520,4 +521,76 @@ export async function findEnvironmentObject(environmentId: string, objectType: O
     .where(and(eq(environmentObjects.environmentId, environmentId), eq(environmentObjects.objectType, objectType), eq(environmentObjects.label, label ?? '默认')))
     .limit(1))[0];
   return row ?? null;
+}
+
+/** AES-256-GCM triplet stored in payload.secret (the relay auth token of a desktop object). */
+interface SecretTriplet {
+  c: string;
+  i: string;
+  t: string;
+}
+
+function isSecretTriplet(v: unknown): v is SecretTriplet {
+  if (typeof v !== 'object' || v === null) return false;
+  const t = v as Record<string, unknown>;
+  return typeof t.c === 'string' && t.c.length > 0
+    && typeof t.i === 'string' && t.i.length > 0
+    && typeof t.t === 'string' && t.t.length > 0;
+}
+
+/**
+ * Probe a desktop device object: connect through the relay and list the remote Electron app's windows.
+ *
+ * Teardown is disconnect-only: browser.close() on a connectOverCDP browser closes the transport,
+ * never the remote app.
+ *
+ * A connection failure is reported as HTTP 200 + ok:false (the established probe convention,
+ * same as /environments/test-db and /environments/test-ssh). A corrupt stored secret is NOT
+ * swallowed: the decrypt failure propagates as a 500, because silently probing without the
+ * Authorization header would report a misleading "relay unreachable" instead of "your stored
+ * credential is broken".
+ */
+export async function probeEnvironmentObject(objectId: string): Promise<{ ok: boolean; windows: Array<{ title: string; url: string }>; error?: string }> {
+  const row = (await db.select().from(environmentObjects).where(eq(environmentObjects.id, objectId)).limit(1))[0];
+  if (!row) throw new HttpError(404, 'not_found', 'environment object not found');
+  if (row.objectType !== 'desktop') {
+    throw new HttpError(400, 'invalid_object_type', '只有桌面端对象才能探测');
+  }
+  const payload = (row.payload ?? {}) as Record<string, unknown>;
+  const host = typeof payload.host === 'string' ? payload.host : '';
+  const port = typeof payload.port === 'number' ? payload.port : Number.NaN;
+  if (payload.enabled === false) {
+    throw new HttpError(409, 'node_disabled', '桌面端已停用，先启用再探测');
+  }
+  // The relay token is stored as an AES triplet; a missing/incomplete triplet means "no token"
+  // and the probe connects without an Authorization header.
+  let token: string | undefined;
+  if (isSecretTriplet(payload.secret)) {
+    token = decrypt({
+      ciphertext: Buffer.from(payload.secret.c, 'base64'),
+      iv: Buffer.from(payload.secret.i, 'base64'),
+      tag: Buffer.from(payload.secret.t, 'base64'),
+    });
+  }
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.connectOverCDP(
+      `http://${host}:${port}`,
+      {
+        ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+        timeout: 5000,
+      },
+    );
+    const ctx = browser.contexts()[0];
+    const pages = ctx?.pages() ?? [];
+    const windows: Array<{ title: string; url: string }> = [];
+    for (const p of pages) {
+      windows.push({ title: await p.title().catch(() => ''), url: p.url() });
+    }
+    return { ok: true, windows };
+  } catch (e) {
+    return { ok: false, windows: [], error: e instanceof Error ? e.message : String(e) };
+  } finally {
+    if (browser) await browser.close().catch(() => undefined);
+  }
 }
