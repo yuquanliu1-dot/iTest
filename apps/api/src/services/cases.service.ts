@@ -104,6 +104,10 @@ export interface CreateCaseInput {
   expectedOutcome?: string | null;
   /** This case's coverage types (a subset of COVERAGE_TYPE_KEYS); carried down by stage_case on the AI generation path. */
   coverageTypes?: string[];
+  /** Replay platform ('web' default | 'desktop') — selects the replay engine (DesktopEngine via the case's env desktop object). */
+  platform?: string;
+  /** Desktop object label bound at save time (stage route auto-binds the env's default desktop object); null = unbound, user picks on the case page. */
+  desktopServiceRef?: string | null;
   /** Bound dataset (space-assistant stage save path: the dataset is persisted first, then backfilled). */
   datasetId?: string | null;
   /** Creator (aligned with the plan_schedules.created_by_user_id convention); null when the caller doesn't pass it. */
