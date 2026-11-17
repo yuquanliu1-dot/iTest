@@ -228,6 +228,12 @@ describe('POST /environments/probe-desktop', () => {
     expect(r.body.error).toMatch(/ECONNREFUSED/i);
   });
 
+  it('objectId that does not exist → 404 not_found', async () => {
+    const r = await request(app).post('/api/environments/probe-desktop').send({ objectId: '00000000-0000-0000-0000-000000000000', host: '127.0.0.1', port: 4311, token: 't' });
+    expect(r.status).toBe(404);
+    expect(r.body.error).toBe('not_found');
+  });
+
   it('objectId pointing at a mobile object → 400 invalid_object_type', async () => {
     const { objectId } = await makeObject('mobile', 'm-not-desktop', { os: 'android', deviceRef: 'Pixel_7' });
     const r = await request(app).post('/api/environments/probe-desktop').send({ objectId, host: '127.0.0.1', port: 4311, token: 't' });

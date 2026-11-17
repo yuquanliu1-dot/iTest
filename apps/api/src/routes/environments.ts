@@ -233,8 +233,8 @@ environmentsRoute.post('/environments/probe-desktop', async (req, res) => {
   if (body.objectId) {
     const row = (await db.select().from(environmentObjects).where(eq(environmentObjects.id, body.objectId)).limit(1))[0];
     if (!row) throw new HttpError(404, 'not_found', 'environment object not found');
-    if (row.objectType !== 'desktop') throw new HttpError(400, 'invalid_object_type', '只有桌面端对象才能探测');
     await assertEnvironmentVisible(row.environmentId, req.user!);
+    if (row.objectType !== 'desktop') throw new HttpError(400, 'invalid_object_type', '只有桌面端对象才能探测');
   }
   let token = body.token ?? '';
   if (!token && body.objectId) {
