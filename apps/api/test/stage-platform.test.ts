@@ -17,7 +17,7 @@ beforeAll(async () => {
   // listStage queries all 6 stage tables in parallel; the other 4 are topped up as empty tables
   // (column definitions per src/db/schema.ts) — same pattern as space-tools-datasets.test.ts.
   await pool.query(`
-    CREATE TABLE ai_stage_scenarios (
+    CREATE TABLE IF NOT EXISTS ai_stage_scenarios (
       thread_id text NOT NULL,
       local_id text NOT NULL,
       version_id uuid NOT NULL,
@@ -29,7 +29,7 @@ beforeAll(async () => {
       CONSTRAINT ai_stage_scenarios_pk PRIMARY KEY(thread_id, local_id)
     )`);
   await pool.query(`
-    CREATE TABLE ai_stage_environments (
+    CREATE TABLE IF NOT EXISTS ai_stage_environments (
       thread_id text NOT NULL,
       local_id text NOT NULL,
       version_id uuid NOT NULL,
@@ -40,7 +40,7 @@ beforeAll(async () => {
       CONSTRAINT ai_stage_environments_pk PRIMARY KEY(thread_id, local_id)
     )`);
   await pool.query(`
-    CREATE TABLE ai_stage_plans (
+    CREATE TABLE IF NOT EXISTS ai_stage_plans (
       thread_id text NOT NULL,
       local_id text NOT NULL,
       version_id uuid NOT NULL,
@@ -51,7 +51,7 @@ beforeAll(async () => {
       CONSTRAINT ai_stage_plans_pk PRIMARY KEY(thread_id, local_id)
     )`);
   await pool.query(`
-    CREATE TABLE ai_stage_datasets (
+    CREATE TABLE IF NOT EXISTS ai_stage_datasets (
       thread_id text NOT NULL,
       local_id text NOT NULL,
       version_id uuid NOT NULL,
