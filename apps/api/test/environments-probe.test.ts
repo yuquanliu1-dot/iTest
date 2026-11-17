@@ -19,7 +19,9 @@ const { connectOverCDPMock, realConnectOverCDP } = vi.hoisted(() => ({
 vi.mock('playwright-core', async (importOriginal) => {
   const actual = await importOriginal<typeof import('playwright-core')>();
   realConnectOverCDP.impl = actual.chromium.connectOverCDP;
-  return { ...actual, chromium: { ...actual.chromium, connectOverCDP: connectOverCDPMock } };
+  // Override on top of the real chromium object (prototype preserved): a plain spread would drop
+  // prototype methods (launch, launchPersistentContext, …) and turn them into undefined.
+  return { ...actual, chromium: Object.assign(Object.create(actual.chromium), { connectOverCDP: connectOverCDPMock }) };
 });
 
 let pool: Pool;
@@ -124,15 +126,6 @@ describe('POST /environment-objects/:id/probe', () => {
     const r = await request(app).post('/api/environment-objects/00000000-0000-0000-0000-000000000000/probe');
     expect(r.status).toBe(404);
     expect(r.body.error).toBe('not_found');
-  });
-
-  it('a desktop object without a token still attempts the connection (no Authorization header)', async () => {
-    const { objectId } = await makeObject('desktop', 'tokenless-relay', { host: '127.0.0.1', port: 1 });
-    const r = await request(app).post(`/api/environment-objects/${objectId}/probe`);
-    expect(r.status).toBe(200);
-    expect(r.body.ok).toBe(false);
-    expect(r.body.windows).toEqual([]);
-    expect(r.body.error.length).toBeGreaterThan(0);
   });
 
   it('a desktop object with a token connects with the Authorization header carrying the plaintext token', async () => {

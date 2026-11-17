@@ -12,6 +12,7 @@ import {
 } from '../services/environments.service.js';
 import { assertEnvironmentVisible, assertProjectVisible } from '../services/projectAccess.js';
 import { createQueryPool, safeDecrypt, type SshCtx } from '../execute/envContext.js';
+import { hasSecretTriplet } from '../lib/secret-crypto.js';
 import { probeSsh } from '../execute/sshExec.js';
 
 export const environmentsRoute = Router();
@@ -111,7 +112,7 @@ async function storedSecret(objectId: string, req: Request): Promise<{ secret: s
   if (!row) throw new HttpError(404, 'not_found', 'environment object not found');
   await assertEnvironmentVisible(row.environmentId, req.user!);
   const p = (row.payload ?? {}) as { secret?: SecretTriple } & Record<string, unknown>;
-  if (p.secret?.c && p.secret?.i && p.secret?.t) {
+  if (hasSecretTriplet(p.secret)) {
     try {
       return { secret: safeDecrypt(p.secret), payload: p };
     } catch (e) {
