@@ -48,6 +48,19 @@ describe('buildSpaceSummary', () => {
     await expect(buildSpaceSummary('00000000-0000-0000-0000-000000000000')).rejects.toThrow();
   }, 30_000);
 
+  it('移动端/桌面端环境对象按标签+所属环境进摘要', async () => {
+    const { projectId, versionId } = await seedProject(pool);
+    await pool.query(`INSERT INTO test_environments(project_id, name, is_default) VALUES ($1,'机房',true)`, [projectId]);
+    await pool.query(`INSERT INTO environment_objects(environment_id, object_type, label, payload) SELECT id,'mobile',$2,$3 FROM test_environments WHERE project_id=$1 AND name='机房'`, [projectId, 'iPhone 15', JSON.stringify({ os: 'ios', deviceRef: 'udid-1' })]);
+    await pool.query(`INSERT INTO environment_objects(environment_id, object_type, label, payload) SELECT id,'desktop',$2,$3 FROM test_environments WHERE project_id=$1 AND name='机房'`, [projectId, '工位机', JSON.stringify({ host: '127.0.0.1', port: 9222 })]);
+
+    const { buildSpaceSummary } = await import('../src/pi/space/summary.js');
+    const s = await buildSpaceSummary(versionId);
+    expect(s.text).toContain('移动端/桌面端对象:');
+    expect(s.text).toContain('iPhone 15(移动端@机房)');
+    expect(s.text).toContain('工位机(桌面端@机房)');
+  }, 30_000);
+
   it('溢出省略号:恰好 20 条需求无省略号,21 条截断加 …', async () => {
     const { projectId, versionId } = await seedProject(pool);
     const reqs = Array.from({ length: 21 }, (_, i) => `需求${String(i + 1).padStart(2, '0')}`);

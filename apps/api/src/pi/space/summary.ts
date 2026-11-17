@@ -4,7 +4,7 @@
  */
 import { and, eq, inArray } from 'drizzle-orm';
 import { db } from '../../db/client.js';
-import { datasets, deviceTargets, environmentObjects, executionPlans, groups, productLines, projectVersions, projects, requirements, testCases, testEnvironments } from '../../db/schema.js';
+import { datasets, environmentObjects, executionPlans, groups, productLines, projectVersions, projects, requirements, testCases, testEnvironments } from '../../db/schema.js';
 import { webEntriesOf } from '../../lib/resolve-url.js';
 
 export interface SpaceSummary {
@@ -93,13 +93,14 @@ export async function buildSpaceSummary(versionId: string): Promise<SpaceSummary
     lines.push(`需求(操作场景时引用其 id):${reqs.slice(0, MAX_REQS).map((r) => `${r.title}=${r.id}`).join('、')}${reqs.length > MAX_REQS ? ' …' : ''}`);
   }
 
-  const devices = await db
-    .select({ name: deviceTargets.name, mobileOs: deviceTargets.mobileOs })
-    .from(deviceTargets)
-    .where(eq(deviceTargets.projectId, v.projectId))
+  const deviceObjects = await db
+    .select({ label: environmentObjects.label, objectType: environmentObjects.objectType, envName: testEnvironments.name })
+    .from(environmentObjects)
+    .innerJoin(testEnvironments, eq(environmentObjects.environmentId, testEnvironments.id))
+    .where(and(eq(testEnvironments.projectId, v.projectId), inArray(environmentObjects.objectType, ['mobile', 'desktop'])))
     .limit(MAX_DEVICES + 1);
-  if (devices.length > 0) {
-    lines.push(`设备目标(移动用例):${devices.slice(0, MAX_DEVICES).map((d) => `${d.name}(${d.mobileOs})`).join('、')}${devices.length > MAX_DEVICES ? ' …' : ''}`);
+  if (deviceObjects.length > 0) {
+    lines.push(`移动端/桌面端对象:${deviceObjects.slice(0, MAX_DEVICES).map((d) => `${d.label}(${d.objectType === 'mobile' ? '移动端' : '桌面端'}@${d.envName})`).join('、')}${deviceObjects.length > MAX_DEVICES ? ' …' : ''}`);
   }
 
   const dss = await db

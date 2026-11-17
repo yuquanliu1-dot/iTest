@@ -13,7 +13,6 @@ import { buildCasesTools } from './cases.js';
 import { buildScenariosTools } from './scenarios.js';
 import { buildEnvironmentsTools } from './environments.js';
 import { buildDatasetsTools } from './datasets.js';
-import { buildDevicesTools } from './devices.js';
 import { buildPlansTools } from './plans.js';
 import { buildHistoryTools } from './history.js';
 import { buildStageTools } from './stage-tools.js';
@@ -90,7 +89,6 @@ export function buildSpaceTools(ctx: SpaceToolsContext): ToolExecutor[] {
   tools.push(...buildScenariosTools(ctx));
   tools.push(...buildEnvironmentsTools(ctx));
   tools.push(...buildDatasetsTools(ctx));
-  tools.push(...buildDevicesTools(ctx));
   tools.push(...buildPlansTools(ctx));
   tools.push(...buildHistoryTools(ctx));
   // RCA-only persistence tool: visible only on root-cause-analysis background threads; ordinary chat threads never see this tool surface.

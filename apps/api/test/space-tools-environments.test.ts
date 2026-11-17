@@ -200,4 +200,54 @@ describe('manage_environments 工具', () => {
     expect(rows[0]!.payload.name).toBe('backend');
     expect(rows[0]!.is_default).toBe(true);
   }, 30_000);
+
+  it('upserts a mobile object with a token', async () => {
+    const seed = await seedProject(pool);
+    const { ctx } = makeCtx({ projectId: seed.projectId, versionId: seed.versionId });
+    const tool = await toolOf(ctx);
+
+    const created = await tool.execute({
+      action: 'upsert', name: '移动环境',
+      objects: [{ objectType: 'mobile', label: 'iPhone 15', payload: { os: 'ios', deviceRef: 'udid-001', token: 'PLAIN-TOKEN' } }],
+    });
+    expect(created.ok).toBe(true);
+    const envId = (await pool.query(`SELECT id FROM test_environments WHERE name='移动环境'`)).rows[0]!.id as string;
+    const raw = (await pool.query(`SELECT payload FROM environment_objects WHERE environment_id=$1 AND object_type='mobile'`, [envId])).rows[0]!.payload as {
+      token?: unknown; secret: { c: string; i: string; t: string };
+    };
+    // The plaintext token must never be persisted: only the encrypted AES triplet remains
+    expect(raw.secret.c).toBeTruthy();
+    expect(raw.secret.i).toBeTruthy();
+    expect(raw.secret.t).toBeTruthy();
+    expect(JSON.stringify(raw)).not.toContain('PLAIN-TOKEN');
+
+    const list = await tool.execute({ action: 'list' });
+    expect((list as { data: string }).data).not.toContain('PLAIN-TOKEN');
+    const envs = JSON.parse((list as { data: string }).data) as Array<{ objects: Array<{ label: string; hasSecret: boolean; payload: { secret?: unknown } }> }>;
+    const mobile = envs.flatMap((e) => e.objects).find((o) => o.label === 'iPhone 15')!;
+    expect(mobile.hasSecret).toBe(true);
+    expect(mobile.payload.secret).toBe('••••••••');
+  }, 30_000);
+
+  it('probes a desktop object', async () => {
+    const seed = await seedProject(pool);
+    const { ctx } = makeCtx({ projectId: seed.projectId, versionId: seed.versionId });
+    const tool = await toolOf(ctx);
+
+    const created = await tool.execute({
+      action: 'upsert', name: '桌面环境',
+      objects: [{ objectType: 'desktop', label: '工位机', payload: { host: '127.0.0.1', port: 1 } }],
+    });
+    expect(created.ok).toBe(true);
+    const envId = (await pool.query(`SELECT id FROM test_environments WHERE name='桌面环境'`)).rows[0]!.id as string;
+    const objId = (await pool.query(`SELECT id FROM environment_objects WHERE environment_id=$1 AND object_type='desktop'`, [envId])).rows[0]!.id as string;
+
+    // Dead relay port (connection refused instantly) → the probe convention: ok:false + non-empty error, never a throw
+    const probed = await tool.execute({ action: 'probe', objectId: objId });
+    expect(probed.ok).toBe(true);
+    const data = JSON.parse((probed as { data: string }).data) as { ok: boolean; windows: unknown[]; error?: string };
+    expect(data.ok).toBe(false);
+    expect(typeof data.error).toBe('string');
+    expect((data.error ?? '').length).toBeGreaterThan(0);
+  }, 30_000);
 });
