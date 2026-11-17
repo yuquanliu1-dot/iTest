@@ -95,7 +95,6 @@
     "desktopHost": "桌面主机",
     "desktopPort": "中继端口",
     "enabledLabel": "启用",
-    "token": "访问令牌",
     "mobileHelp": "移动端对象供「移动端」用例绑定；名称即用例里引用的键。",
     "desktopHelp": "桌面端对象供「桌面端」用例绑定；令牌是访问中继的 Bearer 凭据。",
     "hostIpHint": "必须填桌面机的局域网 IP，不能填域名（应用调试端口只认 IP）",

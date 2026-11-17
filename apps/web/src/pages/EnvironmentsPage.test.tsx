@@ -140,6 +140,26 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
     });
   });
 
+  it('desktop 表单：端口留空时保存按中继默认端口 9444 发送，不是 0', async () => {
+    renderEnvironments();
+    fireEvent.click((await screen.findByRole('button', { name: '桌面端' })));
+    await waitFor(() => expect(screen.getByText('桌面主机')).toBeTruthy());
+
+    fireEvent.change(screen.getByPlaceholderText('192.168.30.50'), { target: { value: '10.0.0.9' } });
+    // The relay port field is left empty on purpose
+    expect((screen.getByPlaceholderText('9444') as HTMLInputElement).value).toBe('');
+    fireEvent.change(screen.getByPlaceholderText('点「生成」，生成后立即复制下方命令'), { target: { value: 'relay-tk' } });
+    fireEvent.click(screen.getByRole('button', { name: '添加' }));
+
+    await waitFor(() => expect(createObject).toHaveBeenCalled());
+    expect(createObject).toHaveBeenCalledWith('env-1', {
+      objectType: 'desktop',
+      label: undefined,
+      payload: { host: '10.0.0.9', port: 9444, enabled: true, token: 'relay-tk' },
+      isDefault: true,
+    });
+  });
+
   it('列表：mobile/desktop 行渲染各自摘要，仅 desktop 行有探测按钮', async () => {
     renderEnvironments([mobileObject, desktopObject]);
     await waitFor(() => expect(envList).toHaveBeenCalled());

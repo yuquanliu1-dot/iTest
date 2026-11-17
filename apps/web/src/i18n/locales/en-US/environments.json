@@ -95,7 +95,6 @@
     "desktopHost": "Desktop host",
     "desktopPort": "Relay port",
     "enabledLabel": "Enabled",
-    "token": "Access token",
     "mobileHelp": "Mobile objects are bound by “mobile” cases; the name is the key referenced in the case.",
     "desktopHelp": "Desktop objects are bound by “desktop” cases; the token is the Bearer credential for accessing the relay.",
     "hostIpHint": "Must be the desktop machine's LAN IP — domains are not accepted (the app debug port only accepts an IP)",

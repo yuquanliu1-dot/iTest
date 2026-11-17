@@ -131,7 +131,8 @@ function buildObjectPayload(f: ObjFormState): Record<string, unknown> {
   if (f.objectType === 'desktop') {
     return {
       host: f.desktopHost.trim(),
-      port: Number(f.desktopPort),
+      // Same relay default as the probe path: a blank port must not become 0 (the backend rejects port < 1)
+      port: Number(f.desktopPort.trim() || 9444),
       enabled: f.desktopEnabled,
       ...(f.token ? { token: f.token } : {}),
     };
