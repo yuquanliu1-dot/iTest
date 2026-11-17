@@ -88,8 +88,17 @@ function CmdBlock({ cmd, copyDisabled }: { cmd: string; copyDisabled?: boolean }
   );
 }
 
-/** Token input + generate button; the generated token flows straight into the command block below. */
-function TokenRow({ value, onChange, placeholder, bytes }: { value: string; onChange: (v: string) => void; placeholder: string; bytes: number }) {
+/** Token input + generate button; the generated token flows straight into the command block below.
+ *  In edit mode the field stays blank (the stored token is never echoed), so `onReveal` loads it on
+ *  demand — otherwise the command can't be copied without generating and overwriting the old token. */
+function TokenRow({ value, onChange, placeholder, bytes, onReveal, revealing }: {
+  value: string;
+  onChange: (v: string) => void;
+  placeholder: string;
+  bytes: number;
+  onReveal?: () => void;
+  revealing?: boolean;
+}) {
   const { t } = useTranslation('environments');
   return (
     <div className="flex items-center gap-1.5">
@@ -101,6 +110,17 @@ function TokenRow({ value, onChange, placeholder, bytes }: { value: string; onCh
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
       />
+      {onReveal && (
+        <button
+          type="button"
+          disabled={revealing}
+          className="inline-flex shrink-0 items-center rounded-[var(--radius-sm)] border px-2 py-[2px] text-[11px] disabled:opacity-50"
+          style={miniBtnStyle()}
+          onClick={onReveal}
+        >
+          {revealing ? t('guide.revealing') : t('guide.revealStored')}
+        </button>
+      )}
       <button
         type="button"
         className="inline-flex shrink-0 items-center rounded-[var(--radius-sm)] border px-2 py-[2px] text-[11px]"
@@ -115,11 +135,14 @@ function TokenRow({ value, onChange, placeholder, bytes }: { value: string; onCh
 
 /** Desktop object guide: 3 steps from infra/desktop-node; RELAY_PORT live-follows the form's relay-port field.
  *  Step-2 command has an OS toggle — the POSIX `VAR=value cmd` prefix does not run on Windows cmd. */
-export function DesktopGuide({ token, onTokenChange, relayPort, isEdit }: {
+export function DesktopGuide({ token, onTokenChange, relayPort, isEdit, onReveal, revealing }: {
   token: string;
   onTokenChange: (token: string) => void;
   relayPort: string;
   isEdit: boolean;
+  /** Edit mode only: fetch the stored token so the command block can be copied without regenerating. */
+  onReveal?: () => void;
+  revealing?: boolean;
 }) {
   const { t } = useTranslation('environments');
   // Per-open state like the collapse toggle (design §2): never persisted.
@@ -140,6 +163,8 @@ export function DesktopGuide({ token, onTokenChange, relayPort, isEdit }: {
           onChange={onTokenChange}
           placeholder={isEdit ? t('guide.tokenPlaceholderKeep') : t('guide.tokenPlaceholder')}
           bytes={24}
+          onReveal={onReveal}
+          revealing={revealing}
         />
         <div className="flex items-center">
           <Segmented
@@ -171,11 +196,14 @@ export function DesktopGuide({ token, onTokenChange, relayPort, isEdit }: {
 }
 
 /** Mobile object guide: remote-device-machine steps; the requirement line follows the form's OS segment. */
-export function MobileGuide({ token, onTokenChange, mobileOs, isEdit }: {
+export function MobileGuide({ token, onTokenChange, mobileOs, isEdit, onReveal, revealing }: {
   token: string;
   onTokenChange: (token: string) => void;
   mobileOs: 'ios' | 'android';
   isEdit: boolean;
+  /** Edit mode only: fetch the stored token so the command block can be copied without regenerating. */
+  onReveal?: () => void;
+  revealing?: boolean;
 }) {
   const { t } = useTranslation('environments');
   const cmd = proxyCommand(token, t('guide.tokenCommandPlaceholder'));
@@ -193,6 +221,8 @@ export function MobileGuide({ token, onTokenChange, mobileOs, isEdit }: {
           onChange={onTokenChange}
           placeholder={isEdit ? t('guide.tokenPlaceholderKeep') : t('guide.tokenPlaceholder')}
           bytes={32}
+          onReveal={onReveal}
+          revealing={revealing}
         />
         <CmdBlock cmd={cmd} copyDisabled={!token} />
         {isEdit && <p className="m-0 text-[11px]" style={{ color: 'var(--muted-foreground)' }}>{t('guide.editTokenKeepHint')}</p>}

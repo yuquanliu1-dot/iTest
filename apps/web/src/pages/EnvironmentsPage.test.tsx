@@ -1,16 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 // Replace the api environments slice wholesale: only the 4 endpoints exercised here get fakes.
-const { envList, createObject, patchObject, probeObject, probeDesktop, testMobile, showToast } = vi.hoisted(() => ({
+const { envList, createObject, patchObject, probeObject, probeDesktop, testMobile, revealToken, showToast } = vi.hoisted(() => ({
   envList: vi.fn(),
   createObject: vi.fn(),
   patchObject: vi.fn(),
   probeObject: vi.fn(),
   probeDesktop: vi.fn(),
   testMobile: vi.fn(),
+  revealToken: vi.fn(),
   showToast: vi.fn(),
 }));
 vi.mock('../api/client', async (importOriginal) => {
@@ -19,7 +20,7 @@ vi.mock('../api/client', async (importOriginal) => {
     ...actual,
     api: {
       ...actual.api,
-      environments: { ...actual.api.environments, list: envList, createObject, patchObject, probeObject, probeDesktop, testMobile },
+      environments: { ...actual.api.environments, list: envList, createObject, patchObject, probeObject, probeDesktop, testMobile, revealToken },
     },
   };
 });
@@ -89,6 +90,7 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
     probeObject.mockReset();
     probeDesktop.mockReset();
     testMobile.mockReset();
+    revealToken.mockReset();
     showToast.mockReset();
     createObject.mockResolvedValue({ ...mobileObject, id: 'new-1' });
   });
@@ -173,6 +175,62 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
     expect(probeButtons).toHaveLength(1);
   });
 
+  it('desktop 编辑：显示已存令牌回填输入框并放出整条命令，无需重新生成', async () => {
+    revealToken.mockResolvedValue({ token: 'stored-relay-token' });
+    renderEnvironments([{ ...desktopObject, payload: { host: '10.1.1.5', port: 4311, enabled: true } }]);
+    await waitFor(() => expect(screen.getByText('桌面端 · win-node')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑对象' }));
+    await waitFor(() => expect(screen.getByText('桌面主机')).toBeTruthy());
+
+    // Edit mode starts blank (stored token is never echoed on read)
+    const tokenInput = screen.getByPlaceholderText('留空保留原令牌；生成后保存会替换原令牌') as HTMLInputElement;
+    expect(tokenInput.value).toBe('');
+    // Copying the placeholder command is useless, so it is disabled until a token exists
+    const placeholderRow = screen.getByText(/RELAY_TOKEN=<先生成令牌> RELAY_PORT=4311/).parentElement as HTMLElement;
+    expect((within(placeholderRow).getByRole('button', { name: '复制' }) as HTMLButtonElement).disabled).toBe(true);
+
+    fireEvent.click(screen.getByRole('button', { name: '显示已存令牌' }));
+    await waitFor(() => expect(revealToken).toHaveBeenCalledWith('dt-1'));
+    await waitFor(() => expect(tokenInput.value).toBe('stored-relay-token'));
+    const cmdRow = screen.getByText(/RELAY_TOKEN=stored-relay-token RELAY_PORT=4311/).parentElement as HTMLElement;
+    expect((within(cmdRow).getByRole('button', { name: '复制' }) as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('desktop 编辑：对象没有已存令牌时回显走 toast，不静默', async () => {
+    revealToken.mockResolvedValue({ token: '' });
+    renderEnvironments([{ ...desktopObject, payload: { host: '10.1.1.5', port: 4311, enabled: true } }]);
+    await waitFor(() => expect(screen.getByText('桌面端 · win-node')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑对象' }));
+    await waitFor(() => expect(screen.getByText('桌面主机')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '显示已存令牌' }));
+
+    await waitFor(() => expect(showToast).toHaveBeenCalledWith('该对象还没有保存过令牌，请先生成并保存', 'error'));
+  });
+
+  it('mobile 编辑：显示已存令牌同样回填，代理命令随之完整', async () => {
+    revealToken.mockResolvedValue({ token: 'stored-proxy-token' });
+    renderEnvironments([mobileObject]);
+    await waitFor(() => expect(screen.getByText('移动端 · Pixel 7')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑对象' }));
+    await waitFor(() => expect(screen.getByText('设备标识')).toBeTruthy());
+    fireEvent.click(screen.getByRole('button', { name: '显示已存令牌' }));
+
+    await waitFor(() => expect(revealToken).toHaveBeenCalledWith('mb-1'));
+    await waitFor(() =>
+      expect(screen.getByText(/--daemon-auth-token stored-proxy-token/)).toBeTruthy(),
+    );
+  });
+
+  it('desktop 新增：没有对象 id 时不渲染回显按钮', async () => {
+    renderEnvironments();
+    fireEvent.click((await screen.findByRole('button', { name: '桌面端' })));
+    await waitFor(() => expect(screen.getByText('桌面主机')).toBeTruthy());
+    expect(screen.queryByRole('button', { name: '显示已存令牌' })).toBeNull();
+  });
+
   it('探测失败：调用 probeObject，ok:false 把错误文案抛给 toast', async () => {
     probeObject.mockResolvedValue({ ok: false, windows: [], error: '中继连接失败' });
     renderEnvironments([mobileObject, desktopObject]);
@@ -236,10 +294,12 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
 
     // Radix single-type ToggleGroup items expose role="radio" (same as the OS segment above)
     fireEvent.click(screen.getByRole('radio', { name: 'Windows (cmd)' }));
-    // jsdom collapses the multi-line block to spaces — assert the distinctive cmd.exe fragments
-    expect(screen.getByText(new RegExp(`set RELAY_TOKEN=${tokenInput.value}`))).toBeTruthy();
-    expect(screen.getByText(/set RELAY_PORT=9444/)).toBeTruthy();
-    expect(screen.getByText(/set CDP_PORT=9333/)).toBeTruthy();
+    // One executable line: the user pastes the whole thing into cmd
+    expect(
+      screen.getByText(
+        `set RELAY_TOKEN=${tokenInput.value} && set RELAY_PORT=9444 && set CDP_PORT=9333 && node relay.mjs`,
+      ),
+    ).toBeTruthy();
 
     fireEvent.click(screen.getByRole('radio', { name: 'macOS / Linux' }));
     expect(screen.getByText(new RegExp(`RELAY_TOKEN=${tokenInput.value} RELAY_PORT=9444`))).toBeTruthy();

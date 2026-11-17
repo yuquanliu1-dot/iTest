@@ -34,17 +34,22 @@ describe('proxyCommand', () => {
 });
 
 describe('relayCommandWin', () => {
-  it('emits per-line set commands for cmd.exe (no VAR=value prefix syntax there)', () => {
+  // One line on purpose: the block is both displayed and copied, and users paste it whole —
+  // a multi-line block that renders as one line (CSS collapses \n) would fail when run.
+  it('joins the set commands and the launch with && so it runs as a single command', () => {
     expect(relayCommandWin('5555', 'tok', '<先生成令牌>')).toBe(
-      'set RELAY_TOKEN=tok\nset RELAY_PORT=5555\nset CDP_PORT=9333\nnode relay.mjs',
+      'set RELAY_TOKEN=tok && set RELAY_PORT=5555 && set CDP_PORT=9333 && node relay.mjs',
     );
+  });
+  it('never contains a newline', () => {
+    expect(relayCommandWin('9444', 'tok', '<先生成令牌>')).not.toMatch(/\n/);
   });
   it('empty port falls back to 9444; empty token keeps the localized placeholder', () => {
     expect(relayCommandWin('', '', '<先生成令牌>')).toBe(
-      'set RELAY_TOKEN=<先生成令牌>\nset RELAY_PORT=9444\nset CDP_PORT=9333\nnode relay.mjs',
+      'set RELAY_TOKEN=<先生成令牌> && set RELAY_PORT=9444 && set CDP_PORT=9333 && node relay.mjs',
     );
     expect(relayCommandWin('   ', 'tok', '<先生成令牌>')).toBe(
-      'set RELAY_TOKEN=tok\nset RELAY_PORT=9444\nset CDP_PORT=9333\nnode relay.mjs',
+      'set RELAY_TOKEN=tok && set RELAY_PORT=9444 && set CDP_PORT=9333 && node relay.mjs',
     );
   });
 });

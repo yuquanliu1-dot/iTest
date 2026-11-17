@@ -476,3 +476,50 @@ describe('POST /environments/test-mobile', () => {
     expect(parsed.method).toBe('server/discover');
   });
 });
+
+describe('POST /environment-objects/:id/reveal-token', () => {
+  it('desktop object → returns the decrypted token', async () => {
+    const { objectId } = await makeObject('desktop', 'reveal-desktop', { host: '10.1.1.5', port: 4311, token: 'relay-plain-1' });
+    const r = await request(app).post(`/api/environment-objects/${objectId}/reveal-token`);
+    expect(r.status).toBe(200);
+    expect(r.body).toEqual({ token: 'relay-plain-1' });
+  });
+
+  it('mobile object → returns the decrypted token too', async () => {
+    const { objectId } = await makeObject('mobile', 'reveal-mobile', { os: 'ios', deviceRef: 'iPhone 15', token: 'proxy-plain-1' });
+    const r = await request(app).post(`/api/environment-objects/${objectId}/reveal-token`);
+    expect(r.status).toBe(200);
+    expect(r.body.token).toBe('proxy-plain-1');
+  });
+
+  it('object with no stored token → 200 with an empty token, not an error', async () => {
+    const { objectId } = await makeObject('desktop', 'reveal-none', { host: '10.1.1.5', port: 4311 });
+    const r = await request(app).post(`/api/environment-objects/${objectId}/reveal-token`);
+    expect(r.status).toBe(200);
+    expect(r.body.token).toBe('');
+  });
+
+  it('db object → 400 invalid_object_type (only desktop/mobile carry a generated token)', async () => {
+    const { objectId } = await makeObject('db', 'reveal-db', { host: 'db.example.com', port: 5432, dbName: 'app', user: 'u', password: 'p' });
+    const r = await request(app).post(`/api/environment-objects/${objectId}/reveal-token`);
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('invalid_object_type');
+  });
+
+  it('missing object → 404 not_found', async () => {
+    const r = await request(app).post('/api/environment-objects/00000000-0000-0000-0000-000000000000/reveal-token');
+    expect(r.status).toBe(404);
+    expect(r.body.error).toBe('not_found');
+  });
+
+  it('corrupt ciphertext → 500 invalid_object_secret (never hand back garbage)', async () => {
+    const { objectId } = await makeObject('desktop', 'reveal-corrupt', { host: '10.1.1.5', port: 4311, token: 'plain' });
+    await pool.query(
+      `UPDATE environment_objects SET payload = jsonb_set(payload, '{secret}', '{"c":"AAAA","i":"AAAA","t":"AAAA"}') WHERE id = $1`,
+      [objectId],
+    );
+    const r = await request(app).post(`/api/environment-objects/${objectId}/reveal-token`);
+    expect(r.status).toBe(500);
+    expect(r.body.error).toBe('invalid_object_secret');
+  });
+});

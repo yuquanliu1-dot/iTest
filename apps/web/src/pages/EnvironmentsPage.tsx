@@ -313,10 +313,25 @@ export default function EnvironmentsPage() {
     onError: (e: Error) => toast(localizeApiError(e), 'error'),
   });
 
+  // Reveal the stored desktop/mobile token so the guide can show the full relay/proxy command on a
+  // later visit (the token is never echoed on read; without this the user must regenerate and overwrite it).
+  const revealToken = useMutation({
+    mutationFn: (objectId: string) => api.environments.revealToken(objectId),
+    onSuccess: (r) => {
+      if (!r.token) {
+        toast(t('environments:guide.noStoredToken'), 'error');
+        return;
+      }
+      setObjForm((f) => ({ ...f, token: r.token }));
+    },
+    onError: (e: Error) => toast(localizeApiError(e), 'error'),
+  });
+
   const openObjForm = (env: Environment, objectType: ObjType, object: EnvironmentObject | null) => {
     testConn.reset();
     probeDesktopForm.reset();
     testMobileForm.reset();
+    revealToken.reset();
     const p = (object?.payload ?? {}) as Record<string, unknown>;
     setObjForm({
       ...EMPTY_OBJ_FORM,
@@ -688,6 +703,8 @@ export default function EnvironmentsPage() {
                   onTokenChange={(token) => setObjForm((f) => ({ ...f, token }))}
                   mobileOs={objForm.mobileOs}
                   isEdit={!!objForm.object}
+                  onReveal={objForm.object ? () => revealToken.mutate(objForm.object!.id) : undefined}
+                  revealing={revealToken.isPending}
                 />
                 <Input
                   label={t('environments:form.objNameLabel')}
@@ -740,6 +757,8 @@ export default function EnvironmentsPage() {
                   onTokenChange={(token) => setObjForm((f) => ({ ...f, token }))}
                   relayPort={objForm.desktopPort}
                   isEdit={!!objForm.object}
+                  onReveal={objForm.object ? () => revealToken.mutate(objForm.object!.id) : undefined}
+                  revealing={revealToken.isPending}
                 />
                 <Input
                   label={t('environments:form.objNameLabel')}

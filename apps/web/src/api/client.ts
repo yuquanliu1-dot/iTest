@@ -324,6 +324,9 @@ export const api = {
       }),
     patchObject: (id: string, body: Partial<{ label: string; payload: Record<string, unknown> }>) =>
       request<EnvironmentObject>(`/environment-objects/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+    /** Reveal the stored token of a desktop/mobile object (setup guide re-display); db/ssh/web are rejected server-side. */
+    revealToken: (id: string) =>
+      request<{ token: string }>(`/environment-objects/${id}/reveal-token`, { method: 'POST' }),
     removeObject: (id: string) =>
       request<{ ok: boolean }>(`/environment-objects/${id}`, { method: 'DELETE' }),
     /** Probe a desktop object through its relay: 200 + { ok:false, error } IS the connection failure (error is already user-facing Chinese). */

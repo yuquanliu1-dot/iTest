@@ -19,14 +19,17 @@ export function relayCommand(relayPort: string, token: string, tokenPlaceholder:
   return `RELAY_TOKEN=${token || tokenPlaceholder} RELAY_PORT=${relayPort.trim() || '9444'} CDP_PORT=9333 node relay.mjs`;
 }
 
-/** Windows cmd.exe variant: `VAR=value command` prefixes are POSIX-only there, so emit one `set` per line. */
+/** Windows cmd.exe variant: `VAR=value command` prefixes are POSIX-only there, so set the vars with
+ *  `set` first. Joined with `&&` into ONE line on purpose — this string is both displayed and copied,
+ *  and users paste it whole; a multi-line block would render as one line (CSS collapses \n) and then
+ *  fail when executed. (cmd supports &&; PowerShell 5.1 does not.) */
 export function relayCommandWin(relayPort: string, token: string, tokenPlaceholder: string): string {
   return [
     `set RELAY_TOKEN=${token || tokenPlaceholder}`,
     `set RELAY_PORT=${relayPort.trim() || '9444'}`,
     'set CDP_PORT=9333',
     'node relay.mjs',
-  ].join('\n');
+  ].join(' && ');
 }
 
 /** agent-device proxy start command (fixed --daemon-auth-token mode from docs/remote-device-machine.md). */
