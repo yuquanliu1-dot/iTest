@@ -345,6 +345,19 @@ export default function CaseDetail() {
     return names;
   }, [environments, caseEnvId]);
 
+  // Mobile / desktop device candidates in the case's environment: the object's label is the reference key cases bind by
+  // (same local-defaultEnvId basis as webOptions, so the dropdown stays consistent with the environment about to be saved).
+  const mobileOptions = useMemo(() => {
+    const env = environments?.find((e) => e.id === caseEnvId);
+    if (!env) return [];
+    return env.objects.filter((o) => o.objectType === 'mobile').map((o) => o.label);
+  }, [environments, caseEnvId]);
+  const desktopOptions = useMemo(() => {
+    const env = environments?.find((e) => e.id === caseEnvId);
+    if (!env) return [];
+    return env.objects.filter((o) => o.objectType === 'desktop').map((o) => o.label);
+  }, [environments, caseEnvId]);
+
   const { data: datasetList } = useQuery({
     queryKey: ['datasets', projectId],
     queryFn: () => api.datasets.list(projectId!),
@@ -549,17 +562,13 @@ export default function CaseDetail() {
     onError: (e: Error) => toast(localizeApiError(e), 'error'),
   });
 
-  /** Execution platform switch: web/desktop (mobile stays display-only — the backend rejects switching TO mobile
-   *  without the full mobile config, which only the API/mobile-recorder path provides).
-   *  Switching to desktop auto-binds the bound node or the first registered one; zero nodes → info toast, no request. */
-  const { data: execNodes } = useQuery({
-    queryKey: ['executionNodes', projectId],
-    queryFn: () => api.executionNodes.list(projectId!),
-    enabled: !!projectId,
-  });
+  /** Execution platform switch: web/mobile/desktop. Switching to mobile/desktop server-side requires the case's
+   *  environment to carry such a device object (mobile_config_required / desktop_config_required otherwise).
+   *  Switching to desktop auto-binds the bound device or the first one in the environment; zero devices → info toast, no request.
+   *  The device binding is an environment object's label (scoped to the case's bound environment). */
   const switchPlatform = useMutation({
-    mutationFn: (v: { platform: 'web' | 'mobile' | 'desktop'; desktopNodeId?: string | null }) =>
-      api.cases.patch(id!, { platform: v.platform, desktopNodeId: v.desktopNodeId }),
+    mutationFn: (v: { platform: 'web' | 'mobile' | 'desktop'; mobileServiceRef?: string | null; desktopServiceRef?: string | null }) =>
+      api.cases.patch(id!, { platform: v.platform, mobileServiceRef: v.mobileServiceRef, desktopServiceRef: v.desktopServiceRef }),
     onSuccess: () => {
       toast(t('cases:saved'), 'success');
       qc.invalidateQueries({ queryKey: ['case', id] });
@@ -570,12 +579,12 @@ export default function CaseDetail() {
 
   const onSwitchPlatform = (v: 'web' | 'mobile' | 'desktop') => {
     if (v === 'desktop') {
-      const nodeId = caseDetail?.desktopNodeId ?? (execNodes ?? [])[0]?.id ?? null;
-      if (!nodeId) {
+      const ref = caseDetail?.desktopServiceRef ?? desktopOptions[0] ?? null;
+      if (!ref) {
         toast(t('cases:desktopNoNodesHint'), 'info');
         return;
       }
-      switchPlatform.mutate({ platform: 'desktop', desktopNodeId: nodeId });
+      switchPlatform.mutate({ platform: 'desktop', desktopServiceRef: ref });
       return;
     }
     switchPlatform.mutate({ platform: v });
@@ -878,6 +887,8 @@ export default function CaseDetail() {
                   </div>
                   <label className="flex flex-col gap-1">
                     <span className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>{t('cases:defaultEnv')}</span>
+                    {/* Environment switch persists through the runtime save; the server clears mobile/desktopServiceRef
+                        (and keeps webServiceRef) when defaultEnvId changes, so no client-side clearing is needed here. */}
                     <select
                       className="input-base input-sm"
                       value={defaultEnvId ?? ''}
@@ -1442,28 +1453,49 @@ export default function CaseDetail() {
                   <span className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>{t('cases:desktopNodeLabel')}</span>
                   <select
                     className="input-base input-sm"
-                    value={caseDetail.desktopNodeId ?? ''}
+                    value={caseDetail.desktopServiceRef ?? ''}
                     disabled={switchPlatform.isPending}
-                    onChange={(e) => switchPlatform.mutate({ platform: 'desktop', desktopNodeId: e.target.value || null })}
+                    onChange={(e) => switchPlatform.mutate({ platform: 'desktop', desktopServiceRef: e.target.value || null })}
                   >
-                    {caseDetail.desktopNodeId === null && <option value="">{t('cases:desktopNodeUnbound')}</option>}
-                    {(execNodes ?? []).map((n) => (
-                      <option key={n.id} value={n.id}>{n.name}</option>
+                    {caseDetail.desktopServiceRef === null && <option value="">{t('cases:desktopNodeUnbound')}</option>}
+                    {desktopOptions.map((label) => (
+                      <option key={label} value={label}>{label}</option>
                     ))}
                   </select>
-                  {(execNodes ?? []).length === 0 && (
-                    <button
-                      type="button"
-                      className="text-[11px] text-left mt-1 cursor-pointer"
-                      style={{ color: 'var(--info)' }}
-                      onClick={() => navigate(projectId ? `/p/${projectId}/execution-nodes` : '/')}
-                    >
-                      {t('cases:desktopNoNodesAction')}
-                    </button>
+                  {desktopOptions.length === 0 && (
+                    <>
+                      <p className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
+                        {t('cases:desktopNoNodesHint')}
+                      </p>
+                      <button
+                        type="button"
+                        className="text-[11px] text-left mt-1 cursor-pointer"
+                        style={{ color: 'var(--info)' }}
+                        onClick={() => navigate(projectId ? `/p/${projectId}/environments` : '/')}
+                      >
+                        {t('cases:desktopNoNodesAction')}
+                      </button>
+                    </>
                   )}
                   <p className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
                     {t('cases:desktopNodeHint')}
                   </p>
+                </div>
+              )}
+              {caseDetail.platform === 'mobile' && (
+                <div className="flex flex-col gap-1 mt-3">
+                  <span className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>{t('cases:platformMobile')}</span>
+                  <select
+                    className="input-base input-sm"
+                    value={caseDetail.mobileServiceRef ?? ''}
+                    disabled={switchPlatform.isPending}
+                    onChange={(e) => switchPlatform.mutate({ platform: 'mobile', mobileServiceRef: e.target.value || null })}
+                  >
+                    {caseDetail.mobileServiceRef === null && <option value="">{t('cases:mobileUnbound')}</option>}
+                    {mobileOptions.map((label) => (
+                      <option key={label} value={label}>{label}</option>
+                    ))}
+                  </select>
                 </div>
               )}
             </div>
@@ -1853,7 +1885,8 @@ export default function CaseDetail() {
               <MobileRecorder
                 caseId={id!}
                 projectId={projectId}
-                defaultTargetId={caseDetail.mobileDeviceTargetId ?? undefined}
+                defaultTargetRef={caseDetail.mobileServiceRef ?? undefined}
+                environmentId={caseEnvId ?? undefined}
                 onClose={() => {
                   setMobileRecorderOpen(false);
                   qc.invalidateQueries({ queryKey: ['case', id] });

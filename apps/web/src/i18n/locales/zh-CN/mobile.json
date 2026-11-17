@@ -1,7 +1,7 @@
 {
   "title": "移动录制",
-  "selectTarget": "选择设备目标",
-  "pleaseSelectTarget": "请先选择设备目标",
+  "selectTarget": "选择移动端",
+  "pleaseSelectTarget": "请先选择移动端",
   "start": "启动",
   "finish": "完成",
   "startFailed": "启动失败",

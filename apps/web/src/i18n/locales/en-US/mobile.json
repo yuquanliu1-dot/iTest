@@ -1,7 +1,7 @@
 {
   "title": "Mobile Recorder",
-  "selectTarget": "Select device target",
-  "pleaseSelectTarget": "Please select a device target first",
+  "selectTarget": "Select mobile device",
+  "pleaseSelectTarget": "Select a mobile device first",
   "start": "Start",
   "finish": "Finish",
   "startFailed": "Failed to start",

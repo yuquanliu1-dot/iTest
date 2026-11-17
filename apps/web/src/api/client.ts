@@ -456,10 +456,12 @@ export const api = {
         requirementNo: string | null;
         /** Track 1: case-level expected outcome description. Empty string is converted to null by the caller. */
         expectedOutcome: string | null;
-        /** Execution platform; switching TO mobile is rejected server-side without the full mobile config. */
+        /** Execution platform; switching to mobile/desktop server-side requires the bound environment to carry such a device object. */
         platform?: 'web' | 'mobile' | 'desktop';
-        /** Desktop execution node (execution_nodes.id); required when platform='desktop'. */
-        desktopNodeId?: string | null;
+        /** Mobile device = environment mobile object's label (the reference key); required context when platform='mobile'. */
+        mobileServiceRef?: string | null;
+        /** Desktop device = environment desktop object's label; required context when platform='desktop'. */
+        desktopServiceRef?: string | null;
       }>,
     ) => request<TestCase>(`/cases/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
     remove: (id: string) => request<{ ok: boolean }>(`/cases/${id}`, { method: 'DELETE' }),
@@ -925,28 +927,6 @@ export const api = {
       request<Scenario>(`/scenarios/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
     remove: (id: string) =>
       request<{ ok: boolean }>(`/scenarios/${id}`, { method: 'DELETE' }),
-  },
-  deviceTargets: {
-    list: (projectId: string) => request<DeviceTarget[]>(`/projects/${projectId}/device-targets`),
-    create: (projectId: string, body: DeviceTargetSaveBody) =>
-      request<DeviceTarget>(`/projects/${projectId}/device-targets`, { method: 'POST', body: JSON.stringify(body) }),
-    update: (projectId: string, id: string, body: DeviceTargetSaveBody) =>
-      request<DeviceTarget>(`/projects/${projectId}/device-targets/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
-    remove: (projectId: string, id: string) =>
-      request<{ ok: true }>(`/projects/${projectId}/device-targets/${id}`, { method: 'DELETE' }),
-  },
-  executionNodes: {
-    list: (projectId: string) => request<ExecutionNode[]>(`/projects/${projectId}/execution-nodes`),
-    create: (projectId: string, body: ExecutionNodeSaveBody) =>
-      request<ExecutionNode>(`/projects/${projectId}/execution-nodes`, { method: 'POST', body: JSON.stringify(body) }),
-    update: (projectId: string, id: string, body: ExecutionNodeSaveBody) =>
-      request<ExecutionNode>(`/projects/${projectId}/execution-nodes/${id}`, { method: 'PUT', body: JSON.stringify(body) }),
-    remove: (projectId: string, id: string) =>
-      request<{ ok: true }>(`/projects/${projectId}/execution-nodes/${id}`, { method: 'DELETE' }),
-    usage: (projectId: string, id: string) =>
-      request<{ caseCount: number }>(`/projects/${projectId}/execution-nodes/${id}/usage`),
-    probe: (projectId: string, id: string) =>
-      request<ExecutionNodeProbeResult>(`/projects/${projectId}/execution-nodes/${id}/probe`, { method: 'POST' }),
   },
 };
 
@@ -1479,10 +1459,11 @@ export interface TestCase {
   expectedOutcome?: string | null;
   platform?: 'web' | 'mobile' | 'desktop';
   mobileOs?: 'ios' | 'android' | null;
-  mobileDeviceTargetId?: string | null;
+  /** Mobile device = environment mobile object's label (the reference key cases bind by); null = unbound. */
+  mobileServiceRef?: string | null;
   appRef?: { bundleId: string; appPath?: string; launchArgs?: string[] } | null;
-  /** Desktop platform: bound execution node id (null = unbound). */
-  desktopNodeId?: string | null;
+  /** Desktop device = environment desktop object's label (null = unbound). */
+  desktopServiceRef?: string | null;
   createdBy?: Creator | null;
   /** Step solidification progress (backfilled by the list API): total = step count, compiled = solidified step count. */
   stepsTotal?: number;
@@ -1884,65 +1865,6 @@ export interface DatasetDetail {
   createdAt: string;
   updatedAt: string;
   createdBy?: Creator | null;
-}
-export interface DeviceTarget {
-  id: string;
-  projectId: string;
-  name: string;
-  mobileOs: 'ios' | 'android';
-  deviceRef: string;
-  appBundleId: string | null;
-  appPath: string | null;
-  launchArgs: string[];
-  /** Remote device machine endpoint (agent-device proxy URL); null = the simulator lives on the api host. */
-  remoteEndpoint: string | null;
-  /** Masked placeholder of the stored daemon auth token (never the real secret). */
-  remoteAuthToken: string | null;
-  hasRemoteAuthToken: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
-/** Create/update body for a device target: the auth token goes in as plaintext and comes back masked. */
-export interface DeviceTargetSaveBody {
-  name: string;
-  mobileOs: 'ios' | 'android';
-  deviceRef: string;
-  appBundleId: string | null;
-  appPath: string | null;
-  launchArgs: string[];
-  remoteEndpoint: string | null;
-  remoteAuthToken: string | null;
-}
-export interface ExecutionNode {
-  id: string;
-  projectId: string;
-  name: string;
-  /** Relay host (LAN IP); the relay forwards to the app's loopback CDP port. */
-  host: string;
-  port: number;
-  /** Masked placeholder of the stored relay auth token (never the real secret). */
-  authToken: string | null;
-  hasAuthToken: boolean;
-  enabled: boolean;
-  createdAt: string;
-  updatedAt: string;
-}
-
-/** Create/update body for an execution node: the relay token goes in as plaintext and comes back masked. */
-export interface ExecutionNodeSaveBody {
-  name: string;
-  host: string;
-  port: number;
-  authToken: string | null;
-  enabled?: boolean;
-}
-
-/** POST /:id/probe result: window listing through the relay (probe is disconnected without killing the app). */
-export interface ExecutionNodeProbeResult {
-  ok: boolean;
-  windows: Array<{ title: string; url: string }>;
-  error?: string;
 }
 export interface VariableReport {
   undefined: Array<{ stepOrder: number; field: string; name: string }>;

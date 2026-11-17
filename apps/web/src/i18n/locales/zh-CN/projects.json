@@ -30,8 +30,6 @@
   "createdBy": "创建人 {{name}}",
   "manageEnvironments": "环境管理",
   "datasets": "数据集",
-  "deviceTargets": "设备目标",
-  "executionNodes": "执行节点",
   "loadingVersions": "加载版本…",
   "noVersions": "暂无版本",
   "versionStats": "用例 {{cases}} · 计划 {{plans}}",

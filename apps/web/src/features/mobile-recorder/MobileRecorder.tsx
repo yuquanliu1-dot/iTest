@@ -1,8 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { localizeApiError } from '../../i18n';
 import { useQuery } from '@tanstack/react-query';
-import { api, type DeviceTarget } from '../../api/client';
+import { api, type Environment } from '../../api/client';
 import { useUIStore } from '../../stores/ui';
 import { type StepClip } from '../../stores/stepClipboard';
 import Button from '../../components/ui/Button';
@@ -16,45 +16,65 @@ interface AccessibilityNode {
   text?: string;
 }
 
+/** One selectable mobile device: an environment mobile object (label is the reference key; os feeds the option text). */
+interface MobileTarget {
+  label: string;
+  os: string;
+}
+
 export interface MobileRecorderProps {
   caseId: string;
-  defaultTargetId?: string;
-  /** The projectId currently selected by the user in ProjectsHome (used for deviceTargets.list). The caller fetches it from the store. */
+  /** The case's bound mobile device (environment object label); preselects the dropdown. */
+  defaultTargetRef?: string;
+  /** The case's bound environment id; absent → the project's default environment. */
+  environmentId?: string;
+  /** The projectId currently selected by the user in ProjectsHome (used for environments.list). The caller fetches it from the store. */
   projectId: string;
   onClose: () => void;
 }
 
 /** Mobile recording UI (placeholder implementation):
- *  - Top toolbar: device target dropdown + start/finish/close buttons
+ *  - Top toolbar: mobile device dropdown + start/finish/close buttons
  *  - Center: iframe embedding viewerUrl (placeholder text; viewerUrl is currently provided by the backend API)
  *  - Right: accessibility tree list (placeholder mock data; the real snapshot is pushed by the backend over WS)
  *  - Tapping a node → pushes a step to onRecordedSteps; the caller writes it into case.steps
  *
- * The backend REST/WS protocol will be wired through the device-targets service layer once that commit lands;
+ * The backend REST/WS protocol will be wired through the environment mobile-object flow once that commit lands;
  * this component only handles "presentation + event flow" and doesn't talk to the protocol directly. */
-export default function MobileRecorder({ caseId, defaultTargetId, projectId, onClose }: MobileRecorderProps) {
+export default function MobileRecorder({ caseId, defaultTargetRef, environmentId, projectId, onClose }: MobileRecorderProps) {
   const toast = useUIStore((s) => s.showToast);
   const { t } = useTranslation();
-  const [targetId, setTargetId] = useState<string | undefined>(defaultTargetId);
+  const [targetRef, setTargetRef] = useState<string | undefined>(defaultTargetRef);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
   const [tree, setTree] = useState<AccessibilityNode[]>([]);
   const [recordedSteps, setRecordedSteps] = useState<StepClip[]>([]);
 
-  const { data: targets } = useQuery({
-    queryKey: ['deviceTargets', projectId],
-    queryFn: () => api.deviceTargets.list(projectId),
+  const { data: environments } = useQuery({
+    queryKey: ['environments', projectId],
+    queryFn: () => api.environments.list(projectId),
     enabled: !!projectId,
   });
 
+  // Environment resolution: the case's bound environment wins; fall back to the project default (same rule as CaseDetail's caseEnvId).
+  const selectedEnvId = environmentId ?? (environments ?? []).find((e) => e.isDefault)?.id ?? null;
+  // Mobile device candidates = mobile objects of the selected environment; the label is what the case binds by.
+  const mobileTargets = useMemo<MobileTarget[]>(() => {
+    const env: Environment | undefined = (environments ?? []).find((e) => e.id === selectedEnvId);
+    if (!env) return [];
+    return env.objects
+      .filter((o) => o.objectType === 'mobile')
+      .map((o) => ({ label: o.label, os: String((o.payload as Record<string, unknown>)?.os ?? '') }));
+  }, [environments, selectedEnvId]);
+
   // Start a mobile recording session (placeholder: fetch directly to the backend; will merge with the ws protocol later)
   const start = async () => {
-    if (!targetId) { toast(t('mobile:pleaseSelectTarget'), 'error'); return; }
+    if (!targetRef) { toast(t('mobile:pleaseSelectTarget'), 'error'); return; }
     try {
       const r = await fetch('/api/recorder/mobile-sessions', {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ caseId, deviceTargetId: targetId }),
+        body: JSON.stringify({ caseId, mobileServiceRef: targetRef }),
       });
       if (!r.ok) {
         const err = await r.json().catch(() => ({ message: t('mobile:startFailed') }));
@@ -146,15 +166,15 @@ export default function MobileRecorder({ caseId, defaultTargetId, projectId, onC
         <span className="text-[13px] font-medium">{t('mobile:title')}</span>
         <select
           className="input-base input-sm"
-          value={targetId ?? ''}
-          onChange={(e) => setTargetId(e.target.value || undefined)}
+          value={targetRef ?? ''}
+          onChange={(e) => setTargetRef(e.target.value || undefined)}
         >
           <option value="">{t('mobile:selectTarget')}</option>
-          {(targets ?? []).map((target: DeviceTarget) => (
-            <option key={target.id} value={target.id}>{target.name} ({target.mobileOs})</option>
+          {mobileTargets.map((target) => (
+            <option key={target.label} value={target.label}>{target.label} ({target.os})</option>
           ))}
         </select>
-        <Button size="sm" onClick={start} disabled={!targetId || !!sessionId}>
+        <Button size="sm" onClick={start} disabled={!targetRef || !!sessionId}>
           <Icon name="play" size={12} />
           {t('mobile:start')}
         </Button>

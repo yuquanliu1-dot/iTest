@@ -12,8 +12,6 @@ import LandingPage from './pages/LandingPage';
 import ProjectsHome from './pages/ProjectsHome';
 import EnvironmentsPage from './pages/EnvironmentsPage';
 import DatasetsPage from './pages/DatasetsPage';
-import DeviceTargetsPage from './pages/DeviceTargetsPage';
-import ExecutionNodesPage from './pages/ExecutionNodesPage';
 import Dashboard from './pages/Dashboard';
 import AssistantPage from './pages/AssistantPage';
 import GroupsPage from './pages/GroupsPage';
@@ -59,10 +57,6 @@ export default function App() {
         <Route path="/p/:projectId/environments" element={<EnvironmentsPage />} />
         {/* Project-level dataset maintenance: same level as the environments page, no version context needed */}
         <Route path="/p/:projectId/datasets" element={<DatasetsPage />} />
-        {/* Project-level device target maintenance: simulator/emulator config for mobile cases */}
-        <Route path="/p/:projectId/device-targets" element={<DeviceTargetsPage />} />
-        {/* Project-level execution node maintenance: remote machines hosting the Electron app (relay + CDP) for desktop cases */}
-        <Route path="/p/:projectId/execution-nodes" element={<ExecutionNodesPage />} />
         <Route path="/p/:projectId" element={<ProjectGuard />}>
           {/* Versioned nested path /v/:versionId/...: the version is written to the store when "entering" from the ProjectsHome row */}
           <Route path="v/:versionId">
