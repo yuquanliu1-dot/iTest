@@ -92,10 +92,6 @@ export interface CreateCaseInput {
   priority?: string;
   url?: string | null;
   webServiceRef?: string | null;
-  /** Mobile device object bound to the case (an environment_objects label of type 'mobile' in the bound environment). */
-  mobileServiceRef?: string | null;
-  /** Desktop device object bound to the case (an environment_objects label of type 'desktop' in the bound environment). */
-  desktopServiceRef?: string | null;
   windowStrategy?: string;
   windowWidth?: number | null;
   windowHeight?: number | null;
@@ -539,8 +535,9 @@ export async function copyCaseCore({ caseId, targetGroupId, targetVersionId }: C
       windowWidth: src.windowWidth,
       windowHeight: src.windowHeight,
       incognito: src.incognito,
-      // Mobile config: the device now lives inside the environment, so the case only carries the object label.
-      // appRef/bundleId identify the app itself and remain usable cross-project.
+      // Mobile / desktop config: the device now lives inside the environment, so the case only carries the object label
+      // (environment-scoped, dropped on a cross-project copy alongside defaultEnvId).
+      // appRef is the app package itself and remains usable cross-project.
       platform: src.platform,
       appRef: src.appRef,
       // Environment-side bindings (default env / named web / mobile / desktop service) point at project-scoped environment objects:

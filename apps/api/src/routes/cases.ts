@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { z } from 'zod';
 import { db } from '../db/client.js';
-import { caseRepairs, testCases, groups, scenarios, projectVersions, projects, testSteps, reports, planRunCases, planRuns } from '../db/schema.js';
+import { caseRepairs, environmentObjects, testCases, groups, scenarios, projectVersions, projects, testSteps, reports, planRunCases, planRuns } from '../db/schema.js';
 import { and, desc, eq, inArray, isNotNull, sql } from 'drizzle-orm';
 import { HttpError } from '../middleware/errorHandler.js';
 import { assertCaseVisible, assertProductLineVisible, assertProjectVisible, assertVersionVisible, visibleProjectIds } from '../services/projectAccess.js';
@@ -21,10 +21,6 @@ const CaseBodyBase = z.object({
   versionId: z.string().uuid().optional(),
   url: z.string().optional(),
   webServiceRef: z.string().max(64).nullable().optional(),
-  /** Mobile device object bound to the case (an environment_objects label of type 'mobile' in the bound environment). */
-  mobileServiceRef: z.string().max(120).nullable().optional(),
-  /** Desktop device object bound to the case (an environment_objects label of type 'desktop' in the bound environment). */
-  desktopServiceRef: z.string().max(120).nullable().optional(),
   windowStrategy: z.enum(['maximize', 'current', 'custom']).default('maximize'),
   windowWidth: z.number().int().min(200).max(10000).optional(),
   windowHeight: z.number().int().min(200).max(10000).optional(),
@@ -73,6 +69,10 @@ const PatchBody = CaseBodyBase.partial()
     // 2026-10-07: mobile support; 2026-11-16: desktop (Electron) support
     // 2026-11-17: the mobile / desktop device now lives inside the environment — the case binds it by object label.
     platform: z.enum(['web', 'mobile', 'desktop']).optional(),
+    /** Mobile device object bound to the case (an environment_objects label of type 'mobile' in the bound environment). */
+    mobileServiceRef: z.string().max(120).nullable().optional(),
+    /** Desktop device object bound to the case (an environment_objects label of type 'desktop' in the bound environment). */
+    desktopServiceRef: z.string().max(120).nullable().optional(),
     appRef: z.object({
       bundleId: z.string().min(1).max(256),
       appPath: z.string().optional(),
@@ -356,16 +356,30 @@ casesRoute.patch('/:id', async (req, res) => {
   // Platform switch validation (2026-11-17): the mobile / desktop device now lives inside the environment.
   // Switching to mobile / desktop requires an environment that actually carries such an object;
   // switching to web clears the device references.
+  //
+  // The device refs are scoped to the bound environment (the reference key is the object's label):
+  //  - changing the environment clears a ref the request does not re-supply — the label may not exist there any more;
+  //  - a ref that IS supplied must name an object of the matching type in the bound environment.
+  // `enabled` is deliberately not checked here — it is a runtime condition that can flip at any time;
+  // the desktop engine rejects a disabled device at execution time.
+  const existingRow = (await db.select({ defaultEnvId: testCases.defaultEnvId })
+    .from(testCases).where(eq(testCases.id, req.params.id!)).limit(1))[0];
+  if (!existingRow) throw new HttpError(404, 'not_found', 'case not found');
+  const existingEnvId = existingRow.defaultEnvId ?? null;
+  const nextEnvId = body.defaultEnvId !== undefined ? body.defaultEnvId : existingEnvId;
+  if (body.defaultEnvId !== undefined && body.defaultEnvId !== existingEnvId) {
+    // Environment changed: a ref that is not re-supplied no longer names anything in the new environment.
+    if (body.mobileServiceRef === undefined) body.mobileServiceRef = null;
+    if (body.desktopServiceRef === undefined) body.desktopServiceRef = null;
+  }
   if (body.platform !== undefined) {
-    const existing = await getCaseDetail(req.params.id!);
-    const envId = body.defaultEnvId !== undefined ? body.defaultEnvId : (existing?.defaultEnvId ?? null);
     if (body.platform === 'mobile') {
-      if (!envId || !(await environmentHasObject(envId, 'mobile'))) {
+      if (!nextEnvId || !(await environmentHasObject(nextEnvId, 'mobile'))) {
         throw new HttpError(400, 'mobile_config_required', 'mobile case requires an environment with a mobile device object');
       }
       body.desktopServiceRef = null;
     } else if (body.platform === 'desktop') {
-      if (!envId || !(await environmentHasObject(envId, 'desktop'))) {
+      if (!nextEnvId || !(await environmentHasObject(nextEnvId, 'desktop'))) {
         throw new HttpError(400, 'desktop_config_required', 'desktop case requires an environment with a desktop device object');
       }
       body.mobileServiceRef = null;
@@ -377,15 +391,28 @@ casesRoute.patch('/:id', async (req, res) => {
       body.appRef = null;
     }
   }
+  // A surviving ref must name an object of the matching type in the bound environment.
+  if (body.mobileServiceRef) {
+    if (!nextEnvId || !(await environmentHasObject(nextEnvId, 'mobile', body.mobileServiceRef))) {
+      throw new HttpError(400, 'mobile_config_required', 'mobile case requires an environment with a mobile device object');
+    }
+  }
+  if (body.desktopServiceRef) {
+    if (!nextEnvId || !(await environmentHasObject(nextEnvId, 'desktop', body.desktopServiceRef))) {
+      throw new HttpError(400, 'desktop_config_required', 'desktop case requires an environment with a desktop device object');
+    }
+  }
   // scenario matching / env ownership / tag org checks are enforced by the service as fallback
   res.json(await updateCase(req.params.id!, body));
 });
 
-/** Whether the environment carries an object of the given type (mobile / desktop device availability check). */
-async function environmentHasObject(environmentId: string, objectType: 'mobile' | 'desktop'): Promise<boolean> {
-  const { getEnvironment } = await import('../services/environments.service.js');
-  const env = await getEnvironment(environmentId);
-  return Boolean(env?.objects.some((o) => o.objectType === objectType));
+/** Whether the bound environment carries an object of the given type — optionally the one named by `label`
+ *  (a mobile / desktop ref stores the object's label, so a supplied ref must resolve inside this environment). */
+async function environmentHasObject(environmentId: string, objectType: 'mobile' | 'desktop', label?: string): Promise<boolean> {
+  const rows = await db.select({ id: environmentObjects.id, label: environmentObjects.label })
+    .from(environmentObjects)
+    .where(and(eq(environmentObjects.environmentId, environmentId), eq(environmentObjects.objectType, objectType)));
+  return label === undefined ? rows.length > 0 : rows.some((r) => r.label === label);
 }
 
 async function copyOneCase(caseId: string, targetGroupId: string, targetVersionId: string | null, user: NonNullable<Express.Request['user']>): Promise<unknown> {

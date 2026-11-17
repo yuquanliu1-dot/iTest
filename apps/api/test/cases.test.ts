@@ -616,6 +616,77 @@ describe('case platform binding via environment objects', () => {
     expect(back.body.mobileServiceRef).toBeNull();
     expect(back.body.desktopServiceRef).toBeNull();
   });
+
+  it('changing the environment clears a ref that is not re-supplied', async () => {
+    const { projectId, groupId, versionId } = await seedProject(pool);
+    const envA = await seedEnv(projectId, 'env-a');
+    await seedMobileObject(envA, 'iPhone 15');
+    const envB = await seedEnv(projectId, 'env-b'); // no mobile object
+    const c = await request(app).post('/api/cases').send({ title: 'ENV-切换清引用', groupId, versionId });
+    await request(app).patch(`/api/cases/${c.body.id}`).send({ defaultEnvId: envA });
+    const bind = await request(app)
+      .patch(`/api/cases/${c.body.id}`)
+      .send({ platform: 'mobile', mobileServiceRef: 'iPhone 15' });
+    expect(bind.status).toBe(200);
+    expect(bind.body.mobileServiceRef).toBe('iPhone 15');
+    // Switching only the environment must not require envB to carry a mobile object (the platform is unchanged),
+    // but the ref is not re-supplied → cleared (the label may not exist in the new environment).
+    const r = await request(app).patch(`/api/cases/${c.body.id}`).send({ defaultEnvId: envB });
+    expect(r.status).toBe(200);
+    expect(r.body.defaultEnvId).toBe(envB);
+    expect(r.body.mobileServiceRef).toBeNull();
+    const detail = await request(app).get(`/api/cases/${c.body.id}`);
+    expect(detail.body.mobileServiceRef).toBeNull();
+  });
+
+  it('changing the environment keeps a re-supplied valid ref', async () => {
+    const { projectId, groupId, versionId } = await seedProject(pool);
+    const envA = await seedEnv(projectId, 'env-a2');
+    await seedMobileObject(envA, 'iPhone 15');
+    const envB = await seedEnv(projectId, 'env-b2');
+    await seedMobileObject(envB, 'Pixel 7');
+    const c = await request(app).post('/api/cases').send({ title: 'ENV-切换带引用', groupId, versionId });
+    await request(app).patch(`/api/cases/${c.body.id}`).send({ defaultEnvId: envA });
+    await request(app).patch(`/api/cases/${c.body.id}`).send({ platform: 'mobile', mobileServiceRef: 'iPhone 15' });
+    const r = await request(app)
+      .patch(`/api/cases/${c.body.id}`)
+      .send({ defaultEnvId: envB, mobileServiceRef: 'Pixel 7' });
+    expect(r.status).toBe(200);
+    const detail = await request(app).get(`/api/cases/${c.body.id}`);
+    expect(detail.body.defaultEnvId).toBe(envB);
+    expect(detail.body.mobileServiceRef).toBe('Pixel 7');
+  });
+
+  it('rejects a supplied ref that does not exist in the bound environment', async () => {
+    const { projectId, groupId, versionId } = await seedProject(pool);
+    const envId = await seedEnv(projectId, 'ref-check-env');
+    await seedMobileObject(envId, 'iPhone 15');
+    const c = await request(app).post('/api/cases').send({ title: 'REF-不存在', groupId, versionId });
+    await request(app).patch(`/api/cases/${c.body.id}`).send({ defaultEnvId: envId });
+    // No platform switch: the supplied label must still resolve in the bound environment.
+    const plain = await request(app).patch(`/api/cases/${c.body.id}`).send({ mobileServiceRef: 'NO-SUCH-DEVICE' });
+    expect(plain.status).toBe(400);
+    expect(plain.body.error).toBe('mobile_config_required');
+    const switched = await request(app)
+      .patch(`/api/cases/${c.body.id}`)
+      .send({ platform: 'mobile', mobileServiceRef: 'NO-SUCH-DEVICE' });
+    expect(switched.status).toBe(400);
+    expect(switched.body.error).toBe('mobile_config_required');
+  });
+
+  it('a re-supplied desktop ref must exist in the bound environment too', async () => {
+    const { projectId, groupId, versionId } = await seedProject(pool);
+    const envId = await seedEnv(projectId, 'desktop-ref-env');
+    await seedDesktopObject(envId, 'relay-1');
+    const c = await request(app).post('/api/cases').send({ title: 'DESKTOP-REF', groupId, versionId });
+    await request(app).patch(`/api/cases/${c.body.id}`).send({ defaultEnvId: envId });
+    const ok = await request(app).patch(`/api/cases/${c.body.id}`).send({ desktopServiceRef: 'relay-1' });
+    expect(ok.status).toBe(200);
+    expect(ok.body.desktopServiceRef).toBe('relay-1');
+    const ghost = await request(app).patch(`/api/cases/${c.body.id}`).send({ desktopServiceRef: 'ghost' });
+    expect(ghost.status).toBe(400);
+    expect(ghost.body.error).toBe('desktop_config_required');
+  });
 });
 
 describe('steps PUT migration', () => {
