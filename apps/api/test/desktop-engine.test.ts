@@ -118,7 +118,9 @@ describe('DesktopEngine.execute', () => {
     const results = await engine.execute(input);
     expect(connectOverCDPMock).toHaveBeenCalledWith(
       'http://127.0.0.1:9222',
-      expect.objectContaining({ headers: { Authorization: 'Bearer tok' } }),
+      // noDefaults matters: Electron's CDP lacks browser-context management, so playwright's default
+      // overrides (Browser.setDownloadBehavior + browserContextId) fail the whole connect.
+      expect.objectContaining({ headers: { Authorization: 'Bearer tok' }, noDefaults: true }),
     );
     // The desktop path adopts the app's already-open window instead of creating a page.
     expect(executeCaseInBrowserMock).toHaveBeenCalledTimes(1);

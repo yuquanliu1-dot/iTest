@@ -145,7 +145,9 @@ describe('POST /environment-objects/:id/probe', () => {
     expect(connectOverCDPMock).toHaveBeenCalledTimes(1);
     const [url, options] = connectOverCDPMock.mock.calls[0]!;
     expect(url).toBe('http://127.0.0.1:4311');
-    expect(options).toMatchObject({ headers: { Authorization: 'Bearer plain-relay-token' }, timeout: 5000 });
+    // noDefaults is what lets Electron connect at all: its CDP has no browser-context management,
+    // so playwright's default Browser.setDownloadBehavior(browserContextId) init is fatal there.
+    expect(options).toMatchObject({ headers: { Authorization: 'Bearer plain-relay-token' }, timeout: 5000, noDefaults: true });
   });
 
   it('a desktop object without a token connects with no headers key at all', async () => {
@@ -157,7 +159,7 @@ describe('POST /environment-objects/:id/probe', () => {
     expect(connectOverCDPMock).toHaveBeenCalledTimes(1);
     const [, options] = connectOverCDPMock.mock.calls[0]!;
     expect(options.headers).toBeUndefined();
-    expect(options).toMatchObject({ timeout: 5000 });
+    expect(options).toMatchObject({ timeout: 5000, noDefaults: true });
   });
 
   it('a corrupt stored secret → 500 invalid_object_secret (the credential is broken, not the relay)', async () => {

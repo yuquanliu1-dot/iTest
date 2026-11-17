@@ -543,6 +543,12 @@ export async function probeDesktopRelay(
       `http://${host}:${port}`,
       {
         ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+        // Electron's CDP does not implement browser-context management: playwright's default
+        // context init sends `Browser.setDownloadBehavior` with a browserContextId and the whole
+        // connect fails with "Browser context management is not supported" (Electron 22 /
+        // Chrome 108 on the SUT). noDefaults skips those default-context overrides, which neither
+        // the probe nor step execution uses.
+        noDefaults: true,
         timeout: 5000,
       },
     );

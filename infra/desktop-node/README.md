@@ -77,6 +77,12 @@ replay inside the app's open window; screenshots/reports flow through the normal
 
 ## Limitations (MVP)
 
+- **Electron without browser-context management**: older Electron builds (e.g. Electron 22 / Chrome
+  108) reject `Browser.setDownloadBehavior` with a `browserContextId`. The platform connects with
+  `noDefaults: true` so playwright skips its default-context overrides; without that, every probe
+  fails with `Protocol error (Browser.setDownloadBehavior): Browser context management is not
+  supported` even though the relay and token are fine. The window list still works — the app's
+  existing window is adopted as-is.
 - One app per node (the relay forwards to a single loopback CDP port). Bind distinct nodes per app.
 - Each case execution opens a fresh CDP connection and disconnects afterwards; app instances keep
   running (no per-case restart, no login-state reset).

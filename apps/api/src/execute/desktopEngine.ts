@@ -57,6 +57,11 @@ export class DesktopEngine implements Engine {
     try {
       browser = await chromium.connectOverCDP(`http://${node.host}:${node.port}`, {
         ...(node.token ? { headers: { Authorization: `Bearer ${node.token}` } } : {}),
+        // Same reason as the probe: Electron's CDP lacks browser-context management, so playwright's
+        // default-context init (`Browser.setDownloadBehavior` + browserContextId) fails the whole
+        // connect with "Browser context management is not supported". Steps only touch the existing
+        // window, so the default overrides are never needed.
+        noDefaults: true,
         timeout: CONNECT_TIMEOUT_MS,
       });
     } catch (e) {
