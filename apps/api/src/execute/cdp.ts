@@ -45,6 +45,7 @@ import { runCaseVisionAssert } from './visionAssert.js';
 import { createConsoleCapture } from './consoleCapture.js';
 import { newAiUsage, type AiUsageStat, type AiUsageAccumulator, type AiUsageAddend } from './aiUsage.js';
 import { annotateAction, clearAnnotation, type LiveViewHandle } from './liveView.js';
+import { missingVarHint, type PlanVarScope } from './planVars.js';
 
 const SCREENSHOTS_DIR = join(process.cwd(), 'screenshots');
 
@@ -103,6 +104,8 @@ export interface ExecStepResult {
   compiled?: unknown[];
   /** Browser console errors / uncaught JS exceptions within this step's window (attributed per step via consoleCapture drains; omitted when none or unset). */
   console?: ConsoleLogEntry[];
+  /** Runtime values this step captured (extract / httpRequest.saveAs / runCommand.saveAs). The plan-level variable channel reads them to hand the facts to later cases. */
+  capturedVars?: Record<string, string>;
 }
 
 export interface ExecContext {
@@ -143,6 +146,8 @@ export interface ExecContext {
   /** Plan-run abort probe (runPlan injects isCancelRequested): checked before each step; on hit the step is recorded as a
    *  Cancelled failed step and later steps stop — cancellation no longer has to wait for the whole case (the case boundary) to finish. */
   shouldAbort?: () => boolean | Promise<boolean>;
+  /** Plan-level variable table (one table per plan run). Present only inside a plan run; it lets a var-missing failure say "the plan variable was never produced" instead of guessing. */
+  planScope?: PlanVarScope;
 }
 
 /** Case-level window strategy (maximize/current/custom); width/height carried when custom. */
@@ -172,6 +177,8 @@ interface DispatchOpts {
   httpSink?: { current: HttpStepResult | null };
   /** Records this step's sendSyslog result (written by the sendSyslog branch) */
   syslogSink?: { current: SyslogStepResult | null };
+  /** Records the runtime values this step captured (written by the extract / httpRequest / runCommand branches) */
+  captureSink?: { current: Record<string, string> };
   /** Records whether this aiTask step hit the action cache (written by the aiTask branch) */
   cacheSink?: { current: boolean };
   /** This step's LLM usage accumulator (the aiTask / captcha branches add after each complete; read when assembling the stepResult) */
@@ -728,6 +735,8 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
       }
       // completeValue and smartExtract both use raw; smartExtract is compiled to regex but keeps the mode field for UI labeling
       vars[action.varName] = resolved;
+      // The plan-level variable channel reads the captured value from the step result.
+      if (opts.captureSink) opts.captureSink.current[action.varName] = resolved;
       return;
     }
     case 'aiTask': {
@@ -851,7 +860,10 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
         throw new SshAssertionFailed(result.assertion.expected);
       }
       // Variables extracted via saveAs are written back to vars for later steps' {{var}} consumption
-      if (result.saved) opts.vars[result.saved.varName] = result.saved.value;
+      if (result.saved) {
+        opts.vars[result.saved.varName] = result.saved.value;
+        if (opts.captureSink) opts.captureSink.current[result.saved.varName] = result.saved.value;
+      }
       return;
     }
     case 'observeLog': {
@@ -887,7 +899,10 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
     case 'httpRequest': {
       const result = await runHttpRequest({ action, page: opts.page, vars: opts.vars });
       // Variables extracted via saveAs are written back to vars for later steps' {{var}} consumption
-      if (result.saved) opts.vars[result.saved.varName] = result.saved.value;
+      if (result.saved) {
+        opts.vars[result.saved.varName] = result.saved.value;
+        if (opts.captureSink) opts.captureSink.current[result.saved.varName] = result.saved.value;
+      }
       if (result.assertion && !result.assertion.matched) {
         // Write the result to the sink first so the caller still sees the request/response in step.result.http even when throwing
         if (opts.httpSink) opts.httpSink.current = result;
@@ -1378,6 +1393,7 @@ async function runStepsInContext(
     opts.httpSink = { current: null };
     opts.syslogSink = { current: null };
     opts.cacheSink = { current: false };
+    opts.captureSink = { current: {} };
     const aiUsage = newAiUsage();
     opts.aiUsage = aiUsage;
     opts.healedSink = { current: false };
@@ -1493,6 +1509,9 @@ async function runStepsInContext(
         command: opts.commandSink.current ?? undefined,
         http: opts.httpSink.current ?? undefined,
         syslog: opts.syslogSink.current ?? undefined,
+        ...(opts.captureSink && Object.keys(opts.captureSink.current).length
+          ? { capturedVars: { ...opts.captureSink.current } }
+          : {}),
         ...(opts.cacheSink.current ? { cached: true } : {}),
         ...(aiUsage.stat.calls > 0 ? { aiUsage: aiUsage.stat } : {}),
         ...(opts.healedSink.current ? { healed: true } : {}),
@@ -1520,6 +1539,15 @@ async function runStepsInContext(
         if (e instanceof Error) e.message = rawMsg;
       }
       const classified = classify(e, { action: failedAction, durationMs });
+      // Plan-level variable channel: a var-missing failure inside a plan run also says whether the plan produced the variable at all.
+      // Placed after classify() on purpose — the added text must not influence the failure classification.
+      if (ctx.planScope) {
+        const hinted = missingVarHint(ctx.planScope, rawMsg);
+        if (hinted !== rawMsg) {
+          rawMsg = hinted;
+          if (e instanceof Error) e.message = rawMsg;
+        }
+      }
       // AI fallback (optional): mechanical execution failed (any failure reason) + global switch on + a row-level instruction → the AI redoes the whole step per the instruction.
       // Success → step passed + warning note (healed stays unset, keeping the dual pass-rate accounting unpolluted); failure keeps the original failedResult.
       // An aiTask step is already running the AI — on failure, “execute per the instruction on the spot” adds nothing → never fall back, keep the original failure.
@@ -1620,6 +1648,9 @@ async function runStepsInContext(
                 command: opts.commandSink.current ?? undefined,
                 http: opts.httpSink.current ?? undefined,
                 syslog: opts.syslogSink.current ?? undefined,
+                ...(opts.captureSink && Object.keys(opts.captureSink.current).length
+                  ? { capturedVars: { ...opts.captureSink.current } }
+                  : {}),
                 ...(aiUsage.stat.calls > 0 ? { aiUsage: aiUsage.stat } : {}),
                 degraded: true,
                 ...(aiConsole.length ? { console: aiConsole } : {}),
@@ -1650,6 +1681,9 @@ async function runStepsInContext(
         command: opts.commandSink.current ?? undefined,
         http: opts.httpSink.current ?? undefined,
         syslog: opts.syslogSink.current ?? undefined,
+        ...(opts.captureSink && Object.keys(opts.captureSink.current).length
+          ? { capturedVars: { ...opts.captureSink.current } }
+          : {}),
         // AI fallback ran but failed (gave up/turn-exhausted/exception): append a warning noting the AI attempt's outcome,
         // otherwise the report keeps only the mechanical error + an orphan aiUsage, hiding that the AI intervened but couldn't save it.
         ...(aiDegradedErr ? { warning: `AI 降级尝试未成功：${aiDegradedErr}` } : {}),
