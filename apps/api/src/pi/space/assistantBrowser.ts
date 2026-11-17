@@ -16,6 +16,7 @@ import { resolveEnv, type EnvCtx } from '../../execute/envContext.js';
 import { buildCredentialSource, defaultWebRef } from '../../execute/credentialSource.js';
 import { makeCredentialValueSub } from '../../execute/aiTask.js';
 import { originOf } from '../../execute/gates.js';
+import { pickWindow } from '../../execute/desktopEngine.js';
 import { registerLiveView, type LiveViewHandle } from '../../execute/liveView.js';
 import { loginStateKey, getLoginState } from './tools/loginStateCache.js';
 import { runLoginPrepareInternal } from './tools/login.js';
@@ -147,6 +148,108 @@ async function bootstrapInto(ch: AssistantChannel, ctx: SpaceToolsContext): Prom
   ch.live = registerLiveView(`assistant:${ctx.threadId}`);
   ch.live.setPage(page);
   ctx.emit({ type: 'browser_live', phase: 'start', liveUrl: liveUrlOf(ctx.threadId, ch.live.key) });
+}
+
+/**
+ * Attach the thread's live-testing channel to the environment's desktop object (Electron app via
+ * its relay.mjs CDP endpoint). Replaces any existing web channel — one deps object + one live
+ * view per thread, so every other tool keeps working unchanged on the desktop window.
+ *
+ * Failure semantics: after the mode-replace point (old browser disconnected, old pool retired,
+ * new envCtx installed) any failure tears the WHOLE channel down and resets the shared deps —
+ * tools hold deps by reference, so a stale non-null deps.page would make the next
+ * ensureAssistantBrowser skip re-bootstrap (zombie channel serving a dead page).
+ */
+export async function attachDesktopChannel(
+  ctx: SpaceToolsContext,
+  deps: ToolDeps,
+  label?: string,
+): Promise<string> {
+  let ch = channels.get(ctx.threadId);
+  if (!ch) {
+    ch = { deps, envCtx: null, browser: null, live: null, trail: [], idleTimer: null, emit: ctx.emit };
+  }
+  const envCtx = await resolveEnv({ versionId: ctx.versionId }, { expectedProjectId: ctx.projectId });
+  let replaced = false;
+  try {
+    const entry = envCtx.resolveDesktopEntry(label ?? null);
+    if (!entry) {
+      throw new Error(
+        label
+          ? `环境没有可用的桌面端对象「${label}」：先在 项目→环境 里添加桌面端对象（host/port/token），或改用环境里已配置的对象名`
+          : '环境没有可用的桌面端对象：先在 项目→环境 里添加桌面端对象（host/port/token），或在对话里指明对象名',
+      );
+    }
+    if (!entry.enabled) throw new Error(`桌面端对象 ${entry.label} 已停用：在环境管理里启用后再试`);
+    if (!entry.token) throw new Error(`桌面端对象 ${entry.label} 缺少令牌：在环境管理里补齐 token`);
+    // Mode replace: disconnect the existing web browser (close() on a connectOverCDP browser is
+    // disconnect-only — the desktop app is NOT touched) and retire the old web connection pool.
+    if (ch.browser) {
+      await ch.browser.close().catch(() => {});
+      ch.browser = null;
+    }
+    const oldEnv = ch.envCtx;
+    ch.envCtx = envCtx;
+    replaced = true;
+    if (oldEnv) await oldEnv.close().catch(() => {});
+    let browser: Browser;
+    try {
+      // Verbatim DesktopEngine connection contract (noDefaults: Electron CDP lacks browser-context management).
+      browser = await chromium.connectOverCDP(`http://${entry.host}:${entry.port}`, {
+        headers: { Authorization: `Bearer ${entry.token}` },
+        noDefaults: true,
+        timeout: 15_000,
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      throw new Error(`无法连接桌面机 ${entry.host}:${entry.port}（15s 超时）：确认该机 relay.mjs 在跑、端口/令牌与环境配置一致（${msg.slice(0, 120)}）`);
+    }
+    ch.browser = browser;
+    const context = browser.contexts()[0];
+    if (!context) {
+      throw new Error('已连上中继但应用没有浏览器上下文：确认被测应用已在桌面机上启动且带 --remote-debugging-port');
+    }
+    const page = pickWindow(context);
+    if (!page) throw new Error('应用没有可操作的窗口：确认主窗口已打开');
+    // Minimized windows stop compositing (visibilityState=hidden) and page.screenshot hangs — decide
+    // vision with a short screenshot probe instead of the 30s visionProbeFailure. The a11y semantic
+    // tree (observe) is unaffected either way.
+    const shotsOk = await page.screenshot({ timeout: 5_000 }).then(() => true).catch(() => false);
+    deps.page = page;
+    deps.desktop = true;
+    deps.scopeOrigins = [];
+    deps.valueSub = undefined;
+    deps.vision = shotsOk;
+    // Web + desktop actions must never mix into one collect_case_steps compile.
+    ch.trail.length = 0;
+    ch.live?.close();
+    ch.live = registerLiveView(`assistant:${ctx.threadId}`);
+    ch.live.setPage(page);
+    ctx.emit({ type: 'browser_live', phase: 'start', liveUrl: liveUrlOf(ctx.threadId, ch.live.key) });
+    ch.emit = ctx.emit;
+    channels.set(ctx.threadId, ch);
+    bumpIdle(ctx.threadId);
+    const title = await page.title().catch(() => '');
+    return [
+      `已附着桌面端「${entry.label}」窗口「${title}」（${page.url()}）。`,
+      shotsOk
+        ? '截图与 live view 可用。'
+        : '窗口最小化中：截图/live view 暂不可用，语义树（observe）仍可用——需要截图取证时请用户把窗口恢复显示。',
+      'navigate 不可用：应用当前状态即起点。下一步用 observe 看语义树再 click/fill；桌面用例 stage_case 必须带 platform:"desktop"。',
+    ].join('');
+  } catch (e) {
+    await envCtx.close().catch(() => {});
+    if (replaced) {
+      if (ch.browser) {
+        await ch.browser.close().catch(() => {});
+        ch.browser = null;
+      }
+      await dropChannel(ctx.threadId);
+      deps.page = null as unknown as Page;
+      deps.desktop = false;
+    }
+    throw e;
+  }
 }
 
 function bumpIdle(threadId: string): void {
