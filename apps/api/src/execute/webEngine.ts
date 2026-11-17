@@ -33,6 +33,7 @@ export class WebEngine implements Engine {
       ...(input.liveView ? { liveView: input.liveView } : {}),
       ...(input.aiFallback ? { aiFallback: input.aiFallback } : {}),
       ...(input.shouldAbort ? { shouldAbort: input.shouldAbort } : {}),
+      ...(input.planScope ? { planScope: input.planScope } : {}),
     };
     return executeCaseReal(
       input.caseId,

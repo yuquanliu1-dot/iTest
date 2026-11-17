@@ -14,6 +14,7 @@ import { DesktopEngine } from './desktopEngine.js';
 import { EngineUnavailable, type Engine, type EngineInput } from './engine.js';
 import { WebServiceMissing } from './envContext.js';
 import { readAiFallbackSettings } from './aiFallback.js';
+import { mergeInitialVars, collectProducedVars, type PlanVarScope } from './planVars.js';
 
 /**
  * Executes a single case and writes the report. CDP failure → writes a CDPUnavailable failed report (no more mock fallback).
@@ -98,8 +99,10 @@ export async function runCase(
     datasetRowIndexes?: number[];
     /** Abort checkpoint (plan-run cancellation): injected into the executor's step loop and AI turns; stops on hit. */
     shouldAbort?: () => boolean | Promise<boolean>;
+    /** Plan-level variable table (one table per plan run): the values captured by earlier cases are read as initial variables; absent in single-case execution. */
+    planScope?: PlanVarScope;
   },
-): Promise<{ reportId: string; status: string; reportIds?: string[] }> {
+): Promise<{ reportId: string; status: string; reportIds?: string[]; producedVars?: Record<string, string> }> {
   const caseRow = (await db.select().from(testCases).where(eq(testCases.id, caseId)))[0];
   if (!caseRow) throw new Error('case not found');
 
@@ -112,13 +115,16 @@ export async function runCase(
     const batchId = opts?.preseed ? undefined : randomUUID();
     const reportIds: string[] = [];
     let finalStatus = 'passed';
+    // The values captured by the rows are merged into one map (a later row overwrites an earlier one with the same name).
+    const producedVars: Record<string, string> = {};
     for (const row of plan.rows) {
       // Row failure doesn't interrupt: any single-row error was already recorded as that row's failed report inside runCaseOnce; this only aggregates.
       const r = await runCaseOnce(caseId, caseRow, { ...opts, datasetBatchId: batchId }, row);
       reportIds.push(r.reportId);
       if (r.status !== 'passed') finalStatus = 'failed';
+      Object.assign(producedVars, r.producedVars ?? {});
     }
-    return { reportId: reportIds[0]!, status: finalStatus, reportIds };
+    return { reportId: reportIds[0]!, status: finalStatus, reportIds, producedVars };
   }
   return runCaseOnce(caseId, caseRow, opts);
 }
@@ -141,9 +147,10 @@ async function runCaseOnce(
     planProjectId?: string | null;
     onReportCreated?: (reportId: string, rowIndex: number | null) => void | Promise<void>;
     shouldAbort?: () => boolean | Promise<boolean>;
+    planScope?: PlanVarScope;
   } | undefined,
   rowPlan?: DatasetRowExec,
-): Promise<{ reportId: string; status: string }> {
+): Promise<{ reportId: string; status: string; producedVars: Record<string, string> }> {
   // Resolve projectId for project-scoped attachment resolution during playback.
   const group = caseRow.groupId
     ? (await db.select({ projectId: groups.projectId }).from(groups).where(eq(groups.id, caseRow.groupId)))[0]
@@ -210,7 +217,7 @@ async function runCaseOnce(
       })
       .where(eq(reports.id, reportId))
       .catch(() => undefined);
-    return { reportId, status: 'failed' };
+    return { reportId, status: 'failed', producedVars: {} };
   }
 }
 
@@ -229,12 +236,13 @@ async function runCaseOnceInner(
     liveView?: import('./liveView.js').LiveViewHandle;
     planProjectId?: string | null;
     shouldAbort?: () => boolean | Promise<boolean>;
+    planScope?: PlanVarScope;
   } | undefined,
   projectId: string | undefined,
   steps: (typeof testSteps.$inferSelect)[],
   reportId: string,
   rowPlan: DatasetRowExec | undefined,
-): Promise<{ reportId: string; status: string }> {
+): Promise<{ reportId: string; status: string; producedVars: Record<string, string> }> {
   // Deterministic test hook: no browser launch, writes the failed report directly.
   if (opts?.forceFail) {
     const stepResults: ExecStepResult[] = [];
@@ -242,7 +250,7 @@ async function runCaseOnceInner(
       .update(reports)
       .set({ status: 'failed', durationMs: 0, finishedAt: new Date(), stepResults: stepResults as object, summary: 'forced fail (test hook)' })
       .where(eq(reports.id, reportId));
-    return { reportId, status: 'failed' };
+    return { reportId, status: 'failed', producedVars: {} };
   }
 
   const caseWindow = {
@@ -302,7 +310,7 @@ async function runCaseOnceInner(
           summary: e instanceof Error ? e.message : String(e),
         })
         .where(eq(reports.id, reportId));
-      return { reportId, status: 'failed' };
+      return { reportId, status: 'failed', producedVars: {} };
     }
     throw e;
   }
@@ -332,7 +340,7 @@ async function runCaseOnceInner(
         .set({ status: 'failed', durationMs: 0, finishedAt: new Date(), stepResults: stepResults as object, summary: e.message })
         .where(eq(reports.id, reportId));
       if (envCtx) envCtx.close().catch(() => undefined);
-      return { reportId, status: 'failed' };
+      return { reportId, status: 'failed', producedVars: {} };
     }
     throw e;
   }
@@ -395,7 +403,13 @@ async function runCaseOnceInner(
     for (const w of envCtx?.webServices ?? []) {
       if (w.name) webVars[`web_${w.name}`] = w.origin;
     }
-    const initialVars = rowPlan ? { ...rowPlan.vars, ...webVars } : (Object.keys(webVars).length ? webVars : undefined);
+    // Variable sources (highest precedence first): system variables web_<name> > dataset row columns > plan variables.
+    // The plan variables are the values captured by the earlier cases of the same plan run.
+    const initialVars = mergeInitialVars({
+      ...(opts?.planScope ? { planVars: opts.planScope.values } : {}),
+      ...(rowPlan ? { rowVars: rowPlan.vars } : {}),
+      ...(Object.keys(webVars).length ? { webVars } : {}),
+    });
     const execCtx = {
       reportId,
       projectId,
@@ -413,6 +427,7 @@ async function runCaseOnceInner(
       ...(opts?.liveView ? { liveView: opts.liveView } : {}),
       ...(aiFallback.locatorFailed ? { aiFallback } : {}),
       ...(opts?.shouldAbort ? { shouldAbort: opts.shouldAbort } : {}),
+      ...(opts?.planScope ? { planScope: opts.planScope } : {}),
     };
     // Mobile cases: go straight through MobileEngine; web cases: the login-preparation chain (ownedBrowser) goes through executeCaseInBrowser reusing the ctx,
     // the rest go through WebEngine.execute → executeCaseReal (preserving the storageState/incognito injection semantics).
@@ -434,6 +449,7 @@ async function runCaseOnceInner(
         ...(rowPlan ? { sensitiveVarKeys: rowPlan.sensitiveVarKeys } : {}),
         ...(initialVars ? { initialVars } : {}),
         ...(caseWebOrigin ? { caseWebOrigin } : {}),
+        ...(opts?.planScope ? { planScope: opts.planScope } : {}),
       };
       try {
         await engine.prepare(engineInput);
@@ -483,6 +499,7 @@ async function runCaseOnceInner(
         ...(opts?.liveView ? { liveView: opts.liveView } : {}),
         ...(aiFallback.locatorFailed ? { aiFallback } : {}),
         ...(opts?.shouldAbort ? { shouldAbort: opts.shouldAbort } : {}),
+        ...(opts?.planScope ? { planScope: opts.planScope } : {}),
       };
       try {
         await engine.prepare(engineInput);
@@ -553,6 +570,7 @@ async function runCaseOnceInner(
         ...(caseRow.webServiceRef ? { caseWebServiceRef: caseRow.webServiceRef } : {}),
         ...(aiFallback.locatorFailed ? { aiFallback } : {}),
         ...(opts?.shouldAbort ? { shouldAbort: opts.shouldAbort } : {}),
+        ...(opts?.planScope ? { planScope: opts.planScope } : {}),
       };
       try {
         await engine.prepare(engineInput);
@@ -612,7 +630,9 @@ async function runCaseOnceInner(
     })
     .where(eq(reports.id, reportId));
 
-  return { reportId, status };
+  // The values this case captured (extract / httpRequest.saveAs / runCommand.saveAs): the plan runner merges them into the plan variable table.
+  const producedVars = collectProducedVars(stepResults);
+  return { reportId, status, producedVars };
 }
 
 export function buildSummary(steps: ExecStepResult[], preflight: PreflightReport | undefined): string {

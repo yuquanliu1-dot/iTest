@@ -44,6 +44,8 @@ export interface EngineInput {
   liveView?: import('./liveView.js').LiveViewHandle;
   /** Abort checkpoint (plan-run cancel): runPlan injects isCancelRequested; the step loop polls before each step starts. */
   shouldAbort?: () => boolean | Promise<boolean>;
+  /** Plan-level variable table (one table per plan run): the values captured by earlier cases in the same run are read as initial variables. Absent in single-case execution. */
+  planScope?: import('./planVars.js').PlanVarScope;
 }
 
 export interface Engine {
