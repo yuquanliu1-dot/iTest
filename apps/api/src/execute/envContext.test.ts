@@ -691,6 +691,62 @@ describe('resolveEnv: mobile / desktop objects', () => {
     expect(env.resolveMobileEntry('good')?.label).toBe('good');
   });
 
+  // Regression: a whitespace-only remoteEndpoint means "no remote endpoint" (local simulator), so no token is required
+  // and the entry must not carry a remoteEndpoint property at all.
+  it('a whitespace-only remoteEndpoint is treated as unset (local simulator, no token needed)', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        { id: 'm-ws', environmentId: 'env-1', objectType: 'mobile', label: 'iPhone 15', isDefault: true,
+          payload: { os: 'ios', deviceRef: 'iPhone 15', remoteEndpoint: '   ' } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.mobiles).toHaveLength(1);
+    const entry = env.resolveMobileEntry('iPhone 15');
+    expect(entry).toEqual({ label: 'iPhone 15', os: 'ios', deviceRef: 'iPhone 15', isDefault: true });
+    expect(entry && 'remoteEndpoint' in entry).toBe(false);
+    expect(entry?.token).toBeUndefined();
+  });
+
+  // A whitespace-only deviceRef carries no device address → the entry is unusable and must be skipped.
+  it('a whitespace-only deviceRef is skipped', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        { id: 'm-ws', environmentId: 'env-1', objectType: 'mobile', label: 'blank-ref', isDefault: true,
+          payload: { os: 'ios', deviceRef: '   ' } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.mobiles).toHaveLength(0);
+    expect(env.resolveMobileEntry('blank-ref')).toBeNull();
+    expect(env.resolveMobileEntry()).toBeNull();
+  });
+
+  // Regression: an incomplete default device object is judged dead — never silently fall back to another complete entry.
+  it('an incomplete default desktop object is judged dead (no silent fallback)', async () => {
+    mockTables({
+      test_environments: [ENV_ROW],
+      environment_objects: [
+        // default but missing the secret
+        { id: 'd-bad-def', environmentId: 'env-1', objectType: 'desktop', label: 'broken-default', isDefault: true,
+          payload: { host: '10.0.0.5', port: 4311 } },
+        // non-default and complete
+        { id: 'd-ok', environmentId: 'env-1', objectType: 'desktop', label: 'good', isDefault: false,
+          payload: { host: '10.0.0.6', port: 4312, secret: secretOf('tok') } },
+      ],
+      project_versions: [],
+    });
+    const env = await resolveEnv({ caseEnvId: 'env-1' });
+    expect(env.desktopNodes.map((d) => d.label)).toEqual(['good']);
+    // Default selection judged dead — no silent fallback to 「good」
+    expect(env.resolveDesktopEntry()).toBeNull();
+    expect(env.resolveDesktopEntry('good')?.label).toBe('good');
+  });
+
   it('resolves a desktop object by label', async () => {
     mockTables({
       test_environments: [ENV_ROW],

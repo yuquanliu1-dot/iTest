@@ -300,6 +300,13 @@ function hasSecretTriplet(secret: { c?: string | null; i?: string | null; t?: st
   return Boolean(secret?.c && secret?.i && secret?.t);
 }
 
+/** Normalise a remote endpoint: a blank (empty or whitespace-only) value means "not set" (local simulator); a real endpoint is trimmed. */
+function normaliseRemoteEndpoint(value: string | null | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 async function projectDefaultEnvId(projectId: string): Promise<string | null> {
   // Mode A: when the project has no explicit default environment, automatically fall back to the project's "sole environment".
   // Avoids EnvMissing merely because the "set as default" button was never clicked.
@@ -459,20 +466,24 @@ export async function resolveEnv(
     const obj = pick('mobile');
     if (!obj) return null;
     const p = (obj.payload ?? {}) as MobilePayload;
-    if (!p.deviceRef) return null;
-    if (p.remoteEndpoint && !hasSecretTriplet(p.secret)) return null;
+    if (!p.deviceRef?.trim()) return null;
+    // A blank remoteEndpoint means "not set" (local simulator) → no token required.
+    const remoteEndpoint = normaliseRemoteEndpoint(p.remoteEndpoint);
+    if (remoteEndpoint && !hasSecretTriplet(p.secret)) return null;
     return obj.label;
   })();
   for (const o of objects.filter((x) => x.objectType === 'mobile')) {
     const p = (o.payload ?? {}) as MobilePayload;
-    if (!p.deviceRef) continue;
-    if (p.remoteEndpoint && !hasSecretTriplet(p.secret)) continue;
+    if (!p.deviceRef?.trim()) continue;
+    // A blank remoteEndpoint means "not set" (local simulator) → no token required, and the entry carries no endpoint.
+    const remoteEndpoint = normaliseRemoteEndpoint(p.remoteEndpoint);
+    if (remoteEndpoint && !hasSecretTriplet(p.secret)) continue;
     const token = hasSecretTriplet(p.secret) ? safeDecrypt(p.secret) : undefined;
     mobiles.push({
       label: o.label,
       os: p.os === 'ios' ? 'ios' : 'android',
-      deviceRef: p.deviceRef,
-      ...(p.remoteEndpoint ? { remoteEndpoint: p.remoteEndpoint } : {}),
+      deviceRef: p.deviceRef.trim(),
+      ...(remoteEndpoint ? { remoteEndpoint } : {}),
       ...(token ? { token } : {}),
       isDefault: o.isDefault,
     });
