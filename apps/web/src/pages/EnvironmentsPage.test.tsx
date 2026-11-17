@@ -4,11 +4,13 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 
 // Replace the api environments slice wholesale: only the 4 endpoints exercised here get fakes.
-const { envList, createObject, patchObject, probeObject, showToast } = vi.hoisted(() => ({
+const { envList, createObject, patchObject, probeObject, probeDesktop, testMobile, showToast } = vi.hoisted(() => ({
   envList: vi.fn(),
   createObject: vi.fn(),
   patchObject: vi.fn(),
   probeObject: vi.fn(),
+  probeDesktop: vi.fn(),
+  testMobile: vi.fn(),
   showToast: vi.fn(),
 }));
 vi.mock('../api/client', async (importOriginal) => {
@@ -17,7 +19,7 @@ vi.mock('../api/client', async (importOriginal) => {
     ...actual,
     api: {
       ...actual.api,
-      environments: { ...actual.api.environments, list: envList, createObject, patchObject, probeObject },
+      environments: { ...actual.api.environments, list: envList, createObject, patchObject, probeObject, probeDesktop, testMobile },
     },
   };
 });
@@ -85,6 +87,8 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
     createObject.mockReset();
     patchObject.mockReset();
     probeObject.mockReset();
+    probeDesktop.mockReset();
+    testMobile.mockReset();
     showToast.mockReset();
     createObject.mockResolvedValue({ ...mobileObject, id: 'new-1' });
   });
@@ -122,8 +126,8 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
     expect(enabled.checked).toBe(true);
 
     fireEvent.change(screen.getByPlaceholderText('192.168.30.50'), { target: { value: '10.0.0.9' } });
-    fireEvent.change(screen.getByPlaceholderText('4311'), { target: { value: '4311' } });
-    fireEvent.change(screen.getByPlaceholderText('留空表示不设置'), { target: { value: 'relay-tk' } });
+    fireEvent.change(screen.getByPlaceholderText('9444'), { target: { value: '4311' } });
+    fireEvent.change(screen.getByPlaceholderText('点「生成」，生成后立即复制下方命令'), { target: { value: 'relay-tk' } });
     fireEvent.click(screen.getByRole('button', { name: '添加' }));
 
     await waitFor(() => expect(createObject).toHaveBeenCalled());
@@ -168,11 +172,11 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
 
     // Read-back: host/port/label round-trip, enabled:false renders unchecked, token never echoed back
     expect((screen.getByPlaceholderText('192.168.30.50') as HTMLInputElement).value).toBe('10.1.1.5');
-    expect((screen.getByPlaceholderText('4311') as HTMLInputElement).value).toBe('4311');
+    expect((screen.getByPlaceholderText('9444') as HTMLInputElement).value).toBe('4311');
     expect((screen.getByPlaceholderText('如：iPhone 15、测试机 A') as HTMLInputElement).value).toBe('win-node');
     const enabled = screen.getByRole('checkbox', { name: '启用' }) as HTMLInputElement;
     expect(enabled.checked).toBe(false);
-    expect((screen.getByPlaceholderText('留空表示不修改') as HTMLInputElement).value).toBe('');
+    expect((screen.getByPlaceholderText('留空保留原令牌；生成后保存会替换原令牌') as HTMLInputElement).value).toBe('');
 
     fireEvent.change(screen.getByPlaceholderText('192.168.30.50'), { target: { value: '10.1.1.9' } });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
@@ -182,5 +186,59 @@ describe('EnvironmentsPage mobile/desktop 环境对象', () => {
       label: 'win-node',
       payload: { host: '10.1.1.9', port: 4311, enabled: false },
     });
+  });
+
+  it('desktop 弹窗：指引块渲染，生成 48 位令牌回显命令，RELAY_PORT 跟随端口字段', async () => {
+    renderEnvironments();
+    fireEvent.click((await screen.findByRole('button', { name: '桌面端' })));
+    await waitFor(() => expect(screen.getByText('桌面主机')).toBeTruthy());
+
+    expect(screen.getByText('接入指引 · 3 步')).toBeTruthy();
+    expect(screen.getByText(/<先生成令牌>/)).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '生成' }));
+    const tokenInput = screen.getByPlaceholderText('点「生成」，生成后立即复制下方命令') as HTMLInputElement;
+    expect(tokenInput.value).toMatch(/^[0-9a-f]{48}$/);
+    expect(screen.getByText(new RegExp(tokenInput.value))).toBeTruthy();
+
+    fireEvent.change(screen.getByPlaceholderText('9444'), { target: { value: '5555' } });
+    expect(screen.getByText(/RELAY_PORT=5555/)).toBeTruthy();
+  });
+
+  it('desktop 弹窗探测：失败行内显示原始错误 + 下一步提示', async () => {
+    probeDesktop.mockResolvedValue({ ok: false, windows: [], error: 'connect ECONNREFUSED 10.0.0.9:9444' });
+    renderEnvironments();
+    fireEvent.click((await screen.findByRole('button', { name: '桌面端' })));
+    await waitFor(() => expect(screen.getByText('桌面主机')).toBeTruthy());
+    fireEvent.change(screen.getByPlaceholderText('192.168.30.50'), { target: { value: '10.0.0.9' } });
+    fireEvent.click(screen.getByRole('button', { name: '探测窗口' }));
+
+    await waitFor(() => expect(probeDesktop).toHaveBeenCalledWith({ objectId: undefined, host: '10.0.0.9', port: 9444 }));
+    await waitFor(() => expect(screen.getByText(/ECONNREFUSED/)).toBeTruthy());
+    expect(screen.getByText(/中继\/代理没启动/)).toBeTruthy();
+  });
+
+  it('desktop 弹窗探测：成功显示窗口数', async () => {
+    probeDesktop.mockResolvedValue({ ok: true, windows: [{ title: 'w1', url: 'about:blank' }] });
+    renderEnvironments();
+    fireEvent.click((await screen.findByRole('button', { name: '桌面端' })));
+    await waitFor(() => expect(screen.getByText('桌面主机')).toBeTruthy());
+    fireEvent.change(screen.getByPlaceholderText('192.168.30.50'), { target: { value: '10.0.0.9' } });
+    fireEvent.click(screen.getByRole('button', { name: '探测窗口' }));
+    await waitFor(() => expect(screen.getByText('连接成功 · 1 个窗口')).toBeTruthy());
+  });
+
+  it('行探测 toast：可映射错误拼出「探测失败 · 原始错误 —— 提示」', async () => {
+    probeObject.mockResolvedValue({ ok: false, windows: [], error: 'connect ECONNREFUSED 192.168.30.50:9444' });
+    renderEnvironments([mobileObject, desktopObject]);
+    await waitFor(() => expect(screen.getByText('桌面端 · win-node')).toBeTruthy());
+
+    fireEvent.click(screen.getByRole('button', { name: '探测窗口' }));
+    await waitFor(() =>
+      expect(showToast).toHaveBeenCalledWith(
+        '探测失败 · connect ECONNREFUSED 192.168.30.50:9444 —— 中继/代理没启动，或地址端口填错——在目标机执行第 ② 步命令后再试（RELAY_PORT / 代理端口要与表单一致）',
+        'error',
+      ),
+    );
   });
 });

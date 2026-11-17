@@ -7,6 +7,8 @@ import { resolveDbDialect, defaultDbPort } from '@itest/shared';
 import { api, type Environment, type EnvironmentObject } from '../api/client';
 import { useUIStore } from '../stores/ui';
 import { creatorName } from '../lib/creatorName';
+import { probeFailureHint } from '../lib/envGuides';
+import { DesktopGuide } from './EnvironmentGuides';
 import Icon from '../components/Icon';
 import EmptyState from '../components/ui/EmptyState';
 import IconButton from '../components/ui/IconButton';
@@ -263,8 +265,14 @@ export default function EnvironmentsPage() {
   const probeObj = useMutation({
     mutationFn: (id: string) => api.environments.probeObject(id),
     onSuccess: (r) => {
-      if (r.ok) toast(t('environments:probeOk', { count: r.windows.length }), 'success');
-      else toast(r.error || t('environments:probeFailed'), 'error');
+      if (r.ok) {
+        toast(t('environments:probeOk', { count: r.windows.length }), 'success');
+        return;
+      }
+      // Single toast slot: compose the raw error and the "what to do next" hint into one string (design §5 ②).
+      const errText = r.error || t('environments:probeFailed');
+      const hintKey = probeFailureHint(errText);
+      toast(hintKey ? `${t('environments:probeFailed')} · ${errText} —— ${t(`environments:${hintKey}`)}` : errText, 'error');
     },
     onError: (e: Error) => toast(localizeApiError(e), 'error'),
   });
@@ -279,8 +287,21 @@ export default function EnvironmentsPage() {
     },
   });
 
+  // Desktop form-value probe: uses the form's current host/port/token (works unsaved); connectivity
+  // semantics, so no enabled gate here. Port left empty falls back to the relay default 9444.
+  const probeDesktopForm = useMutation({
+    mutationFn: () =>
+      api.environments.probeDesktop({
+        objectId: objForm.object?.id,
+        host: objForm.desktopHost.trim(),
+        port: Number(objForm.desktopPort.trim() || 9444),
+        ...(objForm.token ? { token: objForm.token } : {}),
+      }),
+  });
+
   const openObjForm = (env: Environment, objectType: ObjType, object: EnvironmentObject | null) => {
     testConn.reset();
+    probeDesktopForm.reset();
     const p = (object?.payload ?? {}) as Record<string, unknown>;
     setObjForm({
       ...EMPTY_OBJ_FORM,
@@ -689,24 +710,36 @@ export default function EnvironmentsPage() {
               </>
             ) : objForm.objectType === 'desktop' ? (
               <>
+                <DesktopGuide
+                  token={objForm.token}
+                  onTokenChange={(token) => setObjForm((f) => ({ ...f, token }))}
+                  relayPort={objForm.desktopPort}
+                  isEdit={!!objForm.object}
+                />
                 <Input
                   label={t('environments:form.objNameLabel')}
                   value={objForm.label}
                   onChange={(e) => setObjForm((f) => ({ ...f, label: e.target.value }))}
                   placeholder={t('environments:form.objNamePlaceholder')}
                 />
-                <Input
-                  label={t('environments:form.desktopHost')}
-                  value={objForm.desktopHost}
-                  onChange={(e) => setObjForm((f) => ({ ...f, desktopHost: e.target.value }))}
-                  placeholder="192.168.30.50"
-                />
-                <Input
-                  label={t('environments:form.desktopPort')}
-                  value={objForm.desktopPort}
-                  onChange={(e) => setObjForm((f) => ({ ...f, desktopPort: e.target.value }))}
-                  placeholder="4311"
-                />
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <Input
+                    label={t('environments:form.desktopHost')}
+                    value={objForm.desktopHost}
+                    onChange={(e) => setObjForm((f) => ({ ...f, desktopHost: e.target.value }))}
+                    placeholder="192.168.30.50"
+                  />
+                  <p className="text-[11px] m-0" style={{ color: 'var(--warning)' }}>⚠ {t('environments:form.hostIpHint')}</p>
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <Input
+                    label={t('environments:form.desktopPort')}
+                    value={objForm.desktopPort}
+                    onChange={(e) => setObjForm((f) => ({ ...f, desktopPort: e.target.value }))}
+                    placeholder="9444"
+                  />
+                  <p className="text-[11px] m-0" style={{ color: 'var(--muted-foreground)' }}>ⓘ {t('environments:form.relayPortHint')}</p>
+                </div>
                 <label className="flex items-center gap-2 text-[13px] cursor-pointer">
                   <input
                     type="checkbox"
@@ -715,13 +748,6 @@ export default function EnvironmentsPage() {
                   />
                   {t('environments:form.enabledLabel')}
                 </label>
-                <Input
-                  label={t('environments:form.token')}
-                  type="password"
-                  value={objForm.token}
-                  onChange={(e) => setObjForm((f) => ({ ...f, token: e.target.value }))}
-                  placeholder={objForm.object ? t('environments:form.leaveBlankModify') : t('environments:form.leaveBlankUnset')}
-                />
                 <p className="text-[11px] m-0" style={{ color: 'var(--muted-foreground)' }}>
                   {t('environments:form.desktopHelp')}
                 </p>
@@ -769,7 +795,7 @@ export default function EnvironmentsPage() {
             )}
           </div>
           <div className="flex items-center gap-2 px-5 py-3 hairline-top shrink-0" style={{ borderColor: 'var(--border)' }}>
-            {objForm.objectType !== 'web' && (
+            {(objForm.objectType === 'db' || objForm.objectType === 'ssh') && (
               <>
                 <Button
                   variant="ghost"
@@ -792,6 +818,30 @@ export default function EnvironmentsPage() {
                 )}
                 {testConn.isSuccess && !testConn.data.ok && (
                   <span className="text-[12px] min-w-0 break-words" style={{ color: 'var(--destructive)' }}>{t('common:testConnectionFailed')}：{testConn.data.error}</span>
+                )}
+              </>
+            )}
+            {objForm.objectType === 'desktop' && (
+              <>
+                <Button variant="ghost" className="shrink-0" disabled={probeDesktopForm.isPending || !objForm.desktopHost.trim()} onClick={() => probeDesktopForm.mutate()}>
+                  {probeDesktopForm.isPending ? t('environments:testing') : t('environments:probeObj')}
+                </Button>
+                {probeDesktopForm.isPending && (
+                  <span className="text-[12px] min-w-0 break-words" style={{ color: 'var(--muted-foreground)' }}>{t('environments:connecting')}</span>
+                )}
+                {probeDesktopForm.isSuccess && probeDesktopForm.data.ok && (
+                  <span className="text-[12px] min-w-0 break-words" style={{ color: 'var(--success)' }}>
+                    {t('environments:probeOk', { count: probeDesktopForm.data.windows.length })}
+                  </span>
+                )}
+                {probeDesktopForm.isSuccess && !probeDesktopForm.data.ok && (
+                  <span className="flex min-w-0 flex-col text-[12px]" style={{ color: 'var(--destructive)' }}>
+                    <span className="break-words">{probeDesktopForm.data.error}</span>
+                    {(() => {
+                      const hintKey = probeFailureHint(probeDesktopForm.data.error ?? '');
+                      return hintKey ? <span className="break-words">{t(`environments:${hintKey}`)}</span> : null;
+                    })()}
+                  </span>
                 )}
               </>
             )}
