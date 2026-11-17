@@ -525,16 +525,48 @@ export async function findEnvironmentObject(environmentId: string, objectType: O
 }
 
 /**
- * Probe a desktop device object: connect through the relay and list the remote Electron app's windows.
+ * Connect to a desktop relay and list the SUT app's windows. Shared core of the stored-object probe
+ * (probeEnvironmentObject) and the form-value probe route (POST /environments/probe-desktop).
  *
  * Teardown is disconnect-only: browser.close() on a connectOverCDP browser closes the transport,
- * never the remote app.
+ * never the remote app. A connection failure is reported as ok:false with the raw error text
+ * (the established probe convention), never thrown.
+ */
+export async function probeDesktopRelay(
+  host: string,
+  port: number,
+  token?: string,
+): Promise<{ ok: boolean; windows: Array<{ title: string; url: string }>; error?: string }> {
+  let browser: Browser | undefined;
+  try {
+    browser = await chromium.connectOverCDP(
+      `http://${host}:${port}`,
+      {
+        ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
+        timeout: 5000,
+      },
+    );
+    const ctx = browser.contexts()[0];
+    const pages = ctx?.pages() ?? [];
+    const windows: Array<{ title: string; url: string }> = [];
+    for (const p of pages) {
+      windows.push({ title: await p.title().catch(() => ''), url: p.url() });
+    }
+    return { ok: true, windows };
+  } catch (e) {
+    return { ok: false, windows: [], error: e instanceof Error ? e.message : String(e) };
+  } finally {
+    if (browser) await browser.close().catch(() => undefined);
+  }
+}
+
+/**
+ * Probe a stored desktop device object: load the row, check its gates (type/enabled), decrypt the
+ * stored relay token, then list the remote Electron app's windows through the relay.
  *
- * A connection failure is reported as HTTP 200 + ok:false (the established probe convention,
- * same as /environments/test-db and /environments/test-ssh). A corrupt stored secret is NOT
- * swallowed: the decrypt failure is re-thrown as an explicit HttpError(500, 'invalid_object_secret'),
- * because silently probing without the Authorization header would report a misleading
- * "relay unreachable" instead of "your stored credential is broken".
+ * A corrupt stored secret is NOT swallowed: the decrypt failure is re-thrown as an explicit
+ * HttpError(500, 'invalid_object_secret'), because silently probing without the Authorization
+ * header would report a misleading "relay unreachable" instead of "your stored credential is broken".
  */
 export async function probeEnvironmentObject(objectId: string): Promise<{ ok: boolean; windows: Array<{ title: string; url: string }>; error?: string }> {
   const row = (await db.select().from(environmentObjects).where(eq(environmentObjects.id, objectId)).limit(1))[0];
@@ -564,25 +596,5 @@ export async function probeEnvironmentObject(objectId: string): Promise<{ ok: bo
       throw new HttpError(500, 'invalid_object_secret', '桌面端凭据解密失败，请重新保存 token');
     }
   }
-  let browser: Browser | undefined;
-  try {
-    browser = await chromium.connectOverCDP(
-      `http://${host}:${port}`,
-      {
-        ...(token ? { headers: { Authorization: `Bearer ${token}` } } : {}),
-        timeout: 5000,
-      },
-    );
-    const ctx = browser.contexts()[0];
-    const pages = ctx?.pages() ?? [];
-    const windows: Array<{ title: string; url: string }> = [];
-    for (const p of pages) {
-      windows.push({ title: await p.title().catch(() => ''), url: p.url() });
-    }
-    return { ok: true, windows };
-  } catch (e) {
-    return { ok: false, windows: [], error: e instanceof Error ? e.message : String(e) };
-  } finally {
-    if (browser) await browser.close().catch(() => undefined);
-  }
+  return probeDesktopRelay(host, port, token);
 }
