@@ -51,7 +51,7 @@ export class DesktopEngine implements Engine {
     onStep?: (r: ExecStepResult) => void,
   ): Promise<ExecStepResult[]> {
     const node = this.desktop;
-    if (!node) throw new EngineUnavailable('desktop case missing desktop device configuration');
+    if (!node) throw new EngineUnavailable('desktop device not prepared');
 
     let browser: Browser;
     try {

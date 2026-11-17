@@ -24,8 +24,6 @@ export class MobileEngine implements Engine {
   readonly platform = 'mobile' as const;
   private session: AgentDeviceSession | null = null;
   private reportId: string | null = null;
-  /** OS of the resolved mobile device object; fixed for the MobileEngine's lifetime. */
-  private mobileOs: 'ios' | 'android' = 'android';
   /** Cache of caseRow.appRef.bundleId; unchanged for the MobileEngine's lifetime. */
   cachedBundleId: string | null = null;
 
@@ -41,7 +39,6 @@ export class MobileEngine implements Engine {
     if (mobile.remoteEndpoint && !mobile.token) {
       throw new EngineUnavailable(`remote device machine ${mobile.remoteEndpoint} has no auth token`);
     }
-    this.mobileOs = mobile.os;
     this.cachedBundleId = appRef.bundleId;
     try {
       this.session = await acquireDevice({

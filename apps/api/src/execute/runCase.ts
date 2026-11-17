@@ -54,6 +54,8 @@ export async function insertRunningReportRow(
       summary: 'execution in progress',
       platform: caseRow.platform,
       ...(createdByUserId ? { createdByUserId } : {}),
+      // The legacy test_cases.mobile_os column is the only OS source at insert time (the environment
+      // object is resolved later); the final report snapshot overwrites it with the environment object's os.
       ...(caseRow.mobileOs ? { mobileOs: caseRow.mobileOs } : {}),
       ...(rowPlan ? { datasetRowIndex: rowPlan.rowIndex, datasetSnapshot: rowPlan.snapshot } : {}),
       ...(rowPlan && datasetBatchId ? { datasetBatchId } : {}),
