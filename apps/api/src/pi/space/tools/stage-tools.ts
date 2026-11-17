@@ -46,6 +46,8 @@ export interface StagedCase {
   /** The test types this case actually covers; the user's checked coverage requirements used to be just one prompt sentence —
    *  landing in this field makes the coverage intent displayable in the staging panel and countable by later coverage matrices. */
   coverageTypes?: string[];
+  /** Replay platform ('web' default | 'desktop'): decided at staging time, passed to test_cases.platform on save. */
+  platform?: 'web' | 'desktop';
 }
 export interface StagedScenario {
   localId: string;
@@ -109,6 +111,7 @@ function asStagedCase(row: typeof aiStageCases.$inferSelect): StagedCase & { sta
     expectedOutcome: row.expectedOutcome,
     datasetLocalId: row.datasetLocalId,
     coverageTypes: (row.coverageTypes ?? []) as string[],
+    platform: (row.platform as 'web' | 'desktop' | null) ?? 'web',
     stagedAt: row.stagedAt.toISOString(),
   };
 }
@@ -246,6 +249,7 @@ export async function stageCase(threadId: string, versionId: string, body: Stage
       expectedOutcome: body.expectedOutcome ?? null,
       datasetLocalId: body.datasetLocalId ?? null,
       coverageTypes: body.coverageTypes ?? [],
+      platform: body.platform ?? 'web',
     })
     .onConflictDoUpdate({
       target: [aiStageCases.threadId, aiStageCases.localId],
@@ -260,6 +264,7 @@ export async function stageCase(threadId: string, versionId: string, body: Stage
         expectedOutcome: body.expectedOutcome ?? null,
         datasetLocalId: body.datasetLocalId ?? null,
         coverageTypes: body.coverageTypes ?? [],
+        platform: body.platform ?? 'web',
       },
     });
 }
@@ -391,6 +396,11 @@ const StageCaseInput = z.object({
   expectedOutcome: z.string().max(4000).nullable().optional(),
   datasetLocalId: z.string().min(1).max(64).nullable().optional(),
   coverageTypes: z.array(z.enum(COVERAGE_TYPE_KEYS as [string, ...string[]])).max(5).optional(),
+  platform: z
+    .enum(['web', 'desktop'], {
+      errorMap: () => ({ message: 'platform 只接受 web|desktop；移动端建例通道暂未开放（需要 appRef/bundleId 配置界面），不要传 mobile' }),
+    })
+    .optional(),
   requirementNo: z.string().max(64).nullable().optional(),
 });
 const StageScenarioInput = z.object({
@@ -458,6 +468,7 @@ const StageDatasetInput = z.object({
 export const STAGE_PROMPT_GUIDELINES = [
   '证据自取纪律:页面/代码事实缺证据时自己动手取证——inspect_page(自动注入登录态)、repo_ls/repo_read/repo_grep、static_locator 都是取证渠道,不要拿「只能问用户」当第一反应;事实类问题(字段必填/选项/文案/路由/实现)渠道穷尽仍定不了才问用户,问时说明已查过哪些渠道。两条边界:①查到即回,不要无限考古——每轮取证带着明确问题去,拿到结论立即回到流程;②元素存在性与执行成败以浏览器实测反馈为证据(observe 页面快照与元素清单、动作执行结果),实测与代码推断冲突以实测为准。某步失败先回报失败详情与归因再与用户讨论;归因拿不准时自主读代码定位,把结论连同证据带回回报。',
   '需要创建用例/场景/环境/计划时,优先调用 stage_case / stage_scenario / stage_environment / stage_plan ——对象先暂存在草稿区,用户在右侧 StagePanel 勾选并选目标分组后才会正式落库。',
+  '被测对象是桌面应用（Electron）时,先调 attach_desktop 附着到环境桌面端对象的现有窗口（附着后 navigate 不可用,应用当前状态即起点,直接 observe 看语义树再 click/fill）;实测轨迹 collect_case_steps 编译出的步骤照常 stage_case,但 stage_case 必须带 platform:"desktop"——不带落库后按 web 回放必挂。窗口最小化时截图/live view 不可用但语义树可用。platform 只接受 web|desktop,移动端建例通道未开放（传 mobile 会被拒）。attach_desktop 会清空旧轨迹,切换被测对象后重走实测流程即可。',
   '修改已有用例(更新元数据/删除/移动分组)或编辑其步骤(重编译 / 改 instruction / 插入 / 删除 / 排序)统一走 stage_case_op —— 详见该工具 promptGuidelines。manage_cases 已下线 update/delete/move_group 写动作,只剩 search/get/create_group。',
   'localId 由你（LLM）用 UUID v4 自生成（如 crypto.randomUUID()）,相同 localId 重复 stage 是幂等 UPSERT,可放心重发。',
   '不要直接用 manage_cases 的 update/delete/move_group —— 那些 action 已下线,请改走 stage_case_op。',
@@ -581,6 +592,7 @@ export function buildStageTools(ctx: SpaceToolsContext): ToolExecutor[] {
         description: Type.Optional(Type.Union([Type.String({ maxLength: 4000 }), Type.Null()])),
         priority: Type.Optional(Type.Union([Type.Literal('P0'), Type.Literal('P1'), Type.Literal('P2'), Type.Literal('P3')])),
         url: Type.Optional(Type.Union([Type.String({ maxLength: 2000 }), Type.Null()])),
+        platform: Type.Optional(Type.Union([Type.Literal('web'), Type.Literal('desktop')])), // replay platform; desktop SUT cases MUST carry 'desktop' or the saved case replays on the wrong engine
         steps: Type.Optional(Type.Array(Type.Object({
           action: Type.String({ minLength: 1, maxLength: 2000 }),
           assertion: Type.Optional(Type.Union([Type.String({ maxLength: 2000 }), Type.Null()])),
