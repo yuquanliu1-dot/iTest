@@ -254,10 +254,10 @@ const TestMobileBody = z.object({
   token: z.string().optional(),
 });
 
-// Test a mobile remote proxy with the form's current values (unsaved is fine): GET <endpoint>/health
-// carrying BOTH auth headers (the runbook's api sends Authorization and x-agent-device-token), 5s
-// timeout. 200 + ok:false means the test failed. Empty endpoint = local mode (no peer to test); a
-// non-loopback endpoint with no resolvable token fails fast, mirroring the runtime gate.
+// Test a mobile remote proxy with the form's current values (unsaved is fine). Two-phase probe:
+// phase 1 GET <endpoint>/health proves reachability, phase 2 POST <endpoint>/rpc proves the token.
+// Empty endpoint = local mode (no peer to test); a non-loopback endpoint with no resolvable token
+// fails fast, mirroring the runtime gate. 200 + ok:false means the test failed.
 environmentsRoute.post('/environments/test-mobile', async (req, res) => {
   const body = TestMobileBody.parse(req.body);
   if (body.objectId) {
@@ -297,17 +297,51 @@ environmentsRoute.post('/environments/test-mobile', async (req, res) => {
     return;
   }
   const startedAt = Date.now();
+  // The real agent-device proxy answers GET /health UNAUTHENTICATED (the SDK's request handler
+  // returns from the /health branch BEFORE the token check), so /health can prove reachability but
+  // never the token. POST /rpc is the route that actually enforces the token, so it is the one
+  // that must gate a successful probe.
+  // Global fetch: Authorization is NOT on undici's protected-header strip list, so both headers reach the proxy.
+  const authHeaders: Record<string, string> = token
+    ? { Authorization: `Bearer ${token}`, 'x-agent-device-token': token }
+    : {};
   try {
-    // Global fetch: Authorization is NOT on undici's protected-header strip list, so both headers reach the proxy.
-    const r = await fetch(new URL('/health', url), {
+    // Phase 1 — reachability.
+    const health = await fetch(new URL('/health', url), {
       redirect: 'manual', // /health must not redirect; following one would forward the token headers to the redirect target
-      headers: {
-        ...(token ? { Authorization: `Bearer ${token}`, 'x-agent-device-token': token } : {}),
-      },
+      headers: { ...authHeaders },
       signal: AbortSignal.timeout(5000),
     });
-    if (!r.ok || (r.status >= 300 && r.status < 400)) {
-      res.json({ ok: false, error: `代理响应 ${r.status}` });
+    if (health.status >= 300 && health.status < 400) {
+      res.json({ ok: false, error: `代理健康检查响应 ${health.status}` });
+      return;
+    }
+    if (!health.ok) {
+      res.json({ ok: false, error: `代理健康检查响应 ${health.status}：不是 agent-device 代理` });
+      return;
+    }
+    // Phase 2 — token validation: a read-only JSON-RPC discovery call the daemon answers.
+    const rpc = await fetch(new URL('/rpc', url), {
+      redirect: 'manual', // same reason as /health: never forward the token headers to a redirect target
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...authHeaders },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 'itest-probe', method: 'server/discover', params: {} }),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (rpc.status === 401) {
+      res.json({ ok: false, error: '代理响应 401：令牌无效' });
+      return;
+    }
+    if (rpc.status >= 300 && rpc.status < 400) {
+      res.json({ ok: false, error: `代理响应 ${rpc.status}` });
+      return;
+    }
+    if (rpc.status === 404) {
+      res.json({ ok: false, error: '代理响应 404：未找到 agent-device 代理路由' });
+      return;
+    }
+    if (!rpc.ok) {
+      res.json({ ok: false, error: `代理响应 ${rpc.status}：代理转发失败` });
       return;
     }
     res.json({ ok: true, latencyMs: Date.now() - startedAt });

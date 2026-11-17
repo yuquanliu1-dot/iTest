@@ -273,28 +273,56 @@ describe('POST /environments/probe-desktop', () => {
 });
 
 describe('POST /environments/test-mobile', () => {
-  // A REAL local http server stands in for the agent-device proxy: /health returns 200 only when
-  // both auth headers carry the expected token, else 401 (runbook: the api sends both headers).
+  // A REAL local http server stands in for the agent-device proxy, modelled on the installed SDK's
+  // proxy.js: GET /health is answered UNAUTHENTICATED (the SDK returns from the /health branch
+  // before the token check), and POST /rpc is the route that actually enforces the token (401 with
+  // the JSON-RPC "Invalid proxy token" body). Everything else is a 404 from the route gate.
   let stub: http.Server;
   let stubPort: number;
-  let healthRequests: Array<{ authorization?: string; agentToken?: string }>;
+  type StubRequest = {
+    route: 'health' | 'rpc' | 'other';
+    method?: string;
+    authorization?: string;
+    agentToken?: string;
+    contentType?: string;
+    body?: string;
+  };
+  let requests: StubRequest[];
 
   beforeAll(async () => {
-    healthRequests = [];
+    requests = [];
     stub = http.createServer((req, res) => {
-      if (req.url !== '/health') {
-        res.writeHead(404).end();
-        return;
-      }
-      healthRequests.push({ authorization: req.headers.authorization, agentToken: req.headers['x-agent-device-token'] });
-      const authed = req.headers.authorization === 'Bearer good-tok' && req.headers['x-agent-device-token'] === 'good-tok';
-      if (!authed) {
-        res.writeHead(401);
-        res.end('Invalid proxy token');
-        return;
-      }
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end('{"ok":true}');
+      const route = req.url === '/health' ? 'health' : req.url === '/rpc' ? 'rpc' : 'other';
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        requests.push({
+          route,
+          method: req.method,
+          authorization: req.headers.authorization,
+          agentToken: req.headers['x-agent-device-token'],
+          contentType: req.headers['content-type'],
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+        if (route === 'health') {
+          // Unauthenticated, exactly like the real proxy.
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end('{"ok":true}');
+          return;
+        }
+        if (route === 'rpc') {
+          const authed = req.headers.authorization === 'Bearer good-tok' && req.headers['x-agent-device-token'] === 'good-tok';
+          if (!authed) {
+            res.writeHead(401, { 'content-type': 'application/json' });
+            res.end(JSON.stringify({ jsonrpc: '2.0', id: 'itest-probe', error: { code: -32001, message: 'Invalid proxy token' } }));
+            return;
+          }
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ jsonrpc: '2.0', id: 'itest-probe', result: {} }));
+          return;
+        }
+        res.writeHead(404).end('Not found');
+      });
     });
     await new Promise<void>((resolve) => stub.listen(0, '127.0.0.1', resolve));
     stubPort = (stub.address() as AddressInfo).port;
@@ -309,7 +337,9 @@ describe('POST /environments/test-mobile', () => {
     expect(r.status).toBe(200);
     expect(r.body.ok).toBe(true);
     expect(typeof r.body.latencyMs).toBe('number');
-    expect(healthRequests[0]).toEqual({ authorization: 'Bearer good-tok', agentToken: 'good-tok' });
+    // The token is validated on /rpc, so that is where the headers must carry it.
+    const rpc = requests.filter((q) => q.route === 'rpc').at(-1);
+    expect(rpc).toMatchObject({ authorization: 'Bearer good-tok', agentToken: 'good-tok' });
   });
 
   it('proxy answers 401 → ok:false carrying 401', async () => {
@@ -325,11 +355,11 @@ describe('POST /environments/test-mobile', () => {
   });
 
   it('non-loopback endpoint without any token → ok:false BEFORE any request is sent', async () => {
-    healthRequests = []; // isolate: earlier tests logged requests; this probe must add none
+    requests = []; // isolate: earlier tests logged requests; this probe must add none
     const r = await request(app).post('/api/environments/test-mobile').send({ endpoint: 'http://10.0.0.5:4310' });
     expect(r.body.ok).toBe(false);
     expect(r.body.error).toContain('令牌');
-    expect(healthRequests).toHaveLength(0);
+    expect(requests).toHaveLength(0);
   });
 
   it('empty endpoint → ok:false with the local-mode hint', async () => {
@@ -355,7 +385,8 @@ describe('POST /environments/test-mobile', () => {
     const { objectId } = await makeObject('mobile', 'm-stored-tok', { os: 'android', deviceRef: 'Pixel_7', token: 'good-tok' });
     const r = await request(app).post('/api/environments/test-mobile').send({ objectId, endpoint: `http://127.0.0.1:${stubPort}` });
     expect(r.body.ok).toBe(true);
-    expect(healthRequests.at(-1)).toEqual({ authorization: 'Bearer good-tok', agentToken: 'good-tok' });
+    const rpc = requests.filter((q) => q.route === 'rpc').at(-1);
+    expect(rpc).toMatchObject({ authorization: 'Bearer good-tok', agentToken: 'good-tok' });
   });
 
   it('invalid endpoint URL → ok:false with the URL hint', async () => {
@@ -386,5 +417,62 @@ describe('POST /environments/test-mobile', () => {
     const r = await request(app).post('/api/environments/test-mobile').send({ endpoint: 'ftp://10.0.0.5:4310', token: 't' });
     expect(r.body.ok).toBe(false);
     expect(r.body.error).toContain('URL');
+  });
+
+  it('wrong token → ok:false', async () => {
+    // Regression pin: the real proxy answers /health unauthenticated, so a wrong token can only be
+    // caught on /rpc. The error must carry 401 so the web layer maps it to the token-mismatch hint.
+    const r = await request(app).post('/api/environments/test-mobile').send({ endpoint: `http://127.0.0.1:${stubPort}`, token: 'wrong' });
+    expect(r.body.ok).toBe(false);
+    expect(r.body.error).toContain('401');
+  });
+
+  it('the real proxy serves /health unauthenticated — health alone cannot validate the token', async () => {
+    // Prove the stub's own behaviour: /health needs no credentials at all…
+    const raw = await fetch(`http://127.0.0.1:${stubPort}/health`);
+    expect(raw.status).toBe(200);
+    // …yet the api still refuses a wrong token, because phase 2 probes the token-protected /rpc.
+    const r = await request(app).post('/api/environments/test-mobile').send({ endpoint: `http://127.0.0.1:${stubPort}`, token: 'wrong' });
+    expect(r.body.ok).toBe(false);
+    expect(r.body.error).toContain('401');
+  });
+
+  it('a proxy whose /health is not 200 → ok:false before the rpc probe', async () => {
+    let rpcHits = 0;
+    const bad = http.createServer((req, res) => {
+      if (req.url === '/rpc') {
+        rpcHits++;
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end('{"jsonrpc":"2.0","id":"itest-probe","result":{}}');
+        return;
+      }
+      res.writeHead(404);
+      res.end('Not found');
+    });
+    await new Promise<void>((resolve) => bad.listen(0, '127.0.0.1', resolve));
+    const port = (bad.address() as AddressInfo).port;
+    try {
+      const r = await request(app).post('/api/environments/test-mobile').send({ endpoint: `http://127.0.0.1:${port}`, token: 'good-tok' });
+      expect(r.body.ok).toBe(false);
+      expect(r.body.error).toContain('404');
+      expect(rpcHits).toBe(0);
+    } finally {
+      await new Promise<void>((resolve) => bad.close(() => resolve()));
+    }
+  });
+
+  it('the rpc probe sends the JSON-RPC body and both auth headers', async () => {
+    requests = [];
+    const r = await request(app).post('/api/environments/test-mobile').send({ endpoint: `http://127.0.0.1:${stubPort}`, token: 'good-tok' });
+    expect(r.body.ok).toBe(true);
+    const rpc = requests.filter((q) => q.route === 'rpc').at(-1);
+    expect(rpc).toBeDefined();
+    expect(rpc!.method).toBe('POST');
+    expect(rpc!.contentType).toContain('application/json');
+    expect(rpc!.authorization).toBe('Bearer good-tok');
+    expect(rpc!.agentToken).toBe('good-tok');
+    const parsed = JSON.parse(rpc!.body ?? '{}') as { jsonrpc?: string; method?: string };
+    expect(parsed.jsonrpc).toBe('2.0');
+    expect(parsed.method).toBe('server/discover');
   });
 });
