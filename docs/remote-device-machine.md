@@ -72,8 +72,8 @@ In the environment object form (project → 环境/Environments → add object �
 | Device machine auth token | the proxy token from step 2 |
 
 The token is stored AES-256-GCM (`ENCRYPTION_KEY`) and always reads back masked; leaving the field
-empty on an edit keeps the saved token. An endpoint without a token is rejected — a non-loopback
-address always requires authentication.
+empty on an edit keeps the saved token. An endpoint without a token fails at run time (`remote
+device machine … has no auth token`); a non-loopback address always requires authentication.
 
 > The remote device machine must have the app **preinstalled**. The api skips the install step for
 > a remote object (the `.app`/`.apk` path is a path on the api host), so install the bundle on

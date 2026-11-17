@@ -191,7 +191,8 @@ function assertSshPayload(payload: Record<string, unknown>): void {
 /** mobile object payload validation: os must be ios|android; deviceRef must be a non-empty string;
  *  remoteEndpoint is optional (empty = local simulator). The token is transient plaintext
  *  (encrypted into payload.secret by normalizeObjectPayload) and is never validated here —
- *  the "remote endpoint without token" rule is an execution-time check, same as the old device target. */
+ *  the "remote endpoint without token" rule is an execution-time check (the old device-target form
+ *  rejected it at save time; environments no longer do). */
 function assertMobilePayload(payload: Record<string, unknown>): void {
   if (payload.os !== 'ios' && payload.os !== 'android') {
     throw new HttpError(400, 'invalid_mobile_payload', '移动端对象 os 只能是 ios 或 android');
