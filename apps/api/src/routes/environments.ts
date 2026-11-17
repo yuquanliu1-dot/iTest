@@ -8,7 +8,7 @@ import { HttpError } from '../middleware/errorHandler.js';
 import {
   listEnvironments, createEnvironment, updateEnvironment, deleteEnvironment, environmentUsage,
   insertEnvironmentObject, updateEnvironmentObject, deleteEnvironmentObject, getEnvironment,
-  maskObjectPayload, probeEnvironmentObject,
+  maskObjectPayload, probeEnvironmentObject, probeDesktopRelay,
 } from '../services/environments.service.js';
 import { assertEnvironmentVisible, assertProjectVisible } from '../services/projectAccess.js';
 import { createQueryPool, safeDecrypt, type SshCtx } from '../execute/envContext.js';
@@ -215,4 +215,35 @@ environmentsRoute.post('/environments/test-ssh', async (req, res) => {
   } catch (e) {
     res.json({ ok: false, error: probeErrorText(e) });
   }
+});
+
+const ProbeDesktopBody = z.object({
+  objectId: z.string().uuid().optional(), // Edit mode: when the token is left empty, fall back to the object's stored ciphertext
+  host: z.string().min(1),
+  port: z.number().int().min(1).max(65535),
+  token: z.string().optional(),
+});
+
+// Probe a desktop relay with the form's current values (unsaved is fine), same 200 + ok:false
+// convention as test-db/test-ssh. Connectivity semantics: the enabled flag is NOT checked here
+// (the stored-object probe keeps its enabled gate). When objectId is given, its objectType must
+// be desktop so a mobile object's token can never be sent to a desktop host.
+environmentsRoute.post('/environments/probe-desktop', async (req, res) => {
+  const body = ProbeDesktopBody.parse(req.body);
+  if (body.objectId) {
+    const row = (await db.select().from(environmentObjects).where(eq(environmentObjects.id, body.objectId)).limit(1))[0];
+    if (!row) throw new HttpError(404, 'not_found', 'environment object not found');
+    if (row.objectType !== 'desktop') throw new HttpError(400, 'invalid_object_type', '只有桌面端对象才能探测');
+    await assertEnvironmentVisible(row.environmentId, req.user!);
+  }
+  let token = body.token ?? '';
+  if (!token && body.objectId) {
+    const stored = await storedSecret(body.objectId, req);
+    if (stored.error) {
+      res.json({ ok: false, windows: [], error: stored.error });
+      return;
+    }
+    token = stored.secret;
+  }
+  res.json(await probeDesktopRelay(body.host, body.port, token || undefined));
 });

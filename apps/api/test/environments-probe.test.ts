@@ -192,3 +192,74 @@ describe('POST /environment-objects/:id/probe', () => {
     })).toBe('plain-relay-token');
   });
 });
+
+describe('POST /environments/probe-desktop', () => {
+  it('form values probe directly: the token goes into the Authorization header', async () => {
+    connectOverCDPMock.mockImplementation(async () => makeStubBrowser() as never);
+    const r = await request(app).post('/api/environments/probe-desktop').send({ host: '10.1.1.5', port: 4311, token: 'form-tok' });
+    expect(r.status).toBe(200);
+    expect(r.body.ok).toBe(true);
+    expect(r.body.windows).toEqual([]);
+    const [url, options] = connectOverCDPMock.mock.calls[0]!;
+    expect(url).toBe('http://10.1.1.5:4311');
+    expect(options).toMatchObject({ headers: { Authorization: 'Bearer form-tok' }, timeout: 5000 });
+  });
+
+  it('empty form token + objectId → falls back to the stored ciphertext', async () => {
+    connectOverCDPMock.mockImplementation(async () => makeStubBrowser() as never);
+    const { objectId } = await makeObject('desktop', 'stored-form-relay', { host: '127.0.0.1', port: 4311, token: 'stored-tok' });
+    const r = await request(app).post('/api/environments/probe-desktop').send({ objectId, host: '127.0.0.1', port: 4311 });
+    expect(r.status).toBe(200);
+    expect(r.body.ok).toBe(true);
+    expect(connectOverCDPMock.mock.calls[0]![1]).toMatchObject({ headers: { Authorization: 'Bearer stored-tok' } });
+  });
+
+  it('no token anywhere → connects with no headers key at all', async () => {
+    connectOverCDPMock.mockImplementation(async () => makeStubBrowser() as never);
+    const r = await request(app).post('/api/environments/probe-desktop').send({ host: '127.0.0.1', port: 4311 });
+    expect(r.body.ok).toBe(true);
+    expect(connectOverCDPMock.mock.calls[0]![1].headers).toBeUndefined();
+  });
+
+  it('unreachable relay → 200 ok:false with ECONNREFUSED (real client)', async () => {
+    const r = await request(app).post('/api/environments/probe-desktop').send({ host: '127.0.0.1', port: 1, token: 'tok' });
+    expect(r.status).toBe(200);
+    expect(r.body.ok).toBe(false);
+    expect(r.body.error).toMatch(/ECONNREFUSED/i);
+  });
+
+  it('objectId pointing at a mobile object → 400 invalid_object_type', async () => {
+    const { objectId } = await makeObject('mobile', 'm-not-desktop', { os: 'android', deviceRef: 'Pixel_7' });
+    const r = await request(app).post('/api/environments/probe-desktop').send({ objectId, host: '127.0.0.1', port: 4311, token: 't' });
+    expect(r.status).toBe(400);
+    expect(r.body.error).toBe('invalid_object_type');
+  });
+
+  it('a disabled stored object is still probeable (connectivity semantics, no enabled gate)', async () => {
+    connectOverCDPMock.mockImplementation(async () => makeStubBrowser() as never);
+    const { objectId } = await makeObject('desktop', 'disabled-form-probe', { host: '127.0.0.1', port: 4311, enabled: false, token: 'tok' });
+    const r = await request(app).post('/api/environments/probe-desktop').send({ objectId, host: '127.0.0.1', port: 4311 });
+    expect(r.status).toBe(200);
+    expect(r.body.ok).toBe(true);
+  });
+
+  it('corrupt stored secret with empty form token → 200 ok:false carrying the decrypt reason', async () => {
+    const { objectId } = await makeObject('desktop', 'corrupt-form-probe', { host: '127.0.0.1', port: 4311, token: 'plain-relay-token' });
+    await pool.query(
+      `UPDATE environment_objects SET payload = jsonb_set(payload, '{secret}', '{"c":"AAAA","i":"AAAA","t":"AAAA"}') WHERE id = $1`,
+      [objectId],
+    );
+    const r = await request(app).post('/api/environments/probe-desktop').send({ objectId, host: '127.0.0.1', port: 4311 });
+    expect(r.status).toBe(200);
+    expect(r.body.ok).toBe(false);
+    expect(r.body.error).toContain('凭据解密失败');
+  });
+
+  it('missing host or out-of-range port → 400 validation_failed', async () => {
+    const r1 = await request(app).post('/api/environments/probe-desktop').send({ port: 4311 });
+    expect(r1.status).toBe(400);
+    expect(r1.body.error).toBe('validation_failed');
+    const r2 = await request(app).post('/api/environments/probe-desktop').send({ host: 'h', port: 70000 });
+    expect(r2.status).toBe(400);
+  });
+});
