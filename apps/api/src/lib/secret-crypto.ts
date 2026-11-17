@@ -29,6 +29,15 @@ export function encrypt(plaintext: string): { ciphertext: Buffer; iv: Buffer; ta
   return { ciphertext, iv, tag };
 }
 
+/** Whether a stored secret is a complete AES-256-GCM triplet (all three parts present and non-empty). */
+export function hasSecretTriplet(secret: unknown): boolean {
+  if (typeof secret !== 'object' || secret === null) return false;
+  const t = secret as { c?: unknown; i?: unknown; t?: unknown };
+  return typeof t.c === 'string' && t.c.length > 0
+    && typeof t.i === 'string' && t.i.length > 0
+    && typeof t.t === 'string' && t.t.length > 0;
+}
+
 export function decrypt(parts: { ciphertext: Buffer; iv: Buffer; tag: Buffer }): string {
   const key = ensureKeyLoaded();
   const decipher = createDecipheriv(ALG, key, parts.iv);

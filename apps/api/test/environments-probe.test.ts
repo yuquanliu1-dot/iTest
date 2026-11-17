@@ -1,8 +1,26 @@
-import { describe, it, expect, beforeAll, afterAll } from 'vitest';
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest';
 import request from 'supertest';
 import { Pool } from 'pg';
 import { createTestDatabase } from './helpers/pg.js';
 import { SCHEMA_SQL, seedOrg, seedProject } from './helpers/db.js';
+
+/**
+ * The relay Authorization header is observable only at the CDP connect boundary, so playwright's
+ * connectOverCDP is stubbed. The stub defaults to the REAL implementation, so the connection-failure
+ * tests keep exercising the real client; only the header tests override it.
+ */
+const { connectOverCDPMock, realConnectOverCDP } = vi.hoisted(() => ({
+  connectOverCDPMock: vi.fn(),
+  // A mutable holder: vi.hoisted's destructured bindings are const, but the mock factory needs
+  // to hand the real implementation back to the test body.
+  realConnectOverCDP: { impl: null as null | typeof import('playwright-core').chromium['connectOverCDP'] },
+}));
+
+vi.mock('playwright-core', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('playwright-core')>();
+  realConnectOverCDP.impl = actual.chromium.connectOverCDP;
+  return { ...actual, chromium: { ...actual.chromium, connectOverCDP: connectOverCDPMock } };
+});
 
 let pool: Pool;
 let app: import('express').Express;
@@ -42,7 +60,18 @@ afterAll(async () => {
   await pool.end();
 });
 
+beforeEach(() => {
+  // Default to the real CDP client; the header tests override this with a stub.
+  connectOverCDPMock.mockReset();
+  connectOverCDPMock.mockImplementation((...args: Parameters<NonNullable<typeof realConnectOverCDP.impl>>) => realConnectOverCDP.impl!(...args));
+});
+
 let envCounter = 0;
+
+/** A stub browser shaped like a connected CDP browser: one context, no pages. */
+function makeStubBrowser() {
+  return { contexts: () => [{ pages: () => [] }], close: vi.fn(async () => undefined) };
+}
 
 /** Create an environment with one object of the given type; returns { envId, objectId }. */
 async function makeObject(
@@ -69,13 +98,13 @@ describe('POST /environment-objects/:id/probe', () => {
     expect(r.body.error).toBe('invalid_object_type');
   });
 
-  it('probing a disabled desktop object → 409 node_disabled', async () => {
+  it('probing a disabled desktop object → 409 object_disabled', async () => {
     const { objectId } = await makeObject('desktop', 'disabled-relay', {
       host: '127.0.0.1', port: 4311, enabled: false, token: 'tok',
     });
     const r = await request(app).post(`/api/environment-objects/${objectId}/probe`);
     expect(r.status).toBe(409);
-    expect(r.body.error).toBe('node_disabled');
+    expect(r.body.error).toBe('object_disabled');
   });
 
   it('probing an unreachable relay → 200 with ok:false and an error message', async () => {
@@ -104,6 +133,47 @@ describe('POST /environment-objects/:id/probe', () => {
     expect(r.body.ok).toBe(false);
     expect(r.body.windows).toEqual([]);
     expect(r.body.error.length).toBeGreaterThan(0);
+  });
+
+  it('a desktop object with a token connects with the Authorization header carrying the plaintext token', async () => {
+    connectOverCDPMock.mockImplementation(async () => makeStubBrowser() as never);
+    const { objectId } = await makeObject('desktop', 'header-relay', {
+      host: '127.0.0.1', port: 4311, token: 'plain-relay-token',
+    });
+    const r = await request(app).post(`/api/environment-objects/${objectId}/probe`);
+    expect(r.status).toBe(200);
+    expect(r.body.ok).toBe(true);
+    expect(connectOverCDPMock).toHaveBeenCalledTimes(1);
+    const [url, options] = connectOverCDPMock.mock.calls[0]!;
+    expect(url).toBe('http://127.0.0.1:4311');
+    expect(options).toMatchObject({ headers: { Authorization: 'Bearer plain-relay-token' }, timeout: 5000 });
+  });
+
+  it('a desktop object without a token connects with no headers key at all', async () => {
+    connectOverCDPMock.mockImplementation(async () => makeStubBrowser() as never);
+    const { objectId } = await makeObject('desktop', 'no-header-relay', { host: '127.0.0.1', port: 4311 });
+    const r = await request(app).post(`/api/environment-objects/${objectId}/probe`);
+    expect(r.status).toBe(200);
+    expect(r.body.ok).toBe(true);
+    expect(connectOverCDPMock).toHaveBeenCalledTimes(1);
+    const [, options] = connectOverCDPMock.mock.calls[0]!;
+    expect(options.headers).toBeUndefined();
+    expect(options).toMatchObject({ timeout: 5000 });
+  });
+
+  it('a corrupt stored secret → 500 invalid_object_secret (the credential is broken, not the relay)', async () => {
+    const { objectId } = await makeObject('desktop', 'corrupt-relay', {
+      host: '127.0.0.1', port: 4311, token: 'plain-relay-token',
+    });
+    // Corrupt the stored AES triplet directly in the DB: a present-but-undecryptable secret.
+    await pool.query(
+      `UPDATE environment_objects SET payload = jsonb_set(payload, '{secret}', '{"c":"AAAA","i":"AAAA","t":"AAAA"}') WHERE id = $1`,
+      [objectId],
+    );
+    const r = await request(app).post(`/api/environment-objects/${objectId}/probe`);
+    expect(r.status).toBe(500);
+    expect(r.body.error).toBe('invalid_object_secret');
+    expect(r.body.message).toBe('桌面端凭据解密失败，请重新保存 token');
   });
 
   it('the desktop object stores the relay token encrypted, never in plaintext', async () => {

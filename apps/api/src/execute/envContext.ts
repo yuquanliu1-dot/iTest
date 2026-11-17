@@ -1,7 +1,7 @@
 import { db } from '../db/client.js';
 import { testEnvironments, environmentObjects, projectVersions } from '../db/schema.js';
 import { eq, and } from 'drizzle-orm';
-import { decrypt } from '../lib/secret-crypto.js';
+import { decrypt, hasSecretTriplet } from '../lib/secret-crypto.js';
 import { resolveDbDialect, defaultDbPort } from '@itest/shared';
 import pg from 'pg';
 import mysql from 'mysql2/promise';
@@ -293,11 +293,6 @@ export function safeDecrypt(secret: { c?: string | null; i?: string | null; t?: 
   } catch (e) {
     throw new DecryptError(e instanceof Error ? e.message : String(e));
   }
-}
-
-/** Whether the payload carries a complete AES-GCM secret triplet. */
-function hasSecretTriplet(secret: { c?: string | null; i?: string | null; t?: string | null } | null | undefined): boolean {
-  return Boolean(secret?.c && secret?.i && secret?.t);
 }
 
 /** Normalise a remote endpoint: a blank (empty or whitespace-only) value means "not set" (local simulator); a real endpoint is trimmed. */

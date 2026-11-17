@@ -9,7 +9,7 @@ import { VAR_NAME_RE, dialectFromJdbcUrl } from '@itest/shared';
 import { db } from '../db/client.js';
 import { environmentObjects, executionPlans, planCaseGroups, testCases, testEnvironments } from '../db/schema.js';
 import { HttpError } from '../middleware/errorHandler.js';
-import { encrypt, decrypt } from '../lib/secret-crypto.js';
+import { encrypt, decrypt, hasSecretTriplet } from '../lib/secret-crypto.js';
 import { attachCreators, attachCreator } from '../lib/creator.js';
 
 export const OBJECT_MASK = '••••••••';
@@ -523,21 +523,6 @@ export async function findEnvironmentObject(environmentId: string, objectType: O
   return row ?? null;
 }
 
-/** AES-256-GCM triplet stored in payload.secret (the relay auth token of a desktop object). */
-interface SecretTriplet {
-  c: string;
-  i: string;
-  t: string;
-}
-
-function isSecretTriplet(v: unknown): v is SecretTriplet {
-  if (typeof v !== 'object' || v === null) return false;
-  const t = v as Record<string, unknown>;
-  return typeof t.c === 'string' && t.c.length > 0
-    && typeof t.i === 'string' && t.i.length > 0
-    && typeof t.t === 'string' && t.t.length > 0;
-}
-
 /**
  * Probe a desktop device object: connect through the relay and list the remote Electron app's windows.
  *
@@ -546,9 +531,9 @@ function isSecretTriplet(v: unknown): v is SecretTriplet {
  *
  * A connection failure is reported as HTTP 200 + ok:false (the established probe convention,
  * same as /environments/test-db and /environments/test-ssh). A corrupt stored secret is NOT
- * swallowed: the decrypt failure propagates as a 500, because silently probing without the
- * Authorization header would report a misleading "relay unreachable" instead of "your stored
- * credential is broken".
+ * swallowed: the decrypt failure is re-thrown as an explicit HttpError(500, 'invalid_object_secret'),
+ * because silently probing without the Authorization header would report a misleading
+ * "relay unreachable" instead of "your stored credential is broken".
  */
 export async function probeEnvironmentObject(objectId: string): Promise<{ ok: boolean; windows: Array<{ title: string; url: string }>; error?: string }> {
   const row = (await db.select().from(environmentObjects).where(eq(environmentObjects.id, objectId)).limit(1))[0];
@@ -560,17 +545,23 @@ export async function probeEnvironmentObject(objectId: string): Promise<{ ok: bo
   const host = typeof payload.host === 'string' ? payload.host : '';
   const port = typeof payload.port === 'number' ? payload.port : Number.NaN;
   if (payload.enabled === false) {
-    throw new HttpError(409, 'node_disabled', '桌面端已停用，先启用再探测');
+    throw new HttpError(409, 'object_disabled', '桌面端已停用，先启用再探测');
   }
   // The relay token is stored as an AES triplet; a missing/incomplete triplet means "no token"
-  // and the probe connects without an Authorization header.
+  // and the probe connects without an Authorization header. A present-but-corrupt triplet is a
+  // broken stored credential — it must not degrade into an unauthenticated probe.
   let token: string | undefined;
-  if (isSecretTriplet(payload.secret)) {
-    token = decrypt({
-      ciphertext: Buffer.from(payload.secret.c, 'base64'),
-      iv: Buffer.from(payload.secret.i, 'base64'),
-      tag: Buffer.from(payload.secret.t, 'base64'),
-    });
+  if (hasSecretTriplet(payload.secret)) {
+    const s = payload.secret as { c: string; i: string; t: string };
+    try {
+      token = decrypt({
+        ciphertext: Buffer.from(s.c, 'base64'),
+        iv: Buffer.from(s.i, 'base64'),
+        tag: Buffer.from(s.t, 'base64'),
+      });
+    } catch (e) {
+      throw new HttpError(500, 'invalid_object_secret', '桌面端凭据解密失败，请重新保存 token');
+    }
   }
   let browser: Browser | undefined;
   try {
