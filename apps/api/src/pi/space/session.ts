@@ -11,6 +11,7 @@ import { aiThreads, projectVersions, users } from '../../db/schema.js';
 import { aiLangFrom, type AiLang } from '../../agent/langDirective.js';
 import { logger } from '../../logger.js';
 import { isEffectiveManagerOf } from '../../services/auth.service.js';
+import { raceAbort } from '../tools.js';
 import { buildSpaceTools } from './tools/index.js';
 import { buildSpaceNativeTools } from './nativeTools.js';
 import { buildSkillsSectionContent } from './tools/readSkill.js';
@@ -732,7 +733,9 @@ export async function createSpaceSessionFactory(ctx: SpaceThreadContext): Promis
       parameters: t.parameters,
       ...(t.promptGuidelines ? { promptGuidelines: t.promptGuidelines } : {}),
       execute: async (_callId, params, signal, _onUpdate, _ctx) => {
-        const r = await t.execute(params, signal);
+        // User stop preempts the in-flight tool immediately: pi's loop only checks the signal between tool
+        // calls, so without this race a stop would wait out the current tool's full natural duration.
+        const r = await raceAbort(signal, t.execute(params, signal));
         return r.ok
           ? { content: [{ type: 'text', text: r.data ?? 'ok' }], details: undefined }
           : { content: [{ type: 'text', text: r.error }], details: undefined, isError: true };

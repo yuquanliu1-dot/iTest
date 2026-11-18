@@ -19,12 +19,35 @@ export interface ToolExecutor {
   promptGuidelines?: string[];
 }
 
-/** Stop guard: rejects immediately if signal is already aborted or when it aborts, for Promise.race to preempt long tasks. */
-export function abortGuard(signal: AbortSignal | undefined, message = '已停止：用户中断了本次操作'): Promise<never> {
-  return new Promise<never>((_resolve, reject) => {
-    if (!signal) return;
-    if (signal.aborted) reject(new Error(message));
-    else signal.addEventListener('abort', () => reject(new Error(message)), { once: true });
+/** Stop message surfaced to the model when a tool call is preempted by a user stop. */
+const ABORTED_MESSAGE = '已停止：用户中断了本次操作';
+
+/**
+ * Abort race: settles with `work` on normal completion, rejects with the stop message the moment `signal` aborts.
+ * This is the wrapper-level preemption point for a user stop: pi's agent loop only checks the signal between tool
+ * calls (executePreparedToolCall just awaits the tool), so a tool that never reads the signal would otherwise run
+ * to its natural end before the stop takes effect. `work` itself is not cancelled — the zombie keeps going to its
+ * own bounded end; only its result is discarded.
+ *
+ * The abort listener is removed once `work` settles, so a long turn stacking many calls on one run signal does not
+ * trip Node's listener-count warning; `work` always keeps handlers attached, so a zombie rejection after an abort
+ * win can never become an unhandledRejection.
+ */
+export function raceAbort<T>(signal: AbortSignal | undefined, work: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const stop = (): void => reject(new Error(ABORTED_MESSAGE));
+    if (signal?.aborted) stop();
+    signal?.addEventListener('abort', stop, { once: true });
+    work.then(
+      (v) => {
+        signal?.removeEventListener('abort', stop);
+        resolve(v);
+      },
+      (e) => {
+        signal?.removeEventListener('abort', stop);
+        reject(e);
+      },
+    );
   });
 }
 

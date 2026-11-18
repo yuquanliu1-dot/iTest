@@ -35,6 +35,7 @@ import { createHttpProbeTool } from '../browser-tools/httpProbe.js';
 import { createSqlProbeTool } from '../browser-tools/sqlProbe.js';
 import { trailStepOf } from '../browser-tools/trail.js';
 import { toolErr, toolOk } from '../browser-tools/result.js';
+import { raceAbort } from '../tools.js';
 import { trailToCaseSteps } from '../../execute/explorationPrompt.js';
 import {
   ensureAssistantBrowser,
@@ -84,26 +85,33 @@ export function buildSpaceNativeTools(ctx: SpaceToolsContext): ToolDefinition[] 
   const wrap = (t: ToolDefinition): ToolDefinition => ({
     ...t,
     executionMode: 'sequential',
-    execute: async (callId, params, signal, onUpdate, tctx) => {
-      try {
-        await ensureAssistantBrowser(ctx, deps);
-      } catch (e) {
-        const msg = e instanceof Error ? e.message : String(e);
-        return toolErr(`实测通道未就绪：${msg.slice(0, 120)}`, `${t.name}: bootstrap error ${msg.slice(0, 200)}`);
-      }
-      const r = await t.execute(callId, params, signal, onUpdate, tctx);
-      const step = trailStepOf(t.name, params);
-      if (step) {
-        step.ok = !r.isError;
-        const details = r.details as { targetLabel?: unknown; validatedRoleLocator?: unknown } | undefined;
-        const label = details?.targetLabel;
-        if (typeof label === 'string' && label.trim()) step.label = label.trim().slice(0, 60);
-        const vrl = details?.validatedRoleLocator;
-        if (typeof vrl === 'string' && vrl.trim()) step.validatedRoleLocator = vrl.trim().slice(0, 100);
-        noteTrail(ctx.threadId, step);
-      }
-      return r;
-    },
+    // Stop preempts the whole wrapped call (bootstrap + browser action): pi's loop only checks the signal between
+    // tool calls, so without this race a user stop would wait out the in-flight browser op's full timeout. The
+    // zombie op still runs to its own bounded end; its trail enrichment and result are discarded (turn is over).
+    execute: async (callId, params, signal, onUpdate, tctx) =>
+      raceAbort(
+        signal,
+        (async () => {
+          try {
+            await ensureAssistantBrowser(ctx, deps);
+          } catch (e) {
+            const msg = e instanceof Error ? e.message : String(e);
+            return toolErr(`实测通道未就绪：${msg.slice(0, 120)}`, `${t.name}: bootstrap error ${msg.slice(0, 200)}`);
+          }
+          const r = await t.execute(callId, params, signal, onUpdate, tctx);
+          const step = trailStepOf(t.name, params);
+          if (step) {
+            step.ok = !r.isError;
+            const details = r.details as { targetLabel?: unknown; validatedRoleLocator?: unknown } | undefined;
+            const label = details?.targetLabel;
+            if (typeof label === 'string' && label.trim()) step.label = label.trim().slice(0, 60);
+            const vrl = details?.validatedRoleLocator;
+            if (typeof vrl === 'string' && vrl.trim()) step.validatedRoleLocator = vrl.trim().slice(0, 100);
+            noteTrail(ctx.threadId, step);
+          }
+          return r;
+        })(),
+      ),
   });
 
   return [
@@ -144,15 +152,20 @@ export function buildSpaceNativeTools(ctx: SpaceToolsContext): ToolDefinition[] 
         label: Type.Optional(Type.String({ description: '环境桌面对象名（环境里只配置了一个时省略）' })),
       }),
       executionMode: 'sequential',
-      execute: async (_toolCallId, params) => {
-        try {
-          const info = await attachDesktopChannel(ctx, deps, params.label);
-          return toolOk(info, `attach_desktop: ok ${info}`);
-        } catch (e) {
-          const msg = e instanceof Error ? e.message : String(e);
-          return toolErr(`附着桌面端失败：${msg.slice(0, 120)}`, `attach_desktop: error ${msg.slice(0, 200)}`);
-        }
-      },
+      execute: async (_toolCallId, params, signal) =>
+        // Same stop preemption as wrap: a hung relay CDP attach must not keep a stopped turn alive.
+        raceAbort(
+          signal,
+          (async () => {
+            try {
+              const info = await attachDesktopChannel(ctx, deps, params.label);
+              return toolOk(info, `attach_desktop: ok ${info}`);
+            } catch (e) {
+              const msg = e instanceof Error ? e.message : String(e);
+              return toolErr(`附着桌面端失败：${msg.slice(0, 120)}`, `attach_desktop: error ${msg.slice(0, 200)}`);
+            }
+          })(),
+        ),
     }),
     // Trail → case-step compiler (no browser needed: pure compile over the recorded trail).
     defineTool({

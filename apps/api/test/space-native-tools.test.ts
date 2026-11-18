@@ -216,6 +216,38 @@ describe('buildSpaceNativeTools', () => {
   });
 });
 
+describe('wrap 级停止抢占（raceAbort：用户点停止必须立即掐断进行中的工具）', () => {
+  it('navigate 执行中 signal abort → 立即以停止文案拒绝，不等浏览器动作自然结束，且不记留痕', async () => {
+    const ctx = makeCtx();
+    // Browser action that hangs (simulating a slow SPA navigation well past the user's patience).
+    const hangingPage = {
+      url: () => 'http://sut.example.com/app',
+      goto: () => new Promise<void>(() => {}),
+      waitForLoadState: async () => undefined,
+      waitForTimeout: async () => undefined,
+    } as unknown as Page;
+    mockEnsure(hangingPage);
+    const tools = buildSpaceNativeTools(ctx);
+    const navigate = tools.find((t) => t.name === 'navigate')!;
+    const ac = new AbortController();
+    const raced = navigate.execute('c1', { url: 'http://sut.example.com/app' }, ac.signal);
+    setTimeout(() => ac.abort(), 5);
+    await expect(raced).rejects.toThrow('已停止：用户中断了本次操作');
+    // The zombie navigation never completed in-turn → nothing may be recorded into the case trail.
+    expect(noteTrail).not.toHaveBeenCalled();
+  }, 2000);
+
+  it('attach_desktop 附着挂死时 signal abort → 立即拒绝（不等中继 CDP）', async () => {
+    vi.mocked(attachDesktopChannel).mockReturnValue(new Promise(() => {}));
+    const tools = buildSpaceNativeTools(makeCtx());
+    const attach = tools.find((t) => t.name === 'attach_desktop')!;
+    const ac = new AbortController();
+    const raced = attach.execute('c1', {}, ac.signal);
+    setTimeout(() => ac.abort(), 5);
+    await expect(raced).rejects.toThrow('已停止：用户中断了本次操作');
+  }, 2000);
+});
+
 describe('sql_probe lazy env (real tool via importActual — the module mock above covers assembly only)', () => {
   const loadRealCreateSqlProbe = async () =>
     (await vi.importActual<typeof import('../src/pi/browser-tools/sqlProbe.js')>(
