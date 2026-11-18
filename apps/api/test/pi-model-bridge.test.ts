@@ -1,4 +1,6 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { Pool } from 'pg';
 import { createTestDatabase } from './helpers/pg.js';
 import { SCHEMA_SQL, seedLlmChannel } from './helpers/db.js';
@@ -135,5 +137,105 @@ describe('resolveLlmClient', () => {
     const { resolveLlmClient } = await import('../src/agent/llmSettings.js');
     const { config } = await resolveLlmClient();
     expect(config.maxTokens).toBeUndefined();
+  });
+});
+
+describe('synthesizeModel', () => {
+  /** Minimal Anthropic-shaped SSE stub that captures the request body posted to /v1/messages. */
+  async function startCaptureStub() {
+    let captured: { messages: Array<{ role: string; content: unknown[] }> } | null = null;
+    const server = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on('data', (c: Buffer) => chunks.push(c));
+      req.on('end', () => {
+        captured = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        const events = [
+          { type: 'message_start', message: { id: 'msg_1', role: 'assistant', content: [], usage: { input_tokens: 1, output_tokens: 1 } } },
+          { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } },
+          { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'ok' } },
+          { type: 'content_block_stop', index: 0 },
+          { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 2 } },
+          { type: 'message_stop' },
+        ];
+        for (const e of events) res.write(`event: ${e.type}\ndata: ${JSON.stringify(e)}\n\n`);
+        res.end();
+      });
+    });
+    await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+    const port = (server.address() as AddressInfo).port;
+    return { server, baseUrl: `http://127.0.0.1:${port}`, body: () => captured };
+  }
+
+  /** Context whose middle turn carries an UNSIGNED thinking block — the shape the gateway alias emits.
+   *  Provenance must match what the synthesized model itself records (provider 'anthropic', its own id):
+   *  pi's transformMessages unconditionally downgrades unsigned thinking for cross-model history, and the
+   *  allowEmptySignature branch in convertMessages only governs same-model replay — the prod228 400 path. */
+  function replayContext(): unknown {
+    return {
+      messages: [
+        { role: 'user', content: 'hi', timestamp: Date.now() },
+        {
+          role: 'assistant', api: 'anthropic-messages', provider: 'anthropic', model: 'deepseek-v4.1-flash',
+          content: [{ type: 'thinking', thinking: 'internal note', thinkingSignature: '' }],
+          usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
+          stopReason: 'stop', timestamp: Date.now(),
+        },
+        { role: 'user', content: 'continue', timestamp: Date.now() },
+      ],
+    };
+  }
+
+  async function streamOnce(model: unknown, context: unknown): Promise<string> {
+    const { getApiProvider } = await import('@earendil-works/pi-ai/compat');
+    const provider = getApiProvider('anthropic-messages')!;
+    let reason = 'none';
+    for await (const ev of provider.streamSimple(model as never, context as never, { apiKey: 'sk-test' })) {
+      if (ev.type === 'done') reason = ev.reason;
+      else if (ev.type === 'error') throw new Error(`stream errored: ${ev.error.errorMessage ?? 'unknown'}`);
+    }
+    return reason;
+  }
+
+  function assistantBlocks(body: { messages: Array<{ role: string; content: unknown[] }> } | null): unknown[] {
+    const turns = body!.messages.filter((m) => m.role === 'assistant');
+    expect(turns).toHaveLength(1);
+    return turns[0]!.content;
+  }
+
+  it('carries compat.allowEmptySignature for gateway aliases', async () => {
+    const { synthesizeModel } = await import('../src/pi/modelBridge.js');
+    const m = synthesizeModel('anthropic', 'deepseek-v4.1-flash', 'http://192.168.2.197:3000');
+    expect(m.compat).toEqual({ allowEmptySignature: true });
+  });
+
+  it('unsigned thinking is kept as a thinking block on the wire (allowEmptySignature)', async () => {
+    const { synthesizeModel } = await import('../src/pi/modelBridge.js');
+    const stub = await startCaptureStub();
+    try {
+      const model = synthesizeModel('anthropic', 'deepseek-v4.1-flash', stub.baseUrl);
+      expect(await streamOnce(model, replayContext())).toBe('stop');
+      // The block must be passed back intact — this is what satisfies the thinking-mode
+      // upstream's "content[].thinking must be passed back" invariant (prod228 400s).
+      expect(assistantBlocks(stub.body())).toEqual([
+        { type: 'thinking', thinking: 'internal note', signature: '' },
+      ]);
+    } finally {
+      await new Promise<void>((r) => stub.server.close(() => r()));
+    }
+  });
+
+  it('without the compat flag the same block degrades to plain text (the 400 trigger)', async () => {
+    const { synthesizeModel } = await import('../src/pi/modelBridge.js');
+    const stub = await startCaptureStub();
+    try {
+      const model = { ...synthesizeModel('anthropic', 'deepseek-v4.1-flash', stub.baseUrl), compat: undefined };
+      expect(await streamOnce(model, replayContext())).toBe('stop');
+      expect(assistantBlocks(stub.body())).toEqual([
+        { type: 'text', text: 'internal note' },
+      ]);
+    } finally {
+      await new Promise<void>((r) => stub.server.close(() => r()));
+    }
   });
 });

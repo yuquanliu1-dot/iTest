@@ -64,6 +64,14 @@ export function synthesizeModel(provider: LlmProvider, modelId: string, baseUrl:
     // never sees the image". When the gateway routes to a non-vision model, the remote API's
     // error is the fallback: prefer explicit failure over silently dropping images.
     input: ['text', 'image'],
+    // Gateway aliases answer in thinking mode even with reasoning off: their responses carry
+    // thinking blocks WITHOUT a signature, and pi's anthropic provider downgrades unsigned thinking
+    // to plain text when replaying history (allowEmptySignature=false). A thinking-mode upstream
+    // then rejects the turn with 400 "content[].thinking must be passed back" (prod228 2026-11-18,
+    // 3 hits, turn dies until the user sends another message). Keeping the block intact on replay
+    // satisfies the passthrough invariant. Catalog models are unaffected — getBuiltinModel wins
+    // over this factory and keeps its own compat.
+    compat: { allowEmptySignature: true },
     cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
     contextWindow: 200000,
     maxTokens: 8192,
