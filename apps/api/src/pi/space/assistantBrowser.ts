@@ -277,4 +277,12 @@ export async function dropChannel(threadId: string): Promise<void> {
   try { ch.live?.close(); } catch { /* already dead */ }
   try { await ch.browser?.close(); } catch { /* already dead */ }
   try { await ch.envCtx?.close(); } catch { /* pool already closed */ }
+  // Tools hold deps by reference (the native toolset passes the same object to every ensure), so the
+  // dropped channel's page must be reset to null or the next ensure skips re-bootstrap and every
+  // browser op fails with "Target page, context or browser has been closed" until the process
+  // restarts — prod228 2026-11-18: the 10-min idle TTL dropped the browser, the user came back
+  // 47 min later and hit 15 consecutive failures; perform_login (fresh launch) kept working, which
+  // masked the dead-channel cause. Same reset attachDesktopChannel's failure path already does.
+  ch.deps.page = null as unknown as Page;
+  ch.deps.desktop = false;
 }
