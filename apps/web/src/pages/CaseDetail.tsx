@@ -240,6 +240,10 @@ export default function CaseDetail() {
     enabled: !!id,
   });
 
+  // The initial navigation URL is a web-only concept: a mobile case enters through the app launch and a desktop case
+  // attaches to the app's already-open window — neither has a url to navigate to, so the field is not offered for them.
+  const isWebPlatform = !caseDetail?.platform || caseDetail.platform === 'web';
+
   // Recording target URL live-follows the "init nav URL" (case relative path + environment web service resolution).
   // After the user edits it manually it is no longer silently overwritten by caseDetail refetch; the "↺" on the right of the input restores the resolved value.
   const targetUrlDirtyRef = useRef(false);
@@ -1002,6 +1006,7 @@ export default function CaseDetail() {
                     {t('cases:createdBy')} {creatorName(caseDetail.createdBy)}
                   </div>
                 )}
+                {isWebPlatform && (
                 <div
                   className="rounded-[var(--radius-sm)] px-3 py-2 mb-4 flex items-center gap-2 text-[11px]"
                   style={{
@@ -1034,6 +1039,7 @@ export default function CaseDetail() {
                     {t('cases:edit')}
                   </Button>
                 </div>
+                )}
                 <div className="flex items-center gap-2 mb-3">
                   <div className="text-[11px] font-medium uppercase tracking-[0.03em]" style={{ color: 'var(--muted-foreground)' }}>
                     {t('cases:steps', { count: caseDetail.steps.length })}
@@ -1713,6 +1719,7 @@ export default function CaseDetail() {
       )}
 
       {/* Edit init nav URL */}
+      {isWebPlatform && (
       <Dialog open={urlDialogOpen} onOpenChange={setUrlDialogOpen}>
         <DialogContent style={{ maxWidth: 420 }}>
           <DialogHeader><DialogTitle>{t('cases:initNavUrl')}</DialogTitle></DialogHeader>
@@ -1767,6 +1774,7 @@ export default function CaseDetail() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+      )}
 
       {/* Pre-recording confirm: whether to replay preceding steps first */}
       <Dialog open={!!confirmResume} onOpenChange={(o) => !o && setConfirmResume(null)}>

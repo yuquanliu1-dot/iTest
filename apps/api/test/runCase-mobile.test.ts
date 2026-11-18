@@ -10,9 +10,10 @@ import { EngineUnavailable } from '../src/execute/engine.js';
 // (not as arrow class fields) so individual tests can spy on them via
 // vi.spyOn(MobileEngine.prototype, 'prepare') for one-off behavior such as
 // throwing EngineUnavailable.
-const { mobileExec, webExec } = vi.hoisted(() => ({
+const { mobileExec, webExec, desktopExec } = vi.hoisted(() => ({
   mobileExec: vi.fn(),
   webExec: vi.fn(),
+  desktopExec: vi.fn(),
 }));
 
 function makeMobileEngine() {
@@ -33,12 +34,24 @@ function makeWebEngine() {
   MockWebEngine.prototype.release = vi.fn().mockResolvedValue(undefined);
   return MockWebEngine;
 }
+function makeDesktopEngine() {
+  class MockDesktopEngine {
+    platform = 'desktop' as const;
+    execute = desktopExec;
+  }
+  MockDesktopEngine.prototype.prepare = vi.fn().mockResolvedValue(undefined);
+  MockDesktopEngine.prototype.release = vi.fn().mockResolvedValue(undefined);
+  return MockDesktopEngine;
+}
 
 vi.mock('../src/execute/mobileEngine.js', () => ({
   MobileEngine: makeMobileEngine(),
 }));
 vi.mock('../src/execute/webEngine.js', () => ({
   WebEngine: makeWebEngine(),
+}));
+vi.mock('../src/execute/desktopEngine.js', () => ({
+  DesktopEngine: makeDesktopEngine(),
 }));
 
 // runCase imports runCaseUrl lazily — keep default behavior. envContext requires
@@ -54,13 +67,24 @@ let versionId: string;
 let envId: string;
 /** The label of the mobile device object inside the environment (the reference key). */
 let mobileServiceRef: string;
+/** The label of the desktop execution node inside the environment (the reference key). */
+let desktopServiceRef: string;
 let mobileCaseId: string;
 let webCaseId: string;
 
-async function insertMobileCase(title: string): Promise<string> {
+async function insertMobileCase(title: string, url: string | null = null): Promise<string> {
   const r = await pool.query(
-    `INSERT INTO test_cases(group_id, version_id, title, platform, default_env_id, mobile_service_ref, app_ref) VALUES ($1, $2, $3, 'mobile', $4, $5, $6) RETURNING id`,
-    [groupId, versionId, title, envId, mobileServiceRef, JSON.stringify({ bundleId: 'com.example.app' })],
+    `INSERT INTO test_cases(group_id, version_id, title, platform, default_env_id, mobile_service_ref, app_ref, url) VALUES ($1, $2, $3, 'mobile', $4, $5, $6, $7) RETURNING id`,
+    [groupId, versionId, title, envId, mobileServiceRef, JSON.stringify({ bundleId: 'com.example.app' }), url],
+  );
+  return r.rows[0]!.id as string;
+}
+
+/** A desktop case bound to the environment's desktop execution node. */
+async function insertDesktopCase(title: string, url: string | null = null): Promise<string> {
+  const r = await pool.query(
+    `INSERT INTO test_cases(group_id, version_id, title, platform, default_env_id, desktop_service_ref, url) VALUES ($1, $2, $3, 'desktop', $4, $5, $6) RETURNING id`,
+    [groupId, versionId, title, envId, desktopServiceRef, url],
   );
   return r.rows[0]!.id as string;
 }
@@ -78,10 +102,10 @@ async function waitReportDone(reportId: string, timeoutMs = 8000): Promise<Recor
   throw new Error(`report ${reportId} still running after ${timeoutMs}ms`);
 }
 
-async function insertWebCase(title: string): Promise<string> {
+async function insertWebCase(title: string, url: string | null = null): Promise<string> {
   const r = await pool.query(
-    `INSERT INTO test_cases(group_id, version_id, title) VALUES ($1, $2, $3) RETURNING id`,
-    [groupId, versionId, title],
+    `INSERT INTO test_cases(group_id, version_id, title, url) VALUES ($1, $2, $3, $4) RETURNING id`,
+    [groupId, versionId, title, url],
   );
   return r.rows[0]!.id as string;
 }
@@ -109,12 +133,25 @@ beforeAll(async () => {
     `INSERT INTO environment_objects(environment_id, object_type, label, payload, is_default) VALUES ($1, 'mobile', $2, $3, true)`,
     [envId, mobileServiceRef, JSON.stringify({ os: 'ios', deviceRef: 'iPhone 17 Pro' })],
   );
+  // The desktop execution node: host + port + an encrypted token (the runtime entry requires all three).
+  desktopServiceRef = 'runcase-relay';
+  const { encrypt } = await import('../src/lib/secret-crypto.js');
+  const { ciphertext, iv, tag } = encrypt('desktop-token');
+  await pool.query(
+    `INSERT INTO environment_objects(environment_id, object_type, label, payload, is_default) VALUES ($1, 'desktop', $2, $3, true)`,
+    [envId, desktopServiceRef, JSON.stringify({
+      host: '127.0.0.1',
+      port: 4311,
+      secret: { c: ciphertext.toString('base64'), i: iv.toString('base64'), t: tag.toString('base64') },
+    })],
+  );
   mobileCaseId = await insertMobileCase('runcase-mobile');
   webCaseId = await insertWebCase('runcase-web');
 
   const { default: express } = await import('express');
   const { executeRoute } = await import('../src/routes/execute.js');
   const { reportsRoute } = await import('../src/routes/reports.js');
+  const { casesRoute } = await import('../src/routes/cases.js');
   const { errorHandler } = await import('../src/middleware/errorHandler.js');
   app = express();
   app.use(express.json());
@@ -125,6 +162,7 @@ beforeAll(async () => {
   });
   app.use('/api', executeRoute);
   app.use('/api/reports', reportsRoute);
+  app.use('/api/cases', casesRoute);
   app.use(errorHandler);
 });
 
@@ -137,6 +175,7 @@ afterAll(async () => {
 beforeEach(() => {
   mobileExec.mockReset();
   webExec.mockReset();
+  desktopExec.mockReset();
 });
 
 describe('runCase platform routing', () => {
@@ -254,5 +293,66 @@ describe('runCase platform routing', () => {
     const rep1 = await request(app).get(`/api/reports/${r.body.reportIds[1]}`);
     expect(rep1.body.datasetRowIndex).toBe(1);
     expect(rep1.body.status).toBe('passed');
+  });
+});
+
+/**
+ * The initial navigation url is a web-only concept: a mobile case enters through the app launch and a desktop case
+ * attaches to the app's already-open window. Resolving the url for those platforms only exposed them to a web-shaped
+ * url grammar (a deep link, or a missing web service in a device-only environment) — a failure unrelated to the case.
+ */
+describe('runCase · the initial navigation url is a web-only concept', () => {
+  it('a mobile case with a non-web url runs (the url is not a web address on this platform)', async () => {
+    const caseId = await insertMobileCase('mobile-deeplink', 'myapp://orders/1');
+    mobileExec.mockResolvedValue([{ order: 1, status: 'passed', durationMs: 0 }]);
+
+    const r = await request(app).post(`/api/cases/${caseId}/execute`);
+    expect(r.status).toBe(200);
+    await waitReportDone(r.body.reportId);
+
+    expect(mobileExec).toHaveBeenCalledTimes(1);
+    // Neither a url nor an initial navigation target reaches the engine.
+    const input = mobileExec.mock.calls[0]![0] as import('../src/execute/engine.js').EngineInput;
+    expect(input.caseUrl).toBeNull();
+    expect(mobileExec.mock.calls[0]![1]).toBeUndefined();
+    const rep = await request(app).get(`/api/reports/${r.body.reportId}`);
+    expect(rep.body.status).toBe('passed');
+  });
+
+  it('a desktop case with a relative url runs (no web service needed in the environment)', async () => {
+    const caseId = await insertDesktopCase('desktop-relative', '/orders');
+    desktopExec.mockResolvedValue([{ order: 1, status: 'passed', durationMs: 0 }]);
+
+    const r = await request(app).post(`/api/cases/${caseId}/execute`);
+    expect(r.status).toBe(200);
+    await waitReportDone(r.body.reportId);
+
+    expect(desktopExec).toHaveBeenCalledTimes(1);
+    const input = desktopExec.mock.calls[0]![0] as import('../src/execute/engine.js').EngineInput;
+    expect(input.caseUrl).toBeNull();
+    expect(desktopExec.mock.calls[0]![1]).toBeUndefined();
+    const rep = await request(app).get(`/api/reports/${r.body.reportId}`);
+    expect(rep.body.status).toBe('passed');
+  });
+
+  it('a web case with a non-web url still fails with WebServiceMissing (the url matters on web)', async () => {
+    const caseId = await insertWebCase('web-deeplink', 'myapp://orders/1');
+    webExec.mockResolvedValue([{ order: 1, status: 'passed', durationMs: 0 }]);
+
+    const r = await request(app).post(`/api/cases/${caseId}/execute`);
+    expect(r.status).toBe(200);
+    await waitReportDone(r.body.reportId);
+
+    const rep = await request(app).get(`/api/reports/${r.body.reportId}`);
+    expect(rep.body.status).toBe('failed');
+    expect(rep.body.stepResults[0].failureReason).toBe('WebServiceMissing');
+    expect(webExec).not.toHaveBeenCalled();
+  });
+
+  it('the case detail of a mobile case with a non-web url still loads (the url is not resolved for display)', async () => {
+    const caseId = await insertMobileCase('mobile-deeplink-detail', 'myapp://orders/2');
+    const detail = await request(app).get(`/api/cases/${caseId}`);
+    expect(detail.status).toBe(200);
+    expect(detail.body.resolvedUrl).toBeNull();
   });
 });

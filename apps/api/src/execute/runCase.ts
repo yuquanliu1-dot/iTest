@@ -321,39 +321,49 @@ async function runCaseOnceInner(
   const mobileEntry = envCtx?.resolveMobileEntry(mobileRef) ?? null;
   const desktopEntry = envCtx?.resolveDesktopEntry(caseRow.desktopServiceRef ?? null) ?? null;
 
-  // Initial navigation: absolute url passes through; relative url joins the origin from the environment's web service (spec 2026-10-16).
-  // WebServiceMissing is presented the same as EnvMissing: a single failed step report.
-  let resolved: string | null = null;
+  const isMobile = caseRow.platform === 'mobile';
+  const isDesktop = caseRow.platform === 'desktop';
+
+  // Initial navigation is a web-only concept: the mobile engine has no navigate action (the app launch is the entry)
+  // and the desktop engine attaches to the app's already-open window (the app's own state is the entry point).
+  // Resolving the url for mobile/desktop would only fail those cases on a web-shaped url grammar (a deep link, or a
+  // missing web service in a device-only environment) — a failure with no bearing on what the case actually does.
+  let targetUrl: string | undefined;
   let caseWebOrigin: string | null = null;
-  try {
-    resolved = envCtx
-      ? await resolveCaseUrl(caseRow, { envCtx })
-      : await resolveCaseUrl(caseRow, { defaultEnvFallback: true });
-  } catch (e) {
-    if (e instanceof WebServiceMissing) {
-      const stepResults: ExecStepResult[] = [{
-        order: 1, status: 'failed', durationMs: 0,
-        startedAt: new Date().toISOString(),
-        error: e.message, failureReason: 'WebServiceMissing', humanMessage: e.message,
-      }];
-      await db.update(reports)
-        .set({ status: 'failed', durationMs: 0, finishedAt: new Date(), stepResults: stepResults as object, summary: e.message })
-        .where(eq(reports.id, reportId));
-      if (envCtx) envCtx.close().catch(() => undefined);
-      return { reportId, status: 'failed', producedVars: {} };
-    }
-    throw e;
-  }
-  // Absolute-url pass-through cases: a bad webServiceRef doesn't participate in initial navigation, tolerated as null (T7 reports it at step level for relative navigate steps).
-  // Dropping the WebServiceMissing message here is deliberate — relative-url cases already threw at resolveCaseUrl above and never reach here.
-  if (envCtx) {
+  if (!isMobile && !isDesktop) {
+    // Absolute url passes through; relative url joins the origin from the environment's web service (spec 2026-10-16).
+    // WebServiceMissing is presented the same as EnvMissing: a single failed step report.
+    let resolved: string | null = null;
     try {
-      caseWebOrigin = envCtx.resolveWebOrigin(caseRow.webServiceRef ?? null);
-    } catch {
-      caseWebOrigin = null;
+      resolved = envCtx
+        ? await resolveCaseUrl(caseRow, { envCtx })
+        : await resolveCaseUrl(caseRow, { defaultEnvFallback: true });
+    } catch (e) {
+      if (e instanceof WebServiceMissing) {
+        const stepResults: ExecStepResult[] = [{
+          order: 1, status: 'failed', durationMs: 0,
+          startedAt: new Date().toISOString(),
+          error: e.message, failureReason: 'WebServiceMissing', humanMessage: e.message,
+        }];
+        await db.update(reports)
+          .set({ status: 'failed', durationMs: 0, finishedAt: new Date(), stepResults: stepResults as object, summary: e.message })
+          .where(eq(reports.id, reportId));
+        if (envCtx) envCtx.close().catch(() => undefined);
+        return { reportId, status: 'failed', producedVars: {} };
+      }
+      throw e;
     }
+    // Absolute-url pass-through cases: a bad webServiceRef doesn't participate in initial navigation, tolerated as null (T7 reports it at step level for relative navigate steps).
+    // Dropping the WebServiceMissing message here is deliberate — relative-url cases already threw at resolveCaseUrl above and never reach here.
+    if (envCtx) {
+      try {
+        caseWebOrigin = envCtx.resolveWebOrigin(caseRow.webServiceRef ?? null);
+      } catch {
+        caseWebOrigin = null;
+      }
+    }
+    targetUrl = resolved && /^https?:\/\//.test(resolved) ? resolved : undefined;
   }
-  const targetUrl = resolved && /^https?:\/\//.test(resolved) ? resolved : undefined;
 
   const startedAt = Date.now();
   // Persist started_at: the moment steps actually start running (after environment/URL resolution; same baseline as duration_ms).
@@ -363,7 +373,6 @@ async function runCaseOnceInner(
   let stepResults: ExecStepResult[];
   let preflightReport: PreflightReport | undefined;
   let status: 'passed' | 'failed';
-  const isMobile = caseRow.platform === 'mobile';
   // Incremental persistence: each finished step flushes the accumulated results into the report row (status still running), so the report page's 2s
   // polling sees results progressively instead of one shot after the whole run.
   // Writes are fire-and-forget (failures only log, never interrupt execution), but before the final-state write at the end they must be awaited,
@@ -436,7 +445,8 @@ async function runCaseOnceInner(
       const engineInput: EngineInput = {
         caseId,
         caseTitle: caseRow.title,
-        caseUrl: caseRow.url ?? null,
+        // No url concept on the mobile path (the app launch is the entry point) — same convention as desktop.
+        caseUrl: null,
         expectedOutcome: caseRow.expectedOutcome ?? null,
         steps: stepInput,
         envCtx,
@@ -453,7 +463,7 @@ async function runCaseOnceInner(
       };
       try {
         await engine.prepare(engineInput);
-        stepResults = await engine.execute(engineInput, targetUrl, (r: PreflightReport) => { preflightReport = r; }, onStep);
+        stepResults = await engine.execute(engineInput, undefined, (r: PreflightReport) => { preflightReport = r; }, onStep);
         const failed = stepResults.filter((r) => r.status === 'failed').length;
         status = failed === 0 ? 'passed' : 'failed';
       } catch (e) {
@@ -480,7 +490,7 @@ async function runCaseOnceInner(
         try { await engine.release(engineInput); } catch { /* swallow */ }
         if (envCtx && !opts?.ownedBrowser) envCtx.close().catch(() => undefined);
       }
-    } else if (caseRow.platform === 'desktop') {
+    } else if (isDesktop) {
       // Desktop cases: attach to the bound execution node's app window and replay there (DesktopEngine).
       // No login-preparation chain / storageState / window strategy — all web semantics.
       const engine = new DesktopEngine();

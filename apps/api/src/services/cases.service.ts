@@ -349,13 +349,20 @@ export async function insertCaseStep(
   return inserted!;
 }
 
+/** The initial navigation url is a web-only concept: a mobile case enters through the app launch and a desktop case
+ *  attaches to the app's already-open window, so there is nothing to resolve for those platforms. Resolving there would
+ *  also throw on a non-web url shape (a deep link), taking the case list / detail down with it. */
+function hasInitUrl(platform: string | null | undefined): boolean {
+  return platform !== 'mobile' && platform !== 'desktop';
+}
+
 /** Detail: steps sanitized (secret-triplet columns stripped) + resolved entry URL + tags. Returns null when missing. */
 export async function getCaseDetail(caseId: string) {
   const row = (await db.select().from(testCases).where(eq(testCases.id, caseId)).limit(1))[0];
   if (!row) return null;
   const steps = await db.select().from(testSteps).where(eq(testSteps.caseId, caseId)).orderBy(asc(testSteps.order));
   const sanitizedSteps = steps.map(({ secretCiphertext: _sc, secretIv: _si, secretTag: _st, ...rest }) => rest);
-  const resolvedUrl = await resolveCaseUrl(row, { defaultEnvFallback: true });
+  const resolvedUrl = hasInitUrl(row.platform) ? await resolveCaseUrl(row, { defaultEnvFallback: true }) : null;
   const tagsByCase = await tagsForCases([caseId]);
   return attachCreator({ ...row, steps: sanitizedSteps, resolvedUrl, tags: tagsByCase.get(caseId) ?? [] });
 }
@@ -374,6 +381,7 @@ export async function searchCasesInVersion(versionId: string, o: { keyword?: str
       url: testCases.url,
       webServiceRef: testCases.webServiceRef,
       defaultEnvId: testCases.defaultEnvId,
+      platform: testCases.platform,
       updatedAt: testCases.updatedAt,
     })
     .from(testCases)
@@ -422,7 +430,7 @@ export async function searchCasesInVersion(versionId: string, o: { keyword?: str
       webServiceRef: r.webServiceRef ?? null,
       defaultEnvId: r.defaultEnvId,
       updatedAt: r.updatedAt,
-      resolvedUrl: await resolveCaseUrl(r, { defaultEnvFallback: true }),
+      resolvedUrl: hasInitUrl(r.platform) ? await resolveCaseUrl(r, { defaultEnvFallback: true }) : null,
     })),
   );
 }

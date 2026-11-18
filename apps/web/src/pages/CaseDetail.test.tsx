@@ -172,6 +172,41 @@ describe('CaseDetail 数据集行选择', () => {
   });
 });
 
+describe('CaseDetail 初始导航 URL（只有 web 平台有）', () => {
+  beforeEach(() => {
+    caseGet.mockReset();
+    casePatch.mockReset();
+    datasetList.mockReset();
+    projectGroups.mockReset();
+    tagList.mockReset();
+    envList.mockReset();
+    datasetList.mockResolvedValue([]);
+    projectGroups.mockResolvedValue([{ id: 'g1', name: '分组' }]);
+    tagList.mockResolvedValue([]);
+    envList.mockResolvedValue([]);
+  });
+
+  it('web 用例 → 显示「初始化导航 URL」', async () => {
+    caseGet.mockResolvedValue({ ...caseDetail, platform: 'web', url: '/orders', resolvedUrl: 'https://example.com/orders' });
+    renderCase();
+    await waitFor(() => expect(screen.getByText('初始化导航 URL')).toBeTruthy());
+  });
+
+  it('desktop 用例 → 不显示「初始化导航 URL」（入口是应用已打开的窗口）', async () => {
+    caseGet.mockResolvedValue({ ...caseDetail, platform: 'desktop', url: '/orders', resolvedUrl: 'https://example.com/orders' });
+    renderCase();
+    await waitFor(() => expect(caseGet).toHaveBeenCalled());
+    expect(screen.queryByText('初始化导航 URL')).toBeNull();
+  });
+
+  it('mobile 用例 → 不显示「初始化导航 URL」（入口是应用启动）', async () => {
+    caseGet.mockResolvedValue({ ...caseDetail, platform: 'mobile', url: 'myapp://orders', resolvedUrl: null });
+    renderCase();
+    await waitFor(() => expect(caseGet).toHaveBeenCalled());
+    expect(screen.queryByText('初始化导航 URL')).toBeNull();
+  });
+});
+
 describe('CaseDetail 桌面端对象缺失提示', () => {
   beforeEach(() => {
     caseGet.mockReset();

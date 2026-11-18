@@ -299,7 +299,9 @@ export async function runPlanAsync(input: RunPlanInput): Promise<void> {
               'login prepare conflicts with group cases (incognito/mobile); group cases will be skipped',
             );
           } else {
-            const firstCaseId = gCases.find((c) => c.status !== 'deprecated' && c.platform !== 'mobile')?.caseId ?? null;
+            // The detection URL comes from a web case: only a web case's url is a navigable address (a mobile/desktop
+            // case has no url concept — its entry point is the app / the already-open window).
+            const firstCaseId = gCases.find((c) => c.status !== 'deprecated' && c.platform === 'web')?.caseId ?? null;
             const result = await loginPrepare(
               {
                 enabled: true,
