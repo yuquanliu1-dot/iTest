@@ -123,7 +123,7 @@ Supports **iOS Simulator** and **Android Emulator**, based on the [agent-device]
 
 - Mobile/desktop device objects live inside a test environment (project → Environments); a case binds one by label (`mobileServiceRef` / `desktopServiceRef`), resolved against the bound environment at execution time.
 - A case with `platform='mobile'` automatically routes to the MobileEngine on execution; the report header shows a device pill.
-- A mobile device object can point at a **remote device machine** (an agent-device proxy on another host) — see [docs/remote-device-machine.md](docs/remote-device-machine.md).
+- A mobile device object can point at a **remote device machine** (an agent-device proxy on another host) — see [docs/remote-device-machine.md](docs/remote-device-machine.md); or stay in local mode and drive an emulator on the api host — see [docs/local-mobile-emulator.md](docs/local-mobile-emulator.md).
 - Manual check: `node apps/api/probe-mobile.mjs` (`DRY_RUN=1` only prints the request sequence).
 - Boundaries: no real devices / cloud devices / screen recording.
 

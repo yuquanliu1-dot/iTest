@@ -588,7 +588,124 @@ export default function CaseDetail() {
     onError: (e: Error) => toast(localizeApiError(e), 'error'),
   });
 
+  /** Mobile platform switch (web → mobile): a mobile run needs the device object AND the app
+   *  package, so the dialog collects both and sends them in one request. */
+  const [mobileDialogOpen, setMobileDialogOpen] = useState(false);
+  const [mobileDraft, setMobileDraft] = useState({ objectRef: '', bundleId: '', appPath: '', launchArgs: '' });
+  const [mobileSaving, setMobileSaving] = useState(false);
+
+  /** Case-level app package draft (mobile cases): bundleId + optional install path + launch args. */
+  const [appRefDraft, setAppRefDraft] = useState({ bundleId: '', appPath: '', launchArgs: '' });
+  const appRefSyncRef = useRef<string | null>(null);
+
+  /** Launch args are edited as a comma-separated list (an arg may contain spaces). */
+  const parseLaunchArgs = (raw: string): string[] =>
+    raw.split(',').map((s) => s.trim()).filter((s) => s.length > 0);
+
+  const appRefDraftValue = (d: { bundleId: string; appPath: string; launchArgs: string }) =>
+    JSON.stringify({
+      bundleId: d.bundleId.trim(),
+      appPath: d.appPath.trim(),
+      launchArgs: parseLaunchArgs(d.launchArgs).join(','),
+    });
+
+  // Server sync for the app package draft: unsaved local edits are never overwritten.
+  useEffect(() => {
+    if (!caseDetail) return;
+    const server = {
+      bundleId: caseDetail.appRef?.bundleId ?? '',
+      appPath: caseDetail.appRef?.appPath ?? '',
+      launchArgs: (caseDetail.appRef?.launchArgs ?? []).join(', '),
+    };
+    const serverValue = appRefDraftValue(server);
+    if (appRefSyncRef.current !== null && appRefDraftValue(appRefDraft) !== appRefSyncRef.current) return;
+    appRefSyncRef.current = serverValue;
+    setAppRefDraft((d) => {
+      // Return the same reference when values are unchanged: a fresh object here would
+      // re-render (the effect depends on the draft) and loop forever.
+      if (d.bundleId === server.bundleId && d.appPath === server.appPath && d.launchArgs === server.launchArgs) return d;
+      return server;
+    });
+  }, [caseDetail, appRefDraft]);
+
+  const openMobileDialog = () => {
+    setMobileDraft({
+      objectRef: caseDetail?.mobileServiceRef ?? mobileOptions[0] ?? '',
+      bundleId: caseDetail?.appRef?.bundleId ?? '',
+      appPath: caseDetail?.appRef?.appPath ?? '',
+      launchArgs: (caseDetail?.appRef?.launchArgs ?? []).join(', '),
+    });
+    setMobileDialogOpen(true);
+  };
+
+  /** Sends the whole mobile configuration in one PATCH: platform + device object + app package. */
+  const saveMobileConfig = async (opts: { platform: 'mobile'; objectRef: string; bundleId: string; appPath: string; launchArgs: string }) => {
+    const bundleId = opts.bundleId.trim();
+    if (!bundleId) {
+      toast(t('cases:mobileBundleIdRequired'), 'error');
+      return;
+    }
+    if (!opts.objectRef) {
+      toast(t('cases:mobileNoObjectsHint'), 'info');
+      return;
+    }
+    setMobileSaving(true);
+    try {
+      await api.cases.patch(id!, {
+        platform: opts.platform,
+        mobileServiceRef: opts.objectRef,
+        appRef: {
+          bundleId,
+          ...(opts.appPath.trim() ? { appPath: opts.appPath.trim() } : {}),
+          ...(parseLaunchArgs(opts.launchArgs).length ? { launchArgs: parseLaunchArgs(opts.launchArgs) } : {}),
+        },
+        // The device object lives in the bound environment: bind the environment the objects were
+        // listed from, so the server validates the object against the same environment.
+        ...(caseEnvId ? { defaultEnvId: caseEnvId } : {}),
+      });
+      setMobileDialogOpen(false);
+      qc.invalidateQueries({ queryKey: ['case', id] });
+      qc.invalidateQueries({ queryKey: ['cases', projectId] });
+      toast(t('cases:saved'), 'success');
+    } catch (e) {
+      toast(localizeApiError(e as Error), 'error');
+    } finally {
+      setMobileSaving(false);
+    }
+  };
+
+  /** Saves the app package of an existing mobile case (the device object is edited by its dropdown). */
+  const saveAppRef = async () => {
+    const bundleId = appRefDraft.bundleId.trim();
+    if (!bundleId) {
+      toast(t('cases:mobileBundleIdRequired'), 'error');
+      return;
+    }
+    setMobileSaving(true);
+    try {
+      await api.cases.patch(id!, {
+        appRef: {
+          bundleId,
+          ...(appRefDraft.appPath.trim() ? { appPath: appRefDraft.appPath.trim() } : {}),
+          ...(parseLaunchArgs(appRefDraft.launchArgs).length ? { launchArgs: parseLaunchArgs(appRefDraft.launchArgs) } : {}),
+        },
+      });
+      qc.invalidateQueries({ queryKey: ['case', id] });
+      toast(t('cases:saved'), 'success');
+    } catch (e) {
+      toast(localizeApiError(e as Error), 'error');
+    } finally {
+      setMobileSaving(false);
+    }
+  };
+
   const onSwitchPlatform = (v: 'web' | 'mobile' | 'desktop') => {
+    if (v === 'mobile') {
+      // A mobile run needs the device object + the app package: collect them in the dialog.
+      if (caseDetail?.platform === 'mobile') return;
+      openMobileDialog();
+      return;
+    }
     if (v === 'desktop') {
       const ref = caseDetail?.desktopServiceRef ?? desktopOptions[0] ?? null;
       if (!ref) {
@@ -1457,8 +1574,9 @@ export default function CaseDetail() {
                 options={[
                   { value: 'web', label: t('cases:platformWeb') },
                   { value: 'desktop', label: t('cases:platformDesktop') },
-                  // Mobile only appears when the case is already mobile: switching TO mobile needs the full mobile config, backend rejects it otherwise.
-                  ...(caseDetail.platform === 'mobile' ? [{ value: 'mobile', label: t('cases:platformMobile') }] : []),
+                  // Switching TO mobile needs the full mobile config (device object + app package),
+                  // so it goes through a dialog that collects both.
+                  { value: 'mobile', label: t('cases:platformMobile') },
                 ]}
               />
               {(caseDetail.platform ?? 'web') === 'desktop' && (
@@ -1516,6 +1634,39 @@ export default function CaseDetail() {
                       <option key={label} value={label}>{label}</option>
                     ))}
                   </select>
+                  {mobileOptions.length === 0 && (
+                    <p className="text-[11px] m-0" style={{ color: 'var(--muted-foreground)' }}>{t('cases:mobileNoObjectsHint')}</p>
+                  )}
+                  {/* The app package: the run launches bundleId, so it is required for a mobile case. */}
+                  <span className="text-[11px] mt-2" style={{ color: 'var(--muted-foreground)' }}>{t('cases:mobileAppLabel')}</span>
+                  <Input
+                    className="input-sm"
+                    value={appRefDraft.bundleId}
+                    onChange={(e) => setAppRefDraft((d) => ({ ...d, bundleId: e.target.value }))}
+                    placeholder={t('cases:mobileBundleIdPlaceholder')}
+                  />
+                  <Input
+                    className="input-sm"
+                    value={appRefDraft.appPath}
+                    onChange={(e) => setAppRefDraft((d) => ({ ...d, appPath: e.target.value }))}
+                    placeholder={t('cases:mobileAppPathPlaceholder')}
+                  />
+                  <Input
+                    className="input-sm"
+                    value={appRefDraft.launchArgs}
+                    onChange={(e) => setAppRefDraft((d) => ({ ...d, launchArgs: e.target.value }))}
+                    placeholder={t('cases:mobileLaunchArgsPlaceholder')}
+                  />
+                  <p className="text-[11px] m-0" style={{ color: 'var(--muted-foreground)' }}>{t('cases:mobileAppPathHint')}</p>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="self-start"
+                    disabled={mobileSaving}
+                    onClick={() => { void saveAppRef(); }}
+                  >
+                    {t('common:save')}
+                  </Button>
                 </div>
               )}
             </div>
@@ -1719,6 +1870,69 @@ export default function CaseDetail() {
       )}
 
       {/* Edit init nav URL */}
+      <Dialog open={mobileDialogOpen} onOpenChange={(o) => !o && setMobileDialogOpen(false)}>
+        <DialogContent style={{ maxWidth: 460 }}>
+          <DialogHeader><DialogTitle>{t('cases:mobileSwitchTitle')}</DialogTitle></DialogHeader>
+          <div className="flex flex-col gap-3 px-5 py-4">
+            <p className="text-[12px] m-0" style={{ color: 'var(--muted-foreground)' }}>{t('cases:mobileSwitchHint')}</p>
+            <div className="flex flex-col gap-1">
+              <label className="text-[11px] font-medium" style={{ color: 'var(--muted-foreground)' }}>{t('cases:mobileObjectLabel')}</label>
+              <select
+                className="input-base"
+                value={mobileDraft.objectRef}
+                onChange={(e) => setMobileDraft((d) => ({ ...d, objectRef: e.target.value }))}
+              >
+                {mobileDraft.objectRef === '' && <option value="">{t('cases:mobileUnbound')}</option>}
+                {mobileOptions.map((label) => (
+                  <option key={label} value={label}>{label}</option>
+                ))}
+              </select>
+              {mobileOptions.length === 0 && (
+                <p className="text-[11px] m-0" style={{ color: 'var(--muted-foreground)' }}>
+                  {t('cases:mobileNoObjectsHint')}
+                  <button
+                    type="button"
+                    className="text-[11px] text-left ml-1 cursor-pointer"
+                    style={{ color: 'var(--info)' }}
+                    onClick={() => navigate(projectId ? `/p/${projectId}/environments` : '/')}
+                  >
+                    {t('cases:mobileAddObjectAction')}
+                  </button>
+                </p>
+              )}
+            </div>
+            <Input
+              label={t('cases:mobileBundleIdLabel')}
+              value={mobileDraft.bundleId}
+              onChange={(e) => setMobileDraft((d) => ({ ...d, bundleId: e.target.value }))}
+              placeholder={t('cases:mobileBundleIdPlaceholder')}
+              autoFocus
+            />
+            <Input
+              label={t('cases:mobileAppPathLabel')}
+              value={mobileDraft.appPath}
+              onChange={(e) => setMobileDraft((d) => ({ ...d, appPath: e.target.value }))}
+              placeholder={t('cases:mobileAppPathPlaceholder')}
+            />
+            <Input
+              label={t('cases:mobileLaunchArgsLabel')}
+              value={mobileDraft.launchArgs}
+              onChange={(e) => setMobileDraft((d) => ({ ...d, launchArgs: e.target.value }))}
+              placeholder={t('cases:mobileLaunchArgsPlaceholder')}
+            />
+          </div>
+          <DialogFooter>
+            <Button variant="ghost" onClick={() => setMobileDialogOpen(false)}>{t('common:cancel')}</Button>
+            <Button
+              disabled={mobileSaving || mobileOptions.length === 0}
+              onClick={() => { void saveMobileConfig({ platform: 'mobile', ...mobileDraft }); }}
+            >
+              {t('cases:mobileSwitchConfirm')}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
       {isWebPlatform && (
       <Dialog open={urlDialogOpen} onOpenChange={setUrlDialogOpen}>
         <DialogContent style={{ maxWidth: 420 }}>

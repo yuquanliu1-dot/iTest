@@ -477,6 +477,8 @@ export const api = {
         mobileServiceRef?: string | null;
         /** Desktop device = environment desktop object's label; required context when platform='desktop'. */
         desktopServiceRef?: string | null;
+        /** Mobile app package: the bundle id is what the run launches; appPath installs it first (api host only). */
+        appRef?: { bundleId: string; appPath?: string; launchArgs?: string[] } | null;
       }>,
     ) => request<TestCase>(`/cases/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
     remove: (id: string) => request<{ ok: boolean }>(`/cases/${id}`, { method: 'DELETE' }),

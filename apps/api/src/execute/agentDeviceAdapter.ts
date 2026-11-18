@@ -203,10 +203,16 @@ export function findNodeByLocators(
   return null;
 }
 
+/** How the SDK addresses the device: by its name, or by its platform id
+ *  (Android / HarmonyOS serial, Apple udid). */
+type DeviceSelection = { device: string } | { serial: string } | { udid: string };
+
 export class AgentDeviceAdapter {
   /** Lease held on the remote device machine; null in local mode. */
   private leaseId: string | null = null;
   private heartbeatTimer: NodeJS.Timeout | null = null;
+  /** Resolved once per session: the device ref may name a device or carry its id. */
+  private selection: DeviceSelection = { device: '' };
 
   private constructor(
     private readonly sdk: SdkModule,
@@ -218,26 +224,54 @@ export class AgentDeviceAdapter {
     const sdk = await loadSdk();
     const client = await getSharedClient();
     const adapter = new AgentDeviceAdapter(sdk, client, opts);
+    adapter.selection = await adapter.resolveDeviceSelection();
     // A remote device machine is shared: reserve the device before driving it.
     if (opts.daemonBaseUrl && opts.leaseBackend) await adapter.acquireLease();
     return adapter;
   }
 
-  /** Per-request overrides: device selection plus the remote device machine address. */
-  private overrides(): DeviceCommandBaseOptions {
+  /** The device ref is either the device's name or its platform id (Android serial, Apple udid).
+   *  The SDK's `device` selector only matches names, so a ref that equals a listed device id is
+   *  addressed by `serial` / `udid` instead. A failed listing keeps the name selector. */
+  private async resolveDeviceSelection(): Promise<DeviceSelection> {
+    const ref = this.opts.device;
+    try {
+      const devices = await this.client.devices.list(this.connectionOverrides());
+      const match = devices.find(
+        (d) => d.id === ref || d.identifiers?.udid === ref || d.identifiers?.serial === ref,
+      );
+      if (!match) return { device: ref };
+      if (match.identifiers?.udid === ref) return { udid: ref };
+      if (match.identifiers?.serial === ref) return { serial: ref };
+      // The id matched but the identifiers do not name it: the platform decides the selector.
+      return this.opts.platform === 'android' ? { serial: ref } : { udid: ref };
+    } catch (e) {
+      logger.warn({ err: e, device: ref }, 'device list failed; addressing the device by name');
+      return { device: ref };
+    }
+  }
+
+  /** Connection-level overrides: where to talk, not which device. */
+  private connectionOverrides(): DeviceCommandBaseOptions {
     const o: DeviceCommandBaseOptions = {
       session: this.opts.session,
       platform: this.opts.platform,
-      device: this.opts.device,
     };
     if (this.opts.daemonBaseUrl) o.daemonBaseUrl = this.opts.daemonBaseUrl;
     if (this.opts.daemonAuthToken) o.daemonAuthToken = this.opts.daemonAuthToken;
-    if (this.leaseId) o.leaseId = this.leaseId;
-    if (this.opts.leaseBackend) o.leaseBackend = this.opts.leaseBackend;
-    if (this.opts.deviceKey) o.deviceKey = this.opts.deviceKey;
     if (this.opts.clientId) o.clientId = this.opts.clientId;
     if (this.opts.runId) o.runId = this.opts.runId;
     if (this.opts.tenant) o.tenant = this.opts.tenant;
+    return o;
+  }
+
+  /** Per-request overrides: device selection plus the remote device machine address. */
+  private overrides(): DeviceCommandBaseOptions {
+    const o = this.connectionOverrides();
+    Object.assign(o, this.selection);
+    if (this.leaseId) o.leaseId = this.leaseId;
+    if (this.opts.leaseBackend) o.leaseBackend = this.opts.leaseBackend;
+    if (this.opts.deviceKey) o.deviceKey = this.opts.deviceKey;
     return o;
   }
 
@@ -245,7 +279,7 @@ export class AgentDeviceAdapter {
    *  taken — that is a device problem, not a step failure. */
   private async acquireLease(): Promise<void> {
     const lease = await this.client.leases.allocate({
-      ...this.overrides(),
+      ...this.connectionOverrides(),
       tenant: this.opts.tenant ?? 'itest',
       runId: this.opts.runId ?? this.opts.session,
       leaseBackend: this.opts.leaseBackend!,

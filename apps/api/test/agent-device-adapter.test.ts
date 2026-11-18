@@ -13,6 +13,9 @@ const { fakeClient, sdkModule } = vi.hoisted(() => {
       snapshot: vi.fn(),
       screenshot: vi.fn(),
     },
+    devices: {
+      list: vi.fn().mockResolvedValue([]),
+    },
     interactions: {
       click: vi.fn().mockResolvedValue({}),
       longPress: vi.fn().mockResolvedValue({}),
@@ -73,6 +76,7 @@ beforeEach(() => {
   for (const fn of [
     fakeClient.capture.snapshot,
     fakeClient.capture.screenshot,
+    fakeClient.devices.list,
     fakeClient.interactions.click,
     fakeClient.interactions.longPress,
     fakeClient.interactions.fill,
@@ -317,6 +321,56 @@ describe('capability mapping', () => {
     const adapter = await makeAdapter();
     await adapter.screenshot('/abs/screenshots/rep-1/step-1.png');
     expect(fakeClient.capture.screenshot).toHaveBeenCalledWith(expect.objectContaining({ path: '/abs/screenshots/rep-1/step-1.png' }));
+  });
+});
+
+describe('device selection', () => {
+  it('a ref that names a device is addressed by name', async () => {
+    fakeClient.devices.list.mockResolvedValueOnce([
+      { id: 'emulator-5554', name: 'itest android', platform: 'android', target: 'mobile', kind: 'emulator', identifiers: { serial: 'emulator-5554' } },
+    ]);
+    const adapter = await makeAdapter({ platform: 'android', device: 'itest_android' });
+    fakeClient.capture.snapshot.mockResolvedValue({ nodes: [] });
+    await adapter.snapshot();
+    const arg = fakeClient.capture.snapshot.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(arg.device).toBe('itest_android');
+    expect('serial' in arg).toBe(false);
+    expect('udid' in arg).toBe(false);
+  });
+
+  it('an android serial is addressed by serial, not by name', async () => {
+    fakeClient.devices.list.mockResolvedValueOnce([
+      { id: 'emulator-5554', name: 'itest android', platform: 'android', target: 'mobile', kind: 'emulator', identifiers: { serial: 'emulator-5554' } },
+    ]);
+    const adapter = await makeAdapter({ platform: 'android', device: 'emulator-5554' });
+    fakeClient.capture.snapshot.mockResolvedValue({ nodes: [] });
+    await adapter.snapshot();
+    const arg = fakeClient.capture.snapshot.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(arg.serial).toBe('emulator-5554');
+    expect('device' in arg).toBe(false);
+  });
+
+  it('an apple udid is addressed by udid, not by name', async () => {
+    const udid = '0A1B2C3D-4E5F-6789-ABCD-EF0123456789';
+    fakeClient.devices.list.mockResolvedValueOnce([
+      { id: udid, name: 'iPhone 17 Pro', platform: 'ios', target: 'mobile', kind: 'simulator', identifiers: { udid } },
+    ]);
+    const adapter = await makeAdapter({ device: udid });
+    fakeClient.capture.snapshot.mockResolvedValue({ nodes: [] });
+    await adapter.snapshot();
+    const arg = fakeClient.capture.snapshot.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(arg.udid).toBe(udid);
+    expect('device' in arg).toBe(false);
+  });
+
+  it('a failed device listing falls back to the name selector', async () => {
+    fakeClient.devices.list.mockRejectedValueOnce(new Error('daemon down'));
+    const adapter = await makeAdapter();
+    fakeClient.capture.snapshot.mockResolvedValue({ nodes: [] });
+    await adapter.snapshot();
+    const arg = fakeClient.capture.snapshot.mock.calls[0]?.[0] as Record<string, unknown>;
+    expect(arg.device).toBe('iPhone 17 Pro');
+    expect('serial' in arg).toBe(false);
   });
 });
 
