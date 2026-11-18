@@ -183,6 +183,12 @@ export function mapSnapshotNode(raw: Record<string, unknown>): AccessibilityNode
   };
 }
 
+/** SDK action targets address a snapshot node by its ref, which the daemon mints in the
+ *  `@e14` form — a bare `e14` is rejected as a malformed selector term. */
+export function toActionRef(ref: string): string {
+  return ref.startsWith('@') ? ref : `@${ref}`;
+}
+
 /** Finds the first node matching the locator array: locator order wins (the most precise
  *  locator is listed first), tree order breaks ties inside one locator. */
 export function findNodeByLocators(
@@ -296,7 +302,7 @@ export class AgentDeviceAdapter {
   /** Action target: the snapshot ref when the daemon minted one, the rect center otherwise. */
   private async resolveTarget(locators: Locator[]): Promise<{ ref: string } | { x: number; y: number }> {
     const node = await this.resolveNode(locators);
-    if (node.ref) return { ref: node.ref };
+    if (node.ref) return { ref: toActionRef(node.ref) };
     const b = node.bounds;
     if (!b) {
       throw new Error(`element has neither a ref nor bounds: ${describeLocators(locators)}`);

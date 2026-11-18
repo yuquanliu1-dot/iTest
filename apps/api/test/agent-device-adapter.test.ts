@@ -172,9 +172,20 @@ describe('action targets', () => {
     const adapter = await makeAdapter();
     await adapter.tap([{ strategy: 'accessibilityId', value: 'loginBtn' }]);
     expect(fakeClient.interactions.click).toHaveBeenCalledWith(
-      expect.objectContaining({ session: 'itest-mobile-rep-1', platform: 'ios', device: 'iPhone 17 Pro', ref: 'e1' }),
+      expect.objectContaining({ session: 'itest-mobile-rep-1', platform: 'ios', device: 'iPhone 17 Pro', ref: '@e1' }),
     );
     expect(fakeClient.interactions.longPress).not.toHaveBeenCalled();
+  });
+
+  it('an already prefixed ref is passed through unchanged', async () => {
+    fakeClient.capture.snapshot.mockResolvedValueOnce({
+      nodes: [{ identifier: 'loginBtn', rect: { x: 0, y: 0, width: 100, height: 40 }, ref: '@e1~s7' }],
+    });
+    const adapter = await makeAdapter();
+    await adapter.tap([{ strategy: 'accessibilityId', value: 'loginBtn' }]);
+    expect(fakeClient.interactions.click).toHaveBeenCalledWith(
+      expect.objectContaining({ ref: '@e1~s7' }),
+    );
   });
 
   it('tap falls back to the rect center when there is no ref; longPress maps to longPress()', async () => {
@@ -196,7 +207,7 @@ describe('action targets', () => {
     });
     const adapter = await makeAdapter();
     await adapter.fill([{ strategy: 'accessibilityId', value: 'phone' }], '13800');
-    expect(fakeClient.interactions.fill).toHaveBeenCalledWith(expect.objectContaining({ ref: 'e7', text: '13800' }));
+    expect(fakeClient.interactions.fill).toHaveBeenCalledWith(expect.objectContaining({ ref: '@e7', text: '13800' }));
   });
 
   it('swipe resolves both endpoints to points and does not send a duration', async () => {
