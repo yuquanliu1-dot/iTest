@@ -74,7 +74,16 @@
     "selectAll": "全选",
     "deselectAll": "取消全选",
     "emptyHint": "AI 暂存的对象会展示在这里",
-    "saveSelected": "保存选中"
+    "saveSelected": "保存选中",
+    "op": {
+      "updateCase": "改用例",
+      "deleteCase": "删用例",
+      "moveCase": "移用例",
+      "updateStep": "改步骤",
+      "insertStep": "插步骤",
+      "deleteStep": "删步骤",
+      "moveStep": "调顺序"
+    }
   },
   "saveDialog": {
     "title": "保存暂存对象",

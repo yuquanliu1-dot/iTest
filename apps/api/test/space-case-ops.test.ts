@@ -175,7 +175,7 @@ describe('stage_case_op 工具', () => {
     // update_step with a natural-language assertion string → staging accepted (summary names assertion) + persistence canonicalizes
     const staged = await tool.execute({ localId: randomUUID(), action: 'update_step', caseId, stepId, assertion: '列表出现新行' });
     expect(staged.ok).toBe(true);
-    expect((staged as { ok: true; data: string }).data).toContain('assertion');
+    expect((staged as { ok: true; data: string }).data).toContain('断言');
     await applyCaseOp('update_step', JSON.parse(JSON.stringify({ action: 'update_step', caseId, stepId, assertion: '列表出现新行' })), ctx);
     const withAssertion = (await pool.query(`SELECT assertion FROM test_steps WHERE id=$1`, [stepId])).rows[0]!;
     expect(withAssertion.assertion).toEqual({ kind: 'assertText', locator: [], target: 'page', match: 'contains', equals: '列表出现新行' });
@@ -194,6 +194,45 @@ describe('stage_case_op 工具', () => {
     await applyCaseOp('insert_step', JSON.parse(JSON.stringify({ action: 'insert_step', caseId, instruction: '新步骤', assertion: '出现成功提示' })), ctx);
     const inserted = (await pool.query(`SELECT assertion FROM test_steps WHERE case_id=$1 ORDER BY "order" DESC LIMIT 1`, [caseId])).rows[0]!;
     expect(inserted.assertion).toEqual({ kind: 'assertText', locator: [], target: 'page', match: 'contains', equals: '出现成功提示' });
+  }, 30_000);
+
+  it('暂存摘要带用例名与改动内容（面板要能看出改哪一步、改了什么）', async () => {
+    const seed = await seedProject(pool);
+    const caseId = await insertCase(seed.groupId, seed.versionId, '城市列表用例');
+    await insertStep(caseId, 1, '打开页面', [{ kind: 'navigate', locator: [{ strategy: 'css', value: 'body' }], url: 'https://x/' }]);
+    const { ctx } = makeCtx({ projectId: seed.projectId, versionId: seed.versionId });
+    const tool = await buildStageCaseOpTool(ctx);
+
+    // insert_step: the summary names the case + position, the diff carries the new step's content
+    const insLocalId = randomUUID();
+    const ins = await tool.execute({
+      localId: insLocalId, action: 'insert_step', caseId, afterOrder: 1,
+      instruction: '下拉查找常德市 → 展开区县 → 不勾选区县，按 Enter 仅确认到市级',
+      assertion: '列表出现常德市',
+      compiled: [{ kind: 'click', locator: [{ strategy: 'css', value: '#city' }] }],
+    });
+    expect(ins.ok).toBe(true);
+    const insRow = (await pool.query(`SELECT summary, diff FROM ai_stage_case_ops WHERE local_id=$1`, [insLocalId])).rows[0]!;
+    expect(insRow.summary).toContain('城市列表用例'); // which case
+    expect(insRow.summary).toContain('#1'); // which position
+    expect(insRow.diff).toContain('下拉查找常德市'); // what content
+    expect(insRow.diff).toContain('列表出现常德市');
+    expect(insRow.diff).toContain('compiled: click');
+
+    // update_step: the recompiled step shows its kind change (arrays are invisible to the scalar diff)
+    const stepId = (await pool.query(`SELECT id FROM test_steps WHERE case_id=$1 ORDER BY "order" LIMIT 1`, [caseId])).rows[0]!.id as string;
+    const updLocalId = randomUUID();
+    const upd = await tool.execute({
+      localId: updLocalId, action: 'update_step', caseId, stepId,
+      instruction: '打开城市列表页',
+      compiled: [{ kind: 'click', locator: [{ strategy: 'css', value: '#city' }] }],
+    });
+    expect(upd.ok).toBe(true);
+    const updRow = (await pool.query(`SELECT summary, diff FROM ai_stage_case_ops WHERE local_id=$1`, [updLocalId])).rows[0]!;
+    expect(updRow.summary).toContain('城市列表用例');
+    expect(updRow.summary).toContain('#1');
+    expect(updRow.diff).toContain('instruction: 打开页面 → 打开城市列表页');
+    expect(updRow.diff).toContain('compiled: navigate → click');
   }, 30_000);
 
   it('update_case patch 扩容:requirementNo/webServiceRef/tagIds/scenarioId 落库;跨需求 scenarioId 由服务层拒绝', async () => {

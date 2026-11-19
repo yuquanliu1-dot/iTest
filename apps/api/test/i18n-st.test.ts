@@ -1,17 +1,23 @@
 import { describe, it, expect } from 'vitest';
 import { st, type StKey } from '../src/i18n.js';
 
-/** Byte-identical freeze of the full zh key set: zh strings in the dict must match the pre-migration Chinese literals verbatim.
- *  This regressed once (insert_step whitespace drift); the table-driven form pins every key to prevent recurrence. */
+/** Byte-identical freeze of the full zh key set: zh strings in the dict must match the pinned Chinese literals verbatim.
+ *  This regressed once (insert_step whitespace drift); the table-driven form pins every key to prevent recurrence.
+ *  The step.* rows were reworded on 2026-11-19 on purpose (the staged-modification panel must name the case it edits);
+ *  the pinned literals below are the new wording. */
 const ZH_BYTE_IDENTITY: Array<[StKey, Record<string, string | number | boolean>, string]> = [
   ['case.updated', { title: '登录', keys: 'instruction' }, '更新「登录」(instruction)'],
   ['case.deleted', { title: 'T' }, '删除「T」'],
   ['case.moved', { title: 'T', target: 'g' }, '移动「T」到分组 g'],
-  ['step.updated', { order: 1, changes: 'instruction' }, '更新步骤 #1（instruction）'],
-  ['step.insertAfter', { order: 1 }, '在#1 后 插入新步骤'],
-  ['step.insertEnd', {}, '在末尾 插入新步骤'],
-  ['step.deleted', { order: 1 }, '删除步骤 #1'],
-  ['step.reordered', { count: 2 }, '重排 2 个步骤'],
+  ['case.unknown', {}, '未命名用例'],
+  ['step.updated', { title: '登录', order: 1, changes: '指令' }, '更新「登录」步骤 #1（指令）'],
+  ['step.insertAfter', { title: '登录', order: 1 }, '在「登录」步骤 #1 后插入新步骤'],
+  ['step.insertEnd', { title: '登录' }, '在「登录」末尾插入新步骤'],
+  ['step.deleted', { title: '登录', order: 1 }, '删除「登录」步骤 #1'],
+  ['step.reordered', { title: '登录', count: 2 }, '重排「登录」的 2 个步骤'],
+  ['step.change.instruction', {}, '指令'],
+  ['step.change.compiled', {}, '编译动作'],
+  ['step.change.assertion', {}, '断言'],
   ['plan.updated', { name: 'P' }, '更新计划「P」'],
   ['plan.casesAdded', { name: 'P', count: 3 }, '向计划「P」添加 3 个用例'],
   ['plan.casesRemoved', { name: 'P', count: 3 }, '从计划「P」移除 3 个用例'],
@@ -38,7 +44,7 @@ describe('st 服务端最小 t', () => {
 
   it('en-US 输出英文文案', () => {
     expect(st('en-US', 'case.deleted', { title: 'Login' })).toBe('Deleted "Login"');
-    expect(st('en-US', 'step.insertAfter', { order: 1 })).toBe('Insert new step after #1');
+    expect(st('en-US', 'step.insertAfter', { title: 'Login', order: 1 })).toBe('Insert new step after step #1 of "Login"');
   });
 
   it('en-US planRun summary 双语 + 数字插值', () => {
@@ -52,8 +58,8 @@ describe('st 服务端最小 t', () => {
   });
 
   it('缺省/多余变量不崩溃', () => {
-    expect(st('zh-CN', 'step.reordered', { count: 2 })).toBe('重排 2 个步骤');
-    expect(st('zh-CN', 'step.reordered', { count: 2, extra: 'ignored' })).toBe('重排 2 个步骤');
+    expect(st('zh-CN', 'step.reordered', { title: 'T', count: 2 })).toBe('重排「T」的 2 个步骤');
+    expect(st('zh-CN', 'step.reordered', { title: 'T', count: 2, extra: 'ignored' })).toBe('重排「T」的 2 个步骤');
   });
 
   it('计划调度确认卡 summary 双语 + 布尔插值', () => {

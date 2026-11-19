@@ -74,7 +74,16 @@
     "selectAll": "Select all",
     "deselectAll": "Deselect all",
     "emptyHint": "Objects staged by AI will appear here",
-    "saveSelected": "Save selected"
+    "saveSelected": "Save selected",
+    "op": {
+      "updateCase": "edit case",
+      "deleteCase": "delete case",
+      "moveCase": "move case",
+      "updateStep": "edit step",
+      "insertStep": "insert step",
+      "deleteStep": "delete step",
+      "moveStep": "reorder"
+    }
   },
   "saveDialog": {
     "title": "Save staged objects",

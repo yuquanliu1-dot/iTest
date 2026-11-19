@@ -150,8 +150,27 @@ async function loadCaseOrThrow(ctx: SpaceToolsContext, caseId: string) {
   return detail;
 }
 
-function summaryFor(input: StageCaseOpInput, before: Awaited<ReturnType<typeof svc.getCaseDetail>>, lang: StLang): { summary: string; diff?: string } {
-  const title = before?.title ?? '用例';
+/** Compact view of a compiled step: the action kinds in order (e.g. "navigate → click"). Undefined when there is no compiled array. */
+function compiledKinds(compiled: unknown): string | undefined {
+  if (!Array.isArray(compiled)) return undefined;
+  const kinds = compiled
+    .map((a) => (a && typeof a === 'object' ? String((a as { kind?: unknown }).kind ?? '') : ''))
+    .filter(Boolean);
+  return kinds.length > 0 ? kinds.join(' → ') : undefined;
+}
+
+/** Cap a content line so one long instruction can't push the other staged rows out of the panel. */
+function clip(s: string, max = 240): string {
+  return s.length > max ? `${s.slice(0, max)}…` : s;
+}
+
+/** The staged row must answer two questions on its own: which case/step is touched, and what the change contains. */
+async function summaryFor(
+  input: StageCaseOpInput,
+  before: Awaited<ReturnType<typeof svc.getCaseDetail>>,
+  lang: StLang,
+): Promise<{ summary: string; diff?: string }> {
+  const title = before?.title ?? st(lang, 'case.unknown');
   switch (input.action) {
     case 'update_case': {
       const keys = Object.keys(input.patch);
@@ -161,40 +180,72 @@ function summaryFor(input: StageCaseOpInput, before: Awaited<ReturnType<typeof s
     }
     case 'delete_case':
       return { summary: st(lang, 'case.deleted', { title }) };
-    case 'move_case':
-      return { summary: st(lang, 'case.moved', { title, target: input.targetGroupId }), diff: `groupId: ${before?.groupId ?? '?'} → ${input.targetGroupId}` };
+    case 'move_case': {
+      // Group names instead of uuids: the panel shows this string to the user.
+      const fromName = before?.groupId ? (await svc.getGroup(before.groupId))?.name : null;
+      const toName = (await svc.getGroup(input.targetGroupId))?.name ?? null;
+      const target = toName ?? input.targetGroupId;
+      return {
+        summary: st(lang, 'case.moved', { title, target }),
+        diff: `group: ${fromName ?? before?.groupId ?? '?'} → ${target}`,
+      };
+    }
     case 'update_step': {
       const step = before?.steps.find((s) => s.id === input.stepId);
       const order = step?.order ?? '?';
       const willChange: string[] = [];
-      if (input.instruction !== undefined) willChange.push('instruction');
-      if (input.compiled !== undefined) willChange.push('compiled');
-      if (input.assertion !== undefined) willChange.push('assertion');
-      const summary = st(lang, 'step.updated', { order, changes: willChange.join('+') || 'noop' });
+      if (input.instruction !== undefined) willChange.push(st(lang, 'step.change.instruction'));
+      if (input.compiled !== undefined) willChange.push(st(lang, 'step.change.compiled'));
+      if (input.assertion !== undefined) willChange.push(st(lang, 'step.change.assertion'));
+      const summary = st(lang, 'step.updated', { title, order, changes: willChange.join('+') || 'noop' });
       const afterStep = {
         ...step,
         instruction: input.instruction ?? step?.instruction,
         compiled: input.compiled ?? step?.compiled,
         assertion: input.assertion === undefined ? step?.assertion : input.assertion,
       };
-      const diff = diffText(
+      const scalarDiff = diffText(
         { instruction: step?.instruction, compiled: step?.compiled, assertion: step?.assertion },
         { instruction: afterStep.instruction, compiled: afterStep.compiled, assertion: afterStep.assertion },
       );
-      return { summary, diff };
+      // compiled is an array → diffText skips it; add a kind-level line so a recompiled step is visible too.
+      const beforeKinds = compiledKinds(step?.compiled);
+      const afterKinds = compiledKinds(afterStep.compiled);
+      const compiledLine =
+        input.compiled !== undefined && beforeKinds !== afterKinds
+          ? `compiled: ${beforeKinds ?? '—'} → ${afterKinds ?? '—'}`
+          : undefined;
+      const diff = [scalarDiff, compiledLine].filter(Boolean).join('\n');
+      return { summary, diff: diff || undefined };
     }
-    case 'insert_step':
-      return {
-        summary: input.afterOrder !== undefined
-          ? st(lang, 'step.insertAfter', { order: input.afterOrder })
-          : st(lang, 'step.insertEnd'),
-      };
+    case 'insert_step': {
+      const summary = input.afterOrder !== undefined
+        ? st(lang, 'step.insertAfter', { title, order: input.afterOrder })
+        : st(lang, 'step.insertEnd', { title });
+      // The new step's content is the whole point of the row — it was missing entirely.
+      const lines = [`instruction: ${clip(input.instruction)}`];
+      if (input.assertion) lines.push(`assertion: ${clip(input.assertion)}`);
+      const kinds = compiledKinds(input.compiled);
+      if (kinds) lines.push(`compiled: ${kinds}`);
+      return { summary, diff: lines.join('\n') };
+    }
     case 'delete_step': {
       const step = before?.steps.find((s) => s.id === input.stepId);
-      return { summary: st(lang, 'step.deleted', { order: step?.order ?? '?' }) };
+      const summary = st(lang, 'step.deleted', { title, order: step?.order ?? '?' });
+      const lines: string[] = [];
+      if (step?.instruction) lines.push(`instruction: ${clip(step.instruction)}`);
+      const kinds = compiledKinds(step?.compiled);
+      if (kinds) lines.push(`compiled: ${kinds}`);
+      return { summary, diff: lines.length ? lines.join('\n') : undefined };
     }
-    case 'move_step':
-      return { summary: st(lang, 'step.reordered', { count: input.stepIds.length }) };
+    case 'move_step': {
+      const summary = st(lang, 'step.reordered', { title, count: input.stepIds.length });
+      // The new sequence expressed in the original step orders: "1,2,3 → 3,1,2".
+      const orderById = new Map((before?.steps ?? []).map((s) => [s.id, s.order]));
+      const oldSeq = (before?.steps ?? []).map((s) => s.order).join(', ');
+      const newSeq = input.stepIds.map((id) => orderById.get(id) ?? '?').join(', ');
+      return { summary, diff: `order: ${oldSeq} → ${newSeq}` };
+    }
   }
 }
 
@@ -352,7 +403,7 @@ export function buildCaseOpsTools(ctx: SpaceToolsContext): ToolExecutor[] {
           if (!step) return { ok: false, error: `step ${v.stepId} 不属于 case ${v.caseId}` };
         }
 
-        const { summary, diff } = summaryFor(v, before, aiLangFrom(ctx.lang));
+        const { summary, diff } = await summaryFor(v, before, aiLangFrom(ctx.lang));
         const doc: StagedCaseOpDoc & { caseId: string; op: string; payload: unknown } = {
           localId: (input as { localId?: string }).localId ?? genLocalId(),
           caseId: v.caseId ?? '',

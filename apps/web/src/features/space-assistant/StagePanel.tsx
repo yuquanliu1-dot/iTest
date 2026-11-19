@@ -28,6 +28,17 @@ const TABS: Array<{ key: Tab; label: string }> = [
   { key: 'dataset', label: 'assistant:kind.dataset' },
 ];
 
+/** Readable label for the modification kind (the raw op code stays as the tooltip). */
+const OP_LABEL: Record<StageDoc['caseOps'][number]['op'], string> = {
+  update_case: 'assistant:stage.op.updateCase',
+  delete_case: 'assistant:stage.op.deleteCase',
+  move_case: 'assistant:stage.op.moveCase',
+  update_step: 'assistant:stage.op.updateStep',
+  insert_step: 'assistant:stage.op.insertStep',
+  delete_step: 'assistant:stage.op.deleteStep',
+  move_step: 'assistant:stage.op.moveStep',
+};
+
 const KIND_LABEL: Record<Tab, string> = {
   case: 'assistant:kind.case',
   case_op: 'assistant:kind.caseOp',
@@ -420,13 +431,14 @@ export default function StagePanel({ projectId, versionId }: Props) {
             </span>
             <span
               className="text-[10px] px-1 rounded"
+              title={p.op}
               style={{
                 color: 'var(--muted-foreground)',
                 border: '1px solid var(--border)',
                 background: 'var(--popover)',
               }}
             >
-              {p.op}
+              {t(OP_LABEL[p.op])}
             </span>
           </div>
           {p.diff && (

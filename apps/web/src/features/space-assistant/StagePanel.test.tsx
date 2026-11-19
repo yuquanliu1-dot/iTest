@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ReactNode } from 'react';
 
@@ -67,8 +67,7 @@ beforeEach(() => {
   projectGroups.mockResolvedValue([]);
 });
 
-describe('StagePanel desktop badge', () => {
-  it('桌面端用例显示「桌面端」徽标', async () => {
+describe('StagePanel desktop badge', () => {  it('桌面端用例显示「桌面端」徽标', async () => {
     stageList.mockResolvedValue({
       cases: [stagedCase('c-desktop', 'desktop')],
       scenarios: [],
@@ -100,5 +99,39 @@ describe('StagePanel desktop badge', () => {
 
     await waitFor(() => expect(screen.getByText('用例 c-web')).toBeTruthy());
     expect(screen.queryByText('桌面端')).toBeNull();
+  });
+});
+
+describe('StagePanel 修改标签', () => {
+  it('每条修改都写明改哪个用例/哪一步，并带出改动内容', async () => {
+    stageList.mockResolvedValue({
+      cases: [],
+      scenarios: [],
+      environments: [],
+      plans: [],
+      caseOps: [
+        {
+          localId: 'op-1',
+          caseId: 'c1',
+          op: 'insert_step',
+          payload: { action: 'insert_step' },
+          summary: '在「城市列表用例」步骤 #3 后插入新步骤',
+          diff: 'instruction: 下拉查找常德市 → 展开区县\nassertion: 列表出现常德市\ncompiled: click',
+          stagedAt: '2026-11-19T00:00:00.000Z',
+        },
+      ],
+      datasets: [],
+    });
+    store().setCurrentThreadId('t1');
+
+    renderPanel();
+
+    // The 修改 tab is the one carrying the staged ops
+    fireEvent.click(screen.getByRole('button', { name: /修改/ }));
+    await waitFor(() => expect(screen.getByText('在「城市列表用例」步骤 #3 后插入新步骤')).toBeTruthy());
+    // The content of the change (not just the position) is visible
+    expect(screen.getByText(/下拉查找常德市/)).toBeTruthy();
+    // The op code is shown as a readable label
+    expect(screen.getByText('插步骤')).toBeTruthy();
   });
 });
