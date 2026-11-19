@@ -38,6 +38,8 @@
   "aiCreateCase": "Create cases with AI",
   "newGroup": "New group",
   "renameGroup": "Rename group",
+  "collapseGroups": "Collapse group list",
+  "expandGroups": "Expand group list",
   "batchCopy": "Batch copy",
   "batchDelete": "Batch delete",
   "addToPlan": "Add to plan",

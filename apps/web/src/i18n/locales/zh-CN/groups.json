@@ -34,6 +34,8 @@
   "aiCreateCase": "AI 创建用例",
   "newGroup": "新建分组",
   "renameGroup": "重命名分组",
+  "collapseGroups": "收起分组列表",
+  "expandGroups": "展开分组列表",
   "batchCopy": "批量复制",
   "batchDelete": "批量删除",
   "addToPlan": "加入计划",

@@ -46,6 +46,9 @@ import {
 
 const MAX_TAG_CHIPS = 3;
 
+/** localStorage key for the left group-tree panel collapsed state ('1' = collapsed). */
+const GROUPS_PANEL_COLLAPSED_KEY = 'itest.cases.groupsPanelCollapsed';
+
 /** RCA category chip colors (mirrors RcaBlock's CATEGORY_STYLE; local copy since that one is not exported). */
 const RCA_CHIP_STYLE: Record<string, { bg: string; fg: string }> = {
 	system_defect: { bg: 'var(--destructive-soft)', fg: 'var(--destructive)' },
@@ -124,6 +127,22 @@ export default function GroupsPage() {
 	const [caseForm, setCaseForm] = useState<CaseForm>(EMPTY_CASE_FORM);
 	const [repairModal, setRepairModal] = useState<{ caseIds: string[] } | null>(null);
 	const [repairDetail, setRepairDetail] = useState<{ caseId: string; title: string } | null>(null);
+	// The left group tree can be hidden so the case table takes the full width; the state is remembered in
+	// localStorage (user preference across sessions), mirroring the assistant's thread rail.
+	const [panelCollapsed, setPanelCollapsed] = useState(() => {
+		try {
+			return localStorage.getItem(GROUPS_PANEL_COLLAPSED_KEY) === '1';
+		} catch {
+			return false;
+		}
+	});
+	useEffect(() => {
+		try {
+			localStorage.setItem(GROUPS_PANEL_COLLAPSED_KEY, panelCollapsed ? '1' : '0');
+		} catch {
+			// When localStorage is unavailable, the panel state only lives in memory.
+		}
+	}, [panelCollapsed]);
 
 	const { data: scopeProject } = useQuery({
 		queryKey: ['project', projectId],
@@ -586,11 +605,21 @@ export default function GroupsPage() {
 		},
 	];
 
+	// Column widths are derived from the content each column actually holds (measured on the real
+	// prod228 rows): bounded content — badges, counters, timestamps, icon buttons — gets a fixed px
+	// width sized to its longest value, so it can never be truncated; free text (title / group /
+	// version / scenario / tags / project) shares what is left over. Under `table-fixed` these
+	// percentages are NOT a share of the container: Chrome first hands the px columns their exact
+	// width and then splits the remainder across the percentage columns by these values, so the
+	// percentages below are relative weights of that remainder. The weights give the columns that
+	// used to be cut mid-word (group / version) their full content width at ~1090px and leave the
+	// rest to the title — the only column with unbounded content. Hiding the group tree (~172px)
+	// widens the table to ~1260px, where even scenario and tags fit their content.
 	const columnsDef: DataTableColumn<TestCase>[] = [
 		{
 				id: 'priority',
 				header: t('groups:priority'),
-				width: 'w-[64px]',
+				width: 'w-[60px]',
 				hideBelow: 'md',
 				cell: (c) => <PriorityBadge priority={c.priority} />,
 			},
@@ -598,9 +627,9 @@ export default function GroupsPage() {
 				id: 'title',
 				header: t('groups:title'),
 				sortable: false,
-				// Under table-fixed every other column is percentage/fixed width; without an explicit width the title column only eats the remainder (~10%) and gets squashed;
-				// give it an explicit share + a min-w floor (min-width works under table-fixed) so narrow screens squeeze the other truncate columns instead
-				width: 'w-[30%] min-w-[240px]',
+				// Largest weight of the free-text columns: the title is the one column whose content is
+				// genuinely unbounded, so it takes the leftover space and truncates with a tooltip
+				width: 'w-[30%]',
 				cell: (c) => (
 					<span className="font-semibold truncate" title={c.title}>{c.title}</span>
 				),
@@ -609,15 +638,24 @@ export default function GroupsPage() {
 			{
 				id: 'group',
 				header: t('groups:groupColumn'),
-				width: 'w-[10%]',
+				// 6 CJK glyphs ("安全作业计划") + 24px cell padding
+				width: 'w-[24%]',
 				hideBelow: 'lg',
 				cellClassName: 'text-muted-foreground',
-				cell: (c) => (c.groupId ? <span className="truncate">{groupName.get(c.groupId) ?? <EmptyCellValue />}</span> : <EmptyCellValue />),
+				cell: (c) => {
+					const name = c.groupId ? groupName.get(c.groupId) : undefined;
+					return name ? (
+						<span className="truncate" title={name}>{name}</span>
+					) : (
+						<EmptyCellValue />
+					);
+				},
 			},
 			{
 				id: 'version',
 				header: t('groups:version'),
-				width: 'w-[7%]',
+				// 4 CJK glyphs ("通用用例") + 24px cell padding
+				width: 'w-[18%]',
 				hideBelow: 'lg',
 				cellClassName: 'text-muted-foreground',
 				cell: (c) => (
@@ -630,8 +668,8 @@ export default function GroupsPage() {
 			{
 				id: 'solidify',
 				header: t('groups:solidifyColumn'),
-				// Fixed width (not %): a percentage column would be squeezed by the title column and truncated
-				width: 'w-[92px]',
+				// "10/10" counter, or the "unsolidified" badge
+				width: 'w-[68px]',
 				hideBelow: 'md',
 				cellClassName: 'text-xs text-muted-foreground',
 				cell: (c) => {
@@ -657,7 +695,7 @@ export default function GroupsPage() {
 				? [{
 					id: 'project',
 					header: t('groups:projectColumn'),
-					width: 'w-[9%]',
+					width: 'w-[14%]',
 					hideBelow: 'lg',
 					cellClassName: 'text-muted-foreground',
 					cell: (c) => (
@@ -670,7 +708,8 @@ export default function GroupsPage() {
 			{
 				id: 'scenario',
 				header: t('groups:scenario'),
-				width: 'w-[10%]',
+				// 4 CJK glyphs ("错误处理") + 24px cell padding
+				width: 'w-[15%]',
 				hideBelow: 'lg',
 				cellClassName: 'text-muted-foreground',
 				cell: (c) => (
@@ -682,7 +721,8 @@ export default function GroupsPage() {
 			{
 				id: 'tags',
 				header: t('groups:tagLabel'),
-				width: 'w-[12%]',
+				// 2 tag chips + the "+n" overflow counter
+				width: 'w-[13%]',
 				hideBelow: 'md',
 				cell: (c) => {
 					const tags = c.tags ?? [];
@@ -702,7 +742,8 @@ export default function GroupsPage() {
 			{
 				id: 'status',
 				header: t('groups:statusLabel'),
-				width: 'w-[9%]',
+				// status pill ("草稿" / "评审中") + 24px cell padding
+				width: 'w-[72px]',
 				cell: (c) => <CaseStatusMenu caseId={c.id} status={c.status} projectId={projectId} />,
 			},
 			// Latest-execution column: bucket badge (degraded/healed warning tones, mirroring Reports' healed badge),
@@ -744,7 +785,8 @@ export default function GroupsPage() {
 			{
 				id: 'createdBy',
 				header: t('groups:createdBy'),
-				width: 'w-[8%]',
+				// a 3-glyph name ("张文玉") + 24px cell padding
+				width: 'w-[64px]',
 				hideBelow: 'lg',
 				cellClassName: 'text-xs text-muted-foreground',
 				cell: (c) => (c.createdBy ? <span className="truncate">{creatorName(c.createdBy)}</span> : <EmptyCellValue />),
@@ -752,7 +794,8 @@ export default function GroupsPage() {
 			{
 				id: 'updatedAt',
 				header: t('groups:updatedAt'),
-				width: 'w-[8%]',
+				// "10-28 15:53" + 24px cell padding
+				width: 'w-[96px]',
 				align: 'right',
 				cellClassName: 'text-xs text-muted-foreground tabular-nums',
 				cell: (c) => (c.updatedAt ? <span title={c.updatedAt}>{shortDateTime(c.updatedAt)}</span> : <EmptyCellValue />),
@@ -760,9 +803,9 @@ export default function GroupsPage() {
 			{
 				id: 'actions',
 				header: '',
-				// 5 icon buttons (24px each + gap) + cell padding ≈ 164px; at the old 140px the flex
+				// 5 icon buttons (24px each + gap) + cell padding = 160px; at the old 140px the flex
 				// justify-end overflowed and clipped/overlapped the first button (执行) — hit on prod228
-				width: 'w-[170px]',
+				width: 'w-[160px]',
 				align: 'right',
 				hideable: false,
 				cell: (c) => (
@@ -889,74 +932,108 @@ export default function GroupsPage() {
 				<div className="flex flex-1 min-h-0">
 					{/* Left group tree */}
 					<div
-						className="shrink-0 flex flex-col overflow-y-auto"
-						style={{ width: 216, borderRight: '1px solid var(--border)', padding: '10px 8px' }}
+						className={`shrink-0 flex flex-col overflow-y-auto transition-[width] duration-150 ${panelCollapsed ? 'w-[44px]' : 'w-[216px]'}`}
+						style={{ borderRight: '1px solid var(--border)', padding: panelCollapsed ? '10px 4px' : '10px 8px' }}
 					>
-						<div className="flex items-center justify-between px-2 py-1">
-							<span className="text-[11px] font-medium uppercase tracking-[0.03em]" style={{ color: 'var(--muted-foreground)' }}>
-								{t('groups:group')}
-							</span>
-							<button
-								title={t('groups:newGroup')}
-								onClick={() => setGroupForm({ open: true, mode: 'create', id: null, name: '' })}
-								style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--muted-foreground)', padding: 2 }}
-							>
-								<Icon name="plus" size={13} />
-							</button>
-						</div>
-
-						<button
-							data-active={!effectiveGroupId || undefined}
-							onClick={() => goGroup(null)}
-							className="group-nav-item text-left px-2 py-1.5 rounded-[var(--radius-sm)] text-[13px]"
-							style={{
-								color: !effectiveGroupId ? 'var(--primary)' : 'var(--muted-foreground)',
-								fontWeight: !effectiveGroupId ? 500 : 400,
-								border: 'none', cursor: 'pointer',
-							}}
-						>
-							{t('groups:allCasesCount', { count: cases?.length ?? 0 })}
-						</button>
-
-						{groupsLoading ? (
-							<div className="flex justify-center py-4" style={{ color: 'var(--muted-foreground)' }}>
-								<Icon name="loader" size={14} className="animate-spin" />
+						{/* Collapsed rail: only the expand + new-group buttons stay, so the case table takes the freed width */}
+						{panelCollapsed && (
+							<div className="flex flex-col items-center gap-1">
+								<button
+									title={t('groups:expandGroups')}
+									aria-label={t('groups:expandGroups')}
+									onClick={() => setPanelCollapsed(false)}
+									style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--muted-foreground)', padding: 2 }}
+								>
+									<Icon name="panelLeft" size={13} />
+								</button>
+								<button
+									title={t('groups:newGroup')}
+									aria-label={t('groups:newGroup')}
+									onClick={() => setGroupForm({ open: true, mode: 'create', id: null, name: '' })}
+									style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--muted-foreground)', padding: 2 }}
+								>
+									<Icon name="plus" size={13} />
+								</button>
 							</div>
-						) : (
-							(groups ?? []).map((g) => {
-								const active = effectiveGroupId === g.id;
-								return (
-									<div
-										key={g.id}
-										data-active={active || undefined}
-										onClick={() => goGroup(g.id)}
-										className="group-nav-item group flex items-center gap-1 px-2 py-1.5 rounded-[var(--radius-sm)] cursor-pointer"
-									>
-										<Icon name="gitBranch" size={12} style={{ color: 'var(--muted-foreground)', flexShrink: 0 }} />
-										<span
-											className="flex-1 truncate text-[13px]"
-											style={{ color: active ? 'var(--primary)' : 'var(--muted-foreground)', fontWeight: active ? 500 : 400 }}
-										>
-											{g.name}
-										</span>
-										<span className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>{g.caseCount}</span>
-										<span className="hidden group-hover:flex items-center" onClick={(e) => e.stopPropagation()}>
-											<IconButton
-												icon="pencil"
-												title={t('groups:renameGroup')}
-												onClick={() => setGroupForm({ open: true, mode: 'edit', id: g.id, name: g.name })}
-											/>
-											<IconButton
-												icon="trash"
-												title={t('groups:deleteGroup')}
-												tone="destructive"
-												onClick={() => setConfirmDeleteGroup({ id: g.id, name: g.name })}
-											/>
-										</span>
-									</div>
-								);
-							})
 						)}
+						{/* 'contents' keeps the tree's own layout when expanded; 'hidden' drops it when collapsed */}
+						<div className={panelCollapsed ? 'hidden' : 'contents'}>
+							<div className="flex items-center justify-between px-2 py-1">
+								<span className="text-[11px] font-medium uppercase tracking-[0.03em]" style={{ color: 'var(--muted-foreground)' }}>
+									{t('groups:group')}
+								</span>
+								<div className="flex items-center gap-1">
+									<button
+										title={t('groups:newGroup')}
+										onClick={() => setGroupForm({ open: true, mode: 'create', id: null, name: '' })}
+										style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--muted-foreground)', padding: 2 }}
+									>
+										<Icon name="plus" size={13} />
+									</button>
+									<button
+										title={t('groups:collapseGroups')}
+										aria-label={t('groups:collapseGroups')}
+										onClick={() => setPanelCollapsed(true)}
+										style={{ background: 'transparent', border: 'none', cursor: 'pointer', color: 'var(--muted-foreground)', padding: 2 }}
+									>
+										<Icon name="chevronLeft" size={13} />
+									</button>
+								</div>
+							</div>
+
+							<button
+								data-active={!effectiveGroupId || undefined}
+								onClick={() => goGroup(null)}
+								className="group-nav-item text-left px-2 py-1.5 rounded-[var(--radius-sm)] text-[13px]"
+								style={{
+									color: !effectiveGroupId ? 'var(--primary)' : 'var(--muted-foreground)',
+									fontWeight: !effectiveGroupId ? 500 : 400,
+									border: 'none', cursor: 'pointer',
+								}}
+							>
+								{t('groups:allCasesCount', { count: cases?.length ?? 0 })}
+							</button>
+
+							{groupsLoading ? (
+								<div className="flex justify-center py-4" style={{ color: 'var(--muted-foreground)' }}>
+									<Icon name="loader" size={14} className="animate-spin" />
+								</div>
+							) : (
+								(groups ?? []).map((g) => {
+									const active = effectiveGroupId === g.id;
+									return (
+										<div
+											key={g.id}
+											data-active={active || undefined}
+											onClick={() => goGroup(g.id)}
+											className="group-nav-item group flex items-center gap-1 px-2 py-1.5 rounded-[var(--radius-sm)] cursor-pointer"
+										>
+											<Icon name="gitBranch" size={12} style={{ color: 'var(--muted-foreground)', flexShrink: 0 }} />
+											<span
+												className="flex-1 truncate text-[13px]"
+												style={{ color: active ? 'var(--primary)' : 'var(--muted-foreground)', fontWeight: active ? 500 : 400 }}
+											>
+												{g.name}
+											</span>
+											<span className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>{g.caseCount}</span>
+											<span className="hidden group-hover:flex items-center" onClick={(e) => e.stopPropagation()}>
+												<IconButton
+													icon="pencil"
+													title={t('groups:renameGroup')}
+													onClick={() => setGroupForm({ open: true, mode: 'edit', id: g.id, name: g.name })}
+												/>
+												<IconButton
+													icon="trash"
+													title={t('groups:deleteGroup')}
+													tone="destructive"
+													onClick={() => setConfirmDeleteGroup({ id: g.id, name: g.name })}
+												/>
+											</span>
+										</div>
+									);
+								})
+							)}
+						</div>
 					</div>
 
 					{/* Right case table */}
