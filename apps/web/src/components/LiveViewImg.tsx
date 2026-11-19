@@ -18,23 +18,6 @@ const DEFAULT_H = 220;
 const MIN_H = 120;
 const MAX_H = 640;
 
-/** Copy the <img>'s current frame into a canvas → dataURL (used as the zoom fallback).
- *  The stream is same-origin with the page → the canvas isn't tainted and can be exported; returns null on failure (undecoded/cross-origin/no canvas). */
-function snapshotOf(img: HTMLImageElement | null): string | null {
-  if (!img || !img.naturalWidth || !img.naturalHeight) return null;
-  try {
-    const canvas = document.createElement('canvas');
-    canvas.width = img.naturalWidth;
-    canvas.height = img.naturalHeight;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return null;
-    ctx.drawImage(img, 0, 0);
-    return canvas.toDataURL('image/jpeg', 0.9);
-  } catch {
-    return null;
-  }
-}
-
 function ModeBadge({ mode }: { mode: LiveViewMode }) {
   const { t } = useTranslation();
   const badge = BADGE[mode];
@@ -49,14 +32,50 @@ function ModeBadge({ mode }: { mode: LiveViewMode }) {
   );
 }
 
-/** Browser live view (playground): MJPEG multipart stream rendered frame by frame via native <img> decoding.
- *  The server winds the stream down when the execution ends — the browser keeps the last frame (frozen), which disappears together when a new round/execution starts.
- *  replay mode is recording replay (?replay=1), frozen the same way when finished. onError (stream broken etc.) hides the frame; surrounding progress text is unaffected.
- *  With retry=true (while running), a broken stream isn't hidden permanently: <img> is remounted after 2s to reconnect (the 404 during cross-replica queuing is only temporary).
- *  Clicking the frame (or the zoom button at top right) opens a fullscreen dialog: the dialog reuses the thumbnail's [same resource] (same src, including the retry suffix ?r=N) —
- *  a separate <img src=url> issues a new request, and once the source has ended (execution wrapped up) that request 404s → broken image (observed on prod228);
- *  the same URL is reused from browser memory cache/in-flight response (MJPEG in-flight responses are reused too), so the dialog shows exactly the thumbnail's frame.
- *  If the cache misses and the source is dead → fall back to the palette snapshot (the thumbnail's current frame), still no broken image; only when there's no snapshot either do we show "unavailable". */
+/** Framing guard: no parseable part within this many accumulated bytes → drop the buffer (malformed stream). */
+const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
+
+/**
+ * One complete MJPEG frame from the front of buf[0..len).
+ * Returns { frame, consumed } when a full part (header + Content-Length bytes + trailing \r\n) has arrived,
+ * null while incomplete, 'reset' when the stream is unframable (missing Content-Length / runaway buffer) —
+ * the caller then drops the accumulation instead of growing it unbounded.
+ * Every part this API writes carries Content-Length (liveView.ts resSubscriber + replay), so length-based
+ * framing is exact; the frame bytes are copied out because the caller reuses the buffer.
+ */
+export function takeMjpegFrame(
+  buf: Uint8Array<ArrayBuffer>,
+  len: number,
+): { frame: Uint8Array<ArrayBuffer>; consumed: number } | null | 'reset' {
+  let headEnd = -1;
+  outer: for (let i = 0; i + 4 <= len; i++) {
+    if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) {
+      headEnd = i;
+      break outer;
+    }
+  }
+  if (headEnd < 0) return len > MAX_BUFFERED_BYTES ? 'reset' : null;
+  const head = new TextDecoder().decode(buf.subarray(0, headEnd));
+  const m = /Content-Length:\s*(\d+)/i.exec(head);
+  if (!m) return 'reset';
+  const start = headEnd + 4;
+  const end = start + Number(m[1]);
+  if (len < end + 2) return null; // frame bytes + trailing \r\n not fully arrived
+  return { frame: buf.slice(start, end), consumed: end + 2 };
+}
+
+/** Browser live view (playground): the MJPEG multipart stream is read with fetch + AbortController and each
+ *  completed frame is handed to the <img> as a blob URL. A native <img src> can NOT be aborted — Chrome keeps
+ *  the stream connection alive through DOM removal, SPA route changes and even full page navigation, so the
+ *  connection kept receiving the full frame stream (and being counted as a viewer server-side, keeping the pump
+ *  at the viewed tier with highlight injection) until the source was torn down — the prod228 "ghost connection"
+ *  root cause (2026-11-19 attribution). abort() in the cleanup is the only thing that actually closes it.
+ *  Contract kept from the <img src> era: the server winding the stream down = the last frame freezes (a clean
+ *  end fires no error, same as native), retry=true remounts the reader after 2s on a genuine failure (404 while
+ *  cross-replica queuing is temporary) with ?r=N making the re-issue explicit. Clicking the frame (or the zoom
+ *  button) opens a fullscreen dialog fed from the SAME in-memory latest frame — no second request at all (the
+ *  old same-src trick leaned on browser in-flight reuse; with the reader there is simply nothing to request).
+ *  No frame yet → the dialog shows "unavailable"; it turns live the moment the first frame lands. */
 export default function LiveViewImg({
   url,
   mode = 'live',
@@ -80,9 +99,9 @@ export default function LiveViewImg({
   const [broken, setBroken] = useState(false);
   const [zoomed, setZoomed] = useState(false);
   const [attempt, setAttempt] = useState(0);
-  // Zoom dialog fallback: on load failure first fall back to the palette snapshot (the thumbnail's current frame), then to the "unavailable" hint.
-  const [zoomShot, setZoomShot] = useState<string | null>(null);
-  const [zoomFailed, setZoomFailed] = useState(false);
+  /** objectURL of the latest decoded frame; null until the first frame lands (thumbnail blank, dialog "unavailable"). */
+  const [frameUrl, setFrameUrl] = useState<string | null>(null);
+  const frameUrlRef = useRef<string | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
   // Adaptive = the page needs the frame's true height to align with the session-process card; fixed-height mode (default 220, draggable) is for other usages.
   const adaptive = onFrameHeightChange != null;
@@ -94,7 +113,7 @@ export default function LiveViewImg({
   };
   const dragRef = useRef<{ startY: number; startH: number } | null>(null);
   // Height reporting: take the img's rendered height (under width:100% + height:auto that's column width / frame aspect ratio).
-  // onLoad covers first load and stream reconnect (load fires again after key=attempt remount); RO covers subsequent geometry changes.
+  // onLoad covers first load and every subsequent frame swap; RO covers geometry changes between frames.
   useEffect(() => {
     if (!adaptive || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(() => {
@@ -122,26 +141,68 @@ export default function LiveViewImg({
     onFrameVisibleChange?.(!broken);
     return () => onFrameVisibleChange?.(false);
   }, [broken, url, onFrameVisibleChange]);
-  if (broken) return null;
-  // Remount <img> after retry: append r= to the URL to bypass the cache, guaranteeing the stream request is genuinely re-issued
+
+  // The stream reader. Deps [src, broken]: a retry flips broken back to false with a fresh ?r=N src → refetch;
+  // cleanup aborts the in-flight fetch, which is what actually closes the TCP connection (see doc comment).
   const src = attempt === 0 ? url : `${url}${url.includes('?') ? '&' : '?'}r=${attempt}`;
+  useEffect(() => {
+    if (broken) return;
+    const ctrl = new AbortController();
+    let cancelled = false;
+    void (async () => {
+      try {
+        const res = await fetch(src, { credentials: 'include', signal: ctrl.signal });
+        if (!res.ok || !res.body) throw new Error(`live stream HTTP ${res.status}`);
+        const reader = res.body.getReader();
+        let buf = new Uint8Array(64 * 1024);
+        let len = 0;
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (cancelled) return;
+          if (done) return; // clean end: freeze on the last frame (native <img> fired no error either)
+          if (len + value.length > buf.length) {
+            const grown = new Uint8Array(Math.max(buf.length * 2, len + value.length));
+            grown.set(buf.subarray(0, len));
+            buf = grown;
+          }
+          buf.set(value, len);
+          len += value.length;
+          for (;;) {
+            const part = takeMjpegFrame(buf, len);
+            if (part === null) break;
+            if (part === 'reset') {
+              len = 0;
+              break;
+            }
+            buf.copyWithin(0, part.consumed, len);
+            len -= part.consumed;
+            const next = URL.createObjectURL(new Blob([part.frame], { type: 'image/jpeg' }));
+            const prev = frameUrlRef.current;
+            frameUrlRef.current = next;
+            setFrameUrl(next);
+            if (prev) URL.revokeObjectURL(prev); // the img has a whole frame period (≥200ms) to have switched off it
+          }
+        }
+      } catch {
+        if (!cancelled && !ctrl.signal.aborted) setBroken(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+      ctrl.abort();
+    };
+  }, [src, broken]);
+  // Last frame's blob lives until unmount (frozen display + zoom dialog depend on it).
+  useEffect(
+    () => () => {
+      if (frameUrlRef.current) URL.revokeObjectURL(frameUrlRef.current);
+    },
+    [],
+  );
+  if (broken) return null;
 
-  /** Open the zoom dialog: reset fallback state; the dialog uses the same resource (src) as the thumbnail. */
-  const openZoom = () => {
-    setZoomShot(null);
-    setZoomFailed(false);
-    setZoomed(true);
-  };
-
-  /** Zoomed frame load failure (cache missed and source dead) → fall back to the snapshot first, then to the hint; never a broken image. */
-  const onZoomError = () => {
-    const shot = snapshotOf(imgRef.current);
-    if (shot) {
-      setZoomShot(shot);
-      return;
-    }
-    setZoomFailed(true);
-  };
+  /** Open the zoom dialog: fed from the same latest-frame state as the thumbnail — no request involved. */
+  const openZoom = () => setZoomed(true);
 
   const onHandleDown = (e: ReactPointerEvent<HTMLDivElement>) => {
     dragRef.current = { startY: e.clientY, startH: height };
@@ -170,10 +231,8 @@ export default function LiveViewImg({
         onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openZoom(); } }}
       >
         <img
-          key={attempt}
           ref={imgRef}
-          src={src}
-          onError={() => setBroken(true)}
+          src={frameUrl ?? undefined}
           onLoad={reportFrameHeight}
           alt={t(BADGE[mode].text)}
           className={adaptive ? 'block w-full' : 'block w-full object-contain'}
@@ -225,28 +284,20 @@ export default function LiveViewImg({
           }}
         >
           <div className="relative">
-            {zoomFailed ? (
+            {frameUrl ? (
+              <img
+                src={frameUrl}
+                alt={t(BADGE[mode].text)}
+                className="block rounded-[6px] object-contain"
+                style={{ maxWidth: 'calc(100vw - 48px)', maxHeight: 'calc(100vh - 100px)' }}
+              />
+            ) : (
               <div
                 className="flex items-center justify-center rounded-[6px]"
                 style={{ width: 320, height: 180, background: 'var(--muted)', color: 'var(--muted-foreground)', fontSize: 13 }}
               >
                 {t('cases:liveViewUnavailable')}
               </div>
-            ) : zoomShot ? (
-              <img
-                src={zoomShot}
-                alt={t(BADGE[mode].text)}
-                className="block rounded-[6px] object-contain"
-                style={{ maxWidth: 'calc(100vw - 48px)', maxHeight: 'calc(100vh - 100px)' }}
-              />
-            ) : (
-              <img
-                src={src}
-                onError={onZoomError}
-                alt={t(BADGE[mode].text)}
-                className="block rounded-[6px] object-contain"
-                style={{ maxWidth: 'calc(100vw - 48px)', maxHeight: 'calc(100vh - 100px)' }}
-              />
             )}
             <ModeBadge mode={mode} />
           </div>
