@@ -125,6 +125,7 @@ export const STAGE_CASE_OP_GUIDELINES = [
   '用例只跑数据集的部分行：update_case(patch.datasetRowIndexes=[下标,...])。下标是「启用行下标」（0 基，剔除禁用行后重新编号，与 manage_cases get 回带的 dataset.rowIndexes 同一空间）；[] = 所有启用行（默认）。换数据集或解绑会清空选择。注意 manage_datasets get 只回前 10 行，因此 AI 只能可靠地选择可见范围内的行；行数更多时宁可省略该字段（=所有行）也不猜下标。',
   '登录步骤的凭据不要写明文：用户名输入框 fill 的 value 写字面量 __ITEST_USERNAME__、密码输入框写字面量 __ITEST_PASSWORD__，回放（机械执行 DSL 步骤）会自动替换为环境默认 web 服务配置的登录凭据；环境未配置则该步报 env-missing 失败。除这两个字面量外不要臆造别的 __ITEST_xxx__。',
   '改 expectedOutcome 前先分清本用例是「观察型」还是「变更型」:观察型(进页面查看列表状态)只配「页面可达/数据可见」断言,把 expectedOutcome 改成业务结果(如"自动启动处置成功")会让回放终态判定必然失败,而你唯一的过关手段就成了弱化预期——把用例改成什么都测不出来。响应里的「预期体检」点名了这种不自洽,修正步骤(补造数步骤)或如实改预期,两者都要真改。',
+  '改 expectedOutcome 时只写不变量,不写观测快照:全量记录数/既有记录的 id 与时间戳这类观测值是当时的测量值,数据一变回放终态判定就假失败;数值断言仅限由本用例输入(导出条数=输入值)或本用例自造唯一数据(按自建名称查询共 1 条/删除后共 0 条)决定的量。',
 ];
 
 interface StagedCaseOpDoc {

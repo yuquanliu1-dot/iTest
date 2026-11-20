@@ -174,6 +174,19 @@ describe('space session supervisor', () => {
     expect(CASE_AUTHORING_FLOW_EN).toContain('never guess');
   });
 
+  it('预期=不变量原则（11-20 prod228 实录：AI 把「实测列表共 22 条」照抄进预期，40 分钟后回放计数漂移 22→23 假失败）', async () => {
+    const { REQ_DESIGN_METHOD, CASE_AUTHORING_FLOW_ZH, CASE_AUTHORING_FLOW_EN } = await import('../src/pi/space/reqDesign.js');
+    const { STAGE_PROMPT_GUIDELINES } = await import('../src/pi/space/tools/stage-tools.js');
+    const { STAGE_CASE_OP_GUIDELINES } = await import('../src/pi/space/tools/case-ops-tools.js');
+    // Principle over closed classifier: expectations state invariants; observation snapshots (counts/ids/timestamps) drift with data
+    for (const text of [REQ_DESIGN_METHOD, CASE_AUTHORING_FLOW_ZH]) {
+      expect(text).toContain('不写观测快照');
+    }
+    expect(CASE_AUTHORING_FLOW_EN).toContain('only invariants');
+    expect(STAGE_PROMPT_GUIDELINES.join('\n')).toContain('不写观测快照');
+    expect(STAGE_CASE_OP_GUIDELINES.join('\n')).toContain('不写观测快照');
+  });
+
   it('实测式流程契约：编译走 collect_case_steps，verify_case/solidify_case 不再出现（任务8即将删除两工具）', async () => {
     const { CASE_AUTHORING_FLOW_ZH, CASE_AUTHORING_FLOW_EN } = await import('../src/pi/space/reqDesign.js');
     // The flow compiles steps from the live-tested trail; the old verify_case/solidify_case loop must not resurface

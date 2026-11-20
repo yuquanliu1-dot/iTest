@@ -32,7 +32,7 @@ export const REQ_DESIGN_METHOD = `## 需求→用例设计方法
 
 ### 2. 每条用例都要有「能判错的判据」
 - 断言基于真实可见/可读的元素,要能让一个「看似合理但错误」的实现判负。想不出哪种错误实现会被它抓住 → 这条断言是摆设,重写。
-- 变更型用例(新建/提交/删除)配业务结果断言(列表多一行、状态变为已提交);观察型用例只配「页面可达/数据可见」,别把观察型写成变更型预期。
+- 变更型用例(新建/提交/删除)配业务结果断言(列表多一行、状态变为已提交);观察型用例只配「页面可达/数据可见」,别把观察型写成变更型预期。预期写不变量不写观测快照:全量记录数/既有记录的 id 与时间戳会随数据漂移,列表量写定性断言;数值断言仅限由输入或本用例自造数据决定的量。
 - 断言前先触发对应操作:页面快照只有初始状态,提交后才出现的元素(结果区、错误提示)不在清单里。
 - 流程里有弹窗/二次确认时,必须把「关闭弹窗」或「在弹窗上继续」写进步骤;否则终态截图被弹窗遮挡,终态判定必败。
 - 需要服务端状态才能断言的(库存扣减、状态流转、数据落库),用 httpRequest 查一次,别只在 UI 上自我确认;要直接查库就用 sql 步骤(查被测系统的库)。httpRequest/sql 这类步骤不经浏览器执行,stage 暂存时**必须带上 compiled**,否则这一步没有断言、没有真值。
@@ -108,7 +108,7 @@ export const CASE_AUTHORING_FLOW_ZH = `## 建用例流程（实测式）
    - 不明确时按序：\`observe\`/\`read_text\` 看页面实证 → \`repo_read\`/\`repo_grep\` 看代码 → 直接问用户，不要臆测。
    - 任何实测步骤失败时如实记录并在对话中说明原因，不粉饰、不重试到假通过。
 3. **编译步骤**：每个场景操作完成即调 \`collect_case_steps\`，轨迹零 LLM 机械编译为 {instruction, compiled} 列表；按场景挑选步骤，可改写 instruction 文案，compiled 数组原样携带进 \`stage_case\`。
-4. **暂存**：\`stage_case\` 每场景一条；\`expectedOutcome\` 写执行时观察到的真实终态；API 步的 compiled 用 http_probe 返回的 compiledStep；SQL 步 compiled 写 {kind:'sql', sql:<sql_probe 本次实查的那条 SQL>}，断言值取自探针返回的真实行——这是唯一允许手写 DSL 形状的例外（查询本身来自本次实测，不是臆造）。url 字段按开场深链探测结果填（落地用深链/被弹回用冷启动入口，见步骤 2）。
+4. **暂存**：\`stage_case\` 每场景一条；\`expectedOutcome\` 写执行时观察到的真实终态，但只写不变量、不写观测快照——预期是「应该是什么」，不是「我看到了什么」：跳转/元素出现/提示文案可写；全量记录数、既有记录的 id 与时间戳这类随数据漂移的观测快照禁止照抄进预期，列表量写定性断言（如「列表正常展示」）；数值断言仅限由本用例输入（导出条数=输入值）或本用例自造唯一数据（按自建名称查询共 1 条/删除后共 0 条）决定的量；API 步的 compiled 用 http_probe 返回的 compiledStep；SQL 步 compiled 写 {kind:'sql', sql:<sql_probe 本次实查的那条 SQL>}，断言值取自探针返回的真实行——这是唯一允许手写 DSL 形状的例外（查询本身来自本次实测，不是臆造）。url 字段按开场深链探测结果填（落地用深链/被弹回用冷启动入口，见步骤 2）。
 5. **破坏性操作**（删除/覆盖存量数据）：先在对话中征得用户同意 → \`authorize_destructive\` → 执行；优先自建专属数据再改删，不碰存量业务数据。
 6. **交付**：引导用户在暂存面板勾选保存落库。`;
 
@@ -126,6 +126,6 @@ After the user gives a requirement, produce cases through the following loop. Co
    - When something is unclear, in order: \`observe\`/\`read_text\` for on-page evidence → \`repo_read\`/\`repo_grep\` for code → ask the user directly; never guess.
    - If any live-testing step fails, record it honestly and say why in the conversation — never dress up retries into a fake pass.
 3. **Compile steps**: as soon as a scenario's operations are done, call \`collect_case_steps\` — the trail is mechanically compiled with zero LLM into an {instruction, compiled} list; pick the steps per scenario, you may reword the instruction text, and carry the compiled arrays verbatim into \`stage_case\`.
-4. **Stage**: \`stage_case\`, one case per scenario; write the real final state observed during execution into \`expectedOutcome\`; http steps use http_probe's returned compiledStep; sql steps write {kind:'sql', sql:<the exact query just run via sql_probe>} with assertion values taken from the probe's real rows — the single sanctioned exception to the no-handwritten-DSL rule, since the query itself is this session's execution evidence. Fill the url field per the opening deep-link probe (lands → deep link; bounces → cold-start entry; see step 2).
+4. **Stage**: \`stage_case\`, one case per scenario; write the real final state observed during execution into \`expectedOutcome\` — but only invariants: an expectation states what should be, not what was merely observed. Jumps, element visibility and prompt texts are fine; never copy observation snapshots that drift with data (full-list record counts, existing records' ids/timestamps — assert lists qualitatively, e.g. "list renders normally"); numeric assertions only when determined by this case's own input (export count = the input) or its own unique seeded data (query by the seeded name yields 1 row; delete leaves 0 rows); http steps use http_probe's returned compiledStep; sql steps write {kind:'sql', sql:<the exact query just run via sql_probe>} with assertion values taken from the probe's real rows — the single sanctioned exception to the no-handwritten-DSL rule, since the query itself is this session's execution evidence. Fill the url field per the opening deep-link probe (lands → deep link; bounces → cold-start entry; see step 2).
 5. **Destructive operations** (deleting / overwriting existing data): get the user's consent in the conversation first → \`authorize_destructive\` → then execute; prefer creating your own dedicated data to modify and delete — never touch existing business data.
 6. **Deliver**: guide the user to check and save the cases from the staging panel.`;
