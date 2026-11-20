@@ -84,3 +84,64 @@ describe('buildCandidates — priority order', () => {
     expect(page.__calls.slice(first.length)).toEqual(first);
   });
 });
+
+describe('buildCandidates — text de-quote candidates', () => {
+  it('appends a de-quoted candidate after a double-quoted text value', () => {
+    const page = makePage();
+    buildCandidates(page as never, {
+      locator: [{ strategy: 'text', value: '"常德市"' }],
+    });
+    expect(page.__calls).toEqual(['getByText("常德市")', 'getByText(常德市)']);
+  });
+
+  it('de-quotes corner-bracket wrapped text values', () => {
+    const page = makePage();
+    buildCandidates(page as never, {
+      locator: [{ strategy: 'text', value: '「导出」' }],
+    });
+    expect(page.__calls).toEqual(['getByText(「导出」)', 'getByText(导出)']);
+  });
+
+  it('de-quotes full-width curly quoted text values', () => {
+    const page = makePage();
+    buildCandidates(page as never, {
+      locator: [{ strategy: 'text', value: '“最近30天”' }],
+    });
+    expect(page.__calls).toEqual(['getByText(“最近30天”)', 'getByText(最近30天)']);
+  });
+
+  it('does not add a candidate for bare text values', () => {
+    const page = makePage();
+    buildCandidates(page as never, {
+      locator: [{ strategy: 'text', value: '湖南省' }],
+    });
+    expect(page.__calls).toEqual(['getByText(湖南省)']);
+  });
+
+  it('does not de-quote when quotes are not symmetric wrapping', () => {
+    const page = makePage();
+    buildCandidates(page as never, {
+      locator: [{ strategy: 'text', value: '点击"导出"按钮' }],
+    });
+    expect(page.__calls).toEqual(['getByText(点击"导出"按钮)']);
+  });
+
+  it('dedupes when the chain already carries the bare-text candidate', () => {
+    const page = makePage();
+    buildCandidates(page as never, {
+      locator: [
+        { strategy: 'text', value: '"湖南省"' },
+        { strategy: 'text', value: '湖南省' },
+      ],
+    });
+    expect(page.__calls).toEqual(['getByText("湖南省")', 'getByText(湖南省)']);
+  });
+
+  it('does not de-quote a pair with only the opening quote', () => {
+    const page = makePage();
+    buildCandidates(page as never, {
+      locator: [{ strategy: 'text', value: '"导出' }],
+    });
+    expect(page.__calls).toEqual(["getByText(\"导出)"]);
+  });
+});

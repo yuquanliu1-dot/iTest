@@ -18,6 +18,27 @@ function isPureStableCss(value: string): boolean {
   return isStableCssPath(value);
 }
 
+const QUOTE_PAIRS: Array<[string, string]> = [
+  ['"', '"'],
+  ["'", "'"],
+  ['“', '”'],
+  ['「', '」'],
+];
+
+/**
+ * AI-authored steps often wrap Chinese labels in quotes ("常德市" / 「导出」 / “最近30天”) —
+ * those quote characters are literal to getByText and match nothing (count=0 forever).
+ * When a text value is wholly wrapped in one symmetric quote pair, return the inner text;
+ * otherwise null. Minimum length 3 rules out empty or single-char wrappings.
+ */
+function stripSymmetricQuotes(value: string): string | null {
+  if (value.length < 3) return null;
+  for (const [open, close] of QUOTE_PAIRS) {
+    if (value.startsWith(open) && value.endsWith(close)) return value.slice(1, -1);
+  }
+  return null;
+}
+
 /**
  * Three-tier locator candidate construction (fixed order):
  *   1. intentLocator.semanticRole (as a data-testid candidate)
@@ -89,7 +110,15 @@ export function buildCandidates(
       }
     }
     if (l.strategy === 'text') {
+      const dequoted = stripSymmetricQuotes(l.value);
+      // De-quoted twin right after the original: probing costs a fast count(), and a quoted
+      // literal (transcription artifact) never matches while the de-quoted form usually does.
+      // src-level dedup both ways: a value already in the chain (directly or as a twin) is skipped.
+      if (out.some((c) => c.src === l.value)) continue;
       push('text', root.getByText(l.value), l.value);
+      if (dequoted && !out.some((c) => c.src === dequoted)) {
+        push('text', root.getByText(dequoted), dequoted);
+      }
     }
     if (l.strategy === 'testId') {
       const v = l.value.startsWith('[') ? l.value : `[data-testid="${l.value}"]`;
