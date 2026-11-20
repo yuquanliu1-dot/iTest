@@ -17,7 +17,7 @@ import { chromium } from 'playwright-core';
 import { getExplorationPersona } from '@itest/shared';
 import { db } from '../../db/client.js';
 import { explorationSessions } from '../../db/schema.js';
-import { claimSession, finishSession, heartbeat, persistTurnProgress } from '../../execute/explorationShared.js';
+import { claimSession, finishSession, heartbeat, persistTurnProgress, resolveEnvStartUrl } from '../../execute/explorationShared.js';
 import {
   explorationWallClockMs,
   EXPLORATION_IDLE_TIMEOUT_MS,
@@ -186,7 +186,9 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
     envCtx = await resolveEnv({ versionId: sessionRow.versionId }, { expectedProjectId: sessionRow.projectId });
     const webRef = defaultWebRef({ envCtx });
     const cred = webRef ? envCtx.resolveLogin(webRef) : null;
-    const startUrl = sessionRow.startUrl?.trim() || envCtx.baseUrl || cred?.loginUrl || '';
+    // The default web's loginUrl (same-origin path like "/system/login.view") is honored as the start page;
+    // resolveEnvStartUrl keeps the bare origin when the loginUrl is absent or cross-origin.
+    const startUrl = sessionRow.startUrl?.trim() || resolveEnvStartUrl(envCtx.baseUrl, cred?.loginUrl) || '';
     if (!startUrl) throw new Error('缺少探索起点 URL（会话未填 startUrl，且环境未配置 baseUrl/loginUrl）');
     // Scope whitelist = the start origin, the only one allowed (same rule as legacy; unparseable → empty array = all navigate rejected).
     const startOrigin = originOf(startUrl);

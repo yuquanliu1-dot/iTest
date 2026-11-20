@@ -17,6 +17,7 @@ import {
   finishSession,
   heartbeat,
   persistTurnProgress,
+  resolveEnvStartUrl,
   screenshotDiskPath,
   withFindingCounts,
   withTimeout,
@@ -184,7 +185,7 @@ async function runLegacyExplorationSession(input: { sessionId: string }): Promis
     const client = (await resolveLlmClientForExploration()).client;
     const webRef = defaultWebRef({ envCtx });
     const cred = webRef ? envCtx.resolveLogin(webRef) : null;
-    const startUrl = session.startUrl?.trim() || envCtx.baseUrl || cred?.loginUrl || '';
+    const startUrl = session.startUrl?.trim() || resolveEnvStartUrl(envCtx.baseUrl, cred?.loginUrl) || '';
     if (!startUrl) throw new Error('缺少探索起点 URL（会话未填 startUrl，且环境未配置 baseUrl/loginUrl）');
     // Exploration scope whitelist = the starting origin (the only entry).
     // runAiTask rejects out-of-scope navigates upfront — the charter's "no leaving" is only a prompt constraint;

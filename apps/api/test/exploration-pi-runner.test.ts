@@ -61,7 +61,7 @@ const {
     /** Environment supply config (set per test; reset in beforeEach): web services/credentials/db list. */
     envCfg: {
       webServices: [] as Array<{ name: string; isDefault: boolean }>,
-      cred: null as null | { user: string; password: string },
+      cred: null as null | { user: string; password: string; loginUrl?: string },
       dbs: [] as Array<{ label: string; dialect: string }>,
     },
     /** Code commit scope resolution result (null = none/failed soft failure). */
@@ -675,6 +675,24 @@ describe('探索 runner pi 链路', () => {
     expect(judgeMock).toHaveBeenCalledWith(sessionId);
     const row = await pool.query(`SELECT status FROM exploration_sessions WHERE id=$1`, [sessionId]);
     expect(row.rows[0]!.status).toBe('completed');
+  }, 30000);
+
+  it('环境 web 登录页地址（同源路径）→ 起点取 origin+loginUrl（不再是裸 origin）', async () => {
+    envCfg.webServices = [{ name: 'web', isDefault: true }];
+    envCfg.cred = { user: 'wy', password: 'pw', loginUrl: '/system/login.view' };
+    const sessionId = await insertSession();
+    const kickoffLen = promptCalls.length;
+    promptDriver.fn = async () => {
+      emit({
+        type: 'message_end',
+        message: { role: 'assistant', content: [{ type: 'text', text: '探索完成。' }], usage: { input: 1, output: 1 } },
+      });
+    };
+
+    await runExplorationSession({ sessionId });
+
+    // The kickoff prompt's 起点 section carries the joined URL (BASE origin + the login path).
+    expect(promptCalls[kickoffLen]).toContain('http://127.0.0.1:56100/system/login.view');
   }, 30000);
 
   it('fill 凭据缺失 → 终止会话按 failed 收尾（可行动报错）+ 挂载 sql_probe（有 db）', async () => {

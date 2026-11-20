@@ -39,6 +39,26 @@ export function withFindingCounts(summary: string | null | undefined, modelRepor
 }
 
 /**
+ * The exploration start URL from the environment: the default web's origin plus its login path.
+ * A loginUrl is honored only when it lands on the same origin as the app (bare path like
+ * "/system/login.view" or a same-origin absolute URL); a cross-origin one (e.g. an SSO host) is
+ * ignored — the start origin doubles as the navigation whitelist, and adopting a foreign origin
+ * there would lock the agent out of the SUT entirely.
+ */
+export function resolveEnvStartUrl(baseUrl: string | null, loginUrl: string | null | undefined): string | null {
+  if (!baseUrl) return null;
+  const raw = loginUrl?.trim();
+  if (!raw) return baseUrl;
+  try {
+    const u = /^https?:\/\//i.test(raw) ? new URL(raw) : new URL(raw, baseUrl);
+    if ((u.protocol === 'http:' || u.protocol === 'https:') && u.origin === new URL(baseUrl).origin) return u.toString();
+  } catch {
+    // unparseable loginUrl → keep the bare origin
+  }
+  return baseUrl;
+}
+
+/**
  * Per-turn heartbeat: refreshes heartbeat_at (the watchdog uses it to declare zombie sessions dead — a release rebuilds the container → the process is killed →
  * status stays running forever → deletes always 409), and incidentally reads the cancel flag (one SQL round-trip saved).
  */
