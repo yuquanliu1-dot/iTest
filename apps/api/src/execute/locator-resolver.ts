@@ -31,7 +31,7 @@ const QUOTE_PAIRS: Array<[string, string]> = [
  * When a text value is wholly wrapped in one symmetric quote pair, return the inner text;
  * otherwise null. Minimum length 3 rules out empty or single-char wrappings.
  */
-function stripSymmetricQuotes(value: string): string | null {
+export function stripSymmetricQuotes(value: string): string | null {
   if (value.length < 3) return null;
   for (const [open, close] of QUOTE_PAIRS) {
     if (value.startsWith(open) && value.endsWith(close)) return value.slice(1, -1);

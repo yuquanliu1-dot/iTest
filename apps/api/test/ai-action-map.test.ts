@@ -41,6 +41,25 @@ describe('mapAiActionsToCompiled :has-text 选择器', () => {
   });
 });
 
+describe('mapAiActionsToCompiled text= 引号形态（固化边界剥引号防线）', () => {
+  it('text="常德市"（Playwright 精确匹配语法，实测时引擎自己剥引号）固化时同样剥引号 — 否则冻结后回放 getByText 视引号为字面字符恒 0 命中（SOC 日志查询用例 11 连败根因）', () => {
+    const r = mapAiActionsToCompiled([{ type: 'click', selector: 'text="常德市"' }]);
+    expect(r).toEqual({ ok: true, skippedCount: 0, compiled: [{ kind: 'click', locator: [{ strategy: 'text', value: '常德市' }] }] });
+  });
+
+  it('text=「导出」与 text=“用户名”（中文引号形态）同样剥引号', () => {
+    const r1 = mapAiActionsToCompiled([{ type: 'click', selector: 'text=「导出」' }]);
+    expect(r1.ok && r1.compiled).toEqual([{ kind: 'click', locator: [{ strategy: 'text', value: '导出' }] }]);
+    const r2 = mapAiActionsToCompiled([{ type: 'fill', selector: 'text=“用户名”', value: 'v' }]);
+    expect(r2.ok && r2.compiled).toEqual([{ kind: 'fill', locator: [{ strategy: 'text', value: '用户名' }], value: 'v' }]);
+  });
+
+  it('引号不在首尾（text=点击"导出"按钮）不剥，原样保留', () => {
+    const r = mapAiActionsToCompiled([{ type: 'click', selector: 'text=点击"导出"按钮' }]);
+    expect(r.ok && r.compiled).toEqual([{ kind: 'click', locator: [{ strategy: 'text', value: '点击"导出"按钮' }] }]);
+  });
+});
+
 describe('mapAiActionsToCompiled aria-ref 选择器（探索 ref 直点泄漏防线）', () => {
   it('click/fill 带 aria-ref（ref 绑定探索页面实例的快照存储，回放环境永远解析不到）→ 按专有语法拒绝固化', () => {
     for (const action of [

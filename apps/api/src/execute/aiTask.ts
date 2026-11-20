@@ -41,7 +41,7 @@ const SYSTEM_PROMPT_BASE = `你是 Web 测试执行智能体，在真实浏览�
 actions 元素类型：
 - {"type":"click","x":<0-1000>,"y":<0-1000>}　点击截图上的目标元素。坐标按视口归一化 0-1000；指在目标本体（按钮文字/图标/链接文本）的中心，不要指整行、单元格或外层容器
 - {"type":"fill","x":..,"y":..,"value":"<最终文本>"}　聚焦该输入框后整段输入（React 受控表单已特殊处理，直接给最终值）
-- 兼容形态 {"type":"click","selector":"<css>"} / {"type":"fill","selector":"<css>","value":...}：仅当元素清单里确有该 selector 且与你要操作的目标唯一对应时使用；清单里没有时禁止自拟 selector，改用坐标。selector 只能是普通 CSS 或 text=文本，禁止 :has-text()、:has()、:near()、>> 链、nth= 等 Playwright 专有语法
+- 兼容形态 {"type":"click","selector":"<css>"} / {"type":"fill","selector":"<css>","value":...}：仅当元素清单里确有该 selector 且与你要操作的目标唯一对应时使用；清单里没有时禁止自拟 selector，改用坐标。selector 只能是普通 CSS 或 text=文本，text= 后直接写裸文本（不要加引号，引号会被当作文字的一部分而匹配不到），禁止 :has-text()、:has()、:near()、>> 链、nth= 等 Playwright 专有语法
 - {"type":"press","key":"Enter|Tab|Escape|ArrowDown|..."}
 - {"type":"wait","ms":<毫秒>}
 - {"type":"navigate","url":"<绝对地址>"}（仅 http/https 绝对地址）

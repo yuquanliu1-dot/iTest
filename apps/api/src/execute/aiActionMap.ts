@@ -6,6 +6,7 @@
  */
 import type { Locator, StepAction } from '@itest/shared';
 import { credentialPlaceholderKind, type AiAction } from './aiTask.js';
+import { stripSymmetricQuotes } from './locator-resolver.js';
 
 /**
  * Playwright-specific syntax (engine chains / pseudo-class extensions) the platform's css strategy doesn't understand → not mappable.
@@ -29,7 +30,15 @@ export const ACTIVE_STATE_SELECTOR_RE = /router-link-(exact-)?active|\.is-active
 /** AI action selector → platform Locator; returns null when not mappable. */
 export function mapSelector(selector: string): Locator | null {
   const text = /^text=(.+)$/s.exec(selector);
-  if (text) return { strategy: 'text', value: text[1]! };
+  if (text) {
+    // The quoted form (text="常德市" — Playwright's exact-match syntax) is valid for the LIVE
+    // page.locator() engine (the engine strips the quotes itself), but the platform's text strategy
+    // is plain getByText: freezing the quotes freezes literal characters that match nothing.
+    // Strip symmetric wrapping quotes at this solidification boundary (prod228 SOC log-query case:
+    // 11 straight replay losses all died on a frozen quoted text locator).
+    const value = stripSymmetricQuotes(text[1]!) ?? text[1]!;
+    return { strategy: 'text', value };
+  }
   // Trailing :has-text("Y") (the pseudo-class decorates the target element itself, e.g. button:has-text("查询")) → text locator.
   // The css prefix narrowing is dropped; the multi-hit risk is covered by the acceptance static-analysis "源码命中多处" warning as fallback;
   // :has-text in the middle of a selector (div:has-text("x") input, target is input) doesn't preserve semantics, still rejected as proprietary syntax.
