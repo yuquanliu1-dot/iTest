@@ -576,10 +576,24 @@ export default function CaseDetail() {
   /** Execution platform switch: web/mobile/desktop. Switching to mobile/desktop server-side requires the case's
    *  environment to carry such a device object (mobile_config_required / desktop_config_required otherwise).
    *  Switching to desktop auto-binds the bound device or the first one in the environment; zero devices → info toast, no request.
-   *  The device binding is an environment object's label (scoped to the case's bound environment). */
+   *  The device binding is an environment object's label (scoped to the case's bound environment).
+   *  The desktop switch also binds defaultEnvId (case env → project default): the server validates the device
+   *  object against the case's OWN bound environment, while the dropdown candidates were resolved from the
+   *  fallback environment — binding it in the same request keeps both sides on the same environment
+   *  (a case with no bound environment would otherwise always fail desktop_config_required). */
   const switchPlatform = useMutation({
-    mutationFn: (v: { platform: 'web' | 'mobile' | 'desktop'; mobileServiceRef?: string | null; desktopServiceRef?: string | null }) =>
-      api.cases.patch(id!, { platform: v.platform, mobileServiceRef: v.mobileServiceRef, desktopServiceRef: v.desktopServiceRef }),
+    mutationFn: (v: {
+      platform: 'web' | 'mobile' | 'desktop';
+      mobileServiceRef?: string | null;
+      desktopServiceRef?: string | null;
+      defaultEnvId?: string | null;
+    }) =>
+      api.cases.patch(id!, {
+        platform: v.platform,
+        mobileServiceRef: v.mobileServiceRef,
+        desktopServiceRef: v.desktopServiceRef,
+        ...(v.defaultEnvId ? { defaultEnvId: v.defaultEnvId } : {}),
+      }),
     onSuccess: () => {
       toast(t('cases:saved'), 'success');
       qc.invalidateQueries({ queryKey: ['case', id] });
@@ -712,7 +726,7 @@ export default function CaseDetail() {
         toast(t('cases:desktopNoNodesHint'), 'info');
         return;
       }
-      switchPlatform.mutate({ platform: 'desktop', desktopServiceRef: ref });
+      switchPlatform.mutate({ platform: 'desktop', desktopServiceRef: ref, defaultEnvId: caseEnvId });
       return;
     }
     switchPlatform.mutate({ platform: v });
@@ -1586,7 +1600,7 @@ export default function CaseDetail() {
                     className="input-base input-sm"
                     value={caseDetail.desktopServiceRef ?? ''}
                     disabled={switchPlatform.isPending}
-                    onChange={(e) => switchPlatform.mutate({ platform: 'desktop', desktopServiceRef: e.target.value || null })}
+                    onChange={(e) => switchPlatform.mutate({ platform: 'desktop', desktopServiceRef: e.target.value || null, defaultEnvId: caseEnvId })}
                   >
                     {caseDetail.desktopServiceRef === null && <option value="">{t('cases:desktopNodeUnbound')}</option>}
                     {desktopOptions.map((label) => (
