@@ -30,6 +30,9 @@ type AddFilters = {
   projects: string[];
 };
 
+/** No filter at all: the dialog falls back to the whole pool (the "clear all" escape hatch). */
+const EMPTY_ADD_FILTERS: AddFilters = { groups: [], versions: [], statuses: [], priorities: [], tags: [], projects: [] };
+
 export default function PlanDetail() {
   const { id, projectId, versionId: vidParam } = useParams<{ id: string; projectId: string; versionId?: string }>();
   const versionId = vidParam ?? null;
@@ -92,9 +95,17 @@ export default function PlanDetail() {
     enabled: !!projectId,
   });
 
-  /** Add-cases dialog filters: each dimension multi-select (union), dimensions intersected. Reset to empty each time the dialog opens. */
-  const EMPTY_ADD_FILTERS: AddFilters = { groups: [], versions: [], statuses: [], priorities: [], tags: [], projects: [] };
-  const [addFilters, setAddFilters] = useState<AddFilters>(EMPTY_ADD_FILTERS);
+  /** The version this plan belongs to; a cross-version plan (no own version) falls back to the version in the route. */
+  const scopeVersionId = plan?.versionId ?? versionId;
+  /** Default add-cases scope: the current version's cases, not the whole pool. A case's version always belongs to its own project,
+   *  so this is also "the current project's cases" — under a product line the pool spans every project of the line. */
+  const defaultAddFilters = useMemo<AddFilters>(
+    () => ({ groups: [], statuses: [], priorities: [], tags: [], projects: [], versions: scopeVersionId ? [scopeVersionId] : [] }),
+    [scopeVersionId],
+  );
+  /** Add-cases dialog filters: each dimension multi-select (union), dimensions intersected. null = the default scope; an object = the user's own selection. */
+  const [addFiltersOverride, setAddFiltersOverride] = useState<AddFilters | null>(null);
+  const addFilters = addFiltersOverride ?? defaultAddFilters;
   const hasAddFilter = addFilters.groups.length > 0 || addFilters.versions.length > 0
     || addFilters.statuses.length > 0 || addFilters.priorities.length > 0 || addFilters.tags.length > 0
     || addFilters.projects.length > 0;
@@ -275,7 +286,7 @@ export default function PlanDetail() {
         </Button>
         {/* With groups, the add entry lives in each group card; the top button remains only for no-group plans (backend auto-creates a default group) */}
         {plan.groups.length === 0 && (
-          <Button variant="ghost" onClick={() => { setTargetGroupId(''); setAddFilters(EMPTY_ADD_FILTERS); setSearch(''); setShowAdd(true); }}>
+          <Button variant="ghost" onClick={() => { setTargetGroupId(''); setAddFiltersOverride(null); setSearch(''); setShowAdd(true); }}>
             <Icon name="plus" size={12} />
             {t('plans:addCases')}
           </Button>
@@ -361,7 +372,7 @@ export default function PlanDetail() {
                   environments={environments ?? []}
                   loginCases={loginCases ?? []}
                   onInvalidate={invalidatePlan}
-                  onAddCases={() => { setTargetGroupId(g.id); setAddFilters(EMPTY_ADD_FILTERS); setSearch(''); setShowAdd(true); }}
+                  onAddCases={() => { setTargetGroupId(g.id); setAddFiltersOverride(null); setSearch(''); setShowAdd(true); }}
                 />
               ))}
             </div>
@@ -397,7 +408,7 @@ export default function PlanDetail() {
                   label={d.label}
                   options={d.options}
                   selected={addFilters[d.key]}
-                  onChange={(v) => setAddFilters({ ...addFilters, [d.key]: v })}
+                  onChange={(v) => setAddFiltersOverride({ ...addFilters, [d.key]: v })}
                 />
               ))}
             </div>
@@ -409,7 +420,7 @@ export default function PlanDetail() {
                     <FilterChip
                       key={`${d.key}:${v}`}
                       label={t('plans:chipLabel', { dim: d.label, value: d.options.find((o) => o.value === v)?.label ?? v })}
-                      onRemove={() => setAddFilters({ ...addFilters, [d.key]: addFilters[d.key].filter((x) => x !== v) })}
+                      onRemove={() => setAddFiltersOverride({ ...addFilters, [d.key]: addFilters[d.key].filter((x) => x !== v) })}
                     />
                   )),
                 )}
@@ -423,7 +434,7 @@ export default function PlanDetail() {
                   type="button"
                   className="press inline-flex items-center text-[12px] hover:underline shrink-0"
                   style={{ background: 'transparent', border: 'none', cursor: 'pointer', padding: 0, color: 'var(--primary)' }}
-                  onClick={() => { setAddFilters(EMPTY_ADD_FILTERS); setSearch(''); }}
+                  onClick={() => { setAddFiltersOverride(EMPTY_ADD_FILTERS); setSearch(''); }}
                 >
                   {t('plans:clearAll')}
                 </button>
