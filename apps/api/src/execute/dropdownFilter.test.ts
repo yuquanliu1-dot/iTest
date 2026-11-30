@@ -3,10 +3,35 @@ import type { Locator } from 'playwright-core';
 import { isDropdownFilterInput, isOpenDropdownFilter } from './dropdownFilter.js';
 
 /** Builds a minimal Element stand-in: closest returns the host when the selector string hits the host's class name.
- *  hostClass decides whether closest hits (simulating class matching); className is the host's real class string. */
-function makeEl(opts: { hostClass?: string; className?: string; vue?: unknown }): Element {
+ *  hostClass decides whether closest hits (simulating class matching); className is the host's real class string.
+ *  menu simulates a vue-treeselect menu node returned by host.querySelector (undefined = none). */
+function makeEl(opts: {
+  hostClass?: string;
+  className?: string;
+  vue?: unknown;
+  menu?: { display?: string; visibility?: string; height?: number };
+}): Element {
+  const classes = (opts.className ?? opts.hostClass ?? '').split(/\s+/).filter(Boolean);
+  const menuEl = opts.menu
+    ? ({
+        ownerDocument: {
+          defaultView: {
+            getComputedStyle: () => ({
+              display: opts.menu!.display ?? 'block',
+              visibility: opts.menu!.visibility ?? 'visible',
+            }),
+          },
+        },
+        getBoundingClientRect: () => ({ height: opts.menu!.height ?? 100 }),
+      } as unknown as HTMLElement)
+    : null;
   const host = opts.hostClass
-    ? ({ className: opts.className ?? opts.hostClass, __vue__: opts.vue } as unknown as HTMLElement)
+    ? ({
+        className: opts.className ?? opts.hostClass,
+        __vue__: opts.vue,
+        classList: { contains: (c: string) => classes.includes(c) },
+        querySelector: () => menuEl,
+      } as unknown as HTMLElement)
     : null;
   return {
     closest: (selector: string) => {
@@ -51,6 +76,36 @@ describe('isDropdownFilterInput', () => {
     expect(
       isDropdownFilterInput(
         makeEl({ hostClass: 'el-select', className: 'el-select is-open', vue: { visible: false } }),
+      ),
+    ).toBe(false);
+  });
+
+  it('vue-treeselect 展开（root 带 --open）→ 是（即使 __vue__ 无 visible 字段）', () => {
+    expect(
+      isDropdownFilterInput(
+        makeEl({ hostClass: 'vue-treeselect', className: 'vue-treeselect vue-treeselect--open', vue: {} }),
+      ),
+    ).toBe(true);
+  });
+
+  it('vue-treeselect 收起（无 --open、无菜单节点）→ 不是', () => {
+    expect(
+      isDropdownFilterInput(makeEl({ hostClass: 'vue-treeselect', className: 'vue-treeselect', vue: {} })),
+    ).toBe(false);
+  });
+
+  it('vue-treeselect 无 --open class 但菜单节点可见 → 是', () => {
+    expect(
+      isDropdownFilterInput(
+        makeEl({ hostClass: 'vue-treeselect', className: 'vue-treeselect', menu: { display: 'block', height: 120 } }),
+      ),
+    ).toBe(true);
+  });
+
+  it('vue-treeselect 菜单节点存在但 display:none → 不是', () => {
+    expect(
+      isDropdownFilterInput(
+        makeEl({ hostClass: 'vue-treeselect', className: 'vue-treeselect', menu: { display: 'none', height: 0 } }),
       ),
     ).toBe(false);
   });
