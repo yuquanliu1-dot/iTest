@@ -322,16 +322,31 @@ export function createFillTool(deps: ToolDeps) {
         const loc = deps.page.locator(target).first();
         await loc.fill('', { timeout: 5000 });
         await loc.pressSequentially(realValue, { delay: 20 });
+        // Read back BEFORE blur: this is the authoritative "did typing land" signal. Components that clear on focus
+        // loss (remote-search dropdowns, some custom widgets) wipe the value on blur, so reading after the Tab below
+        // would falsely look empty even though the text was typed correctly.
+        const actual = await loc.inputValue({ timeout: 3000 }).catch(() => '');
         // An expanded dropdown's filter input must not blur: blur clears the query word and closes the candidate
         // panel (fatal to remote-search dropdowns). Judged after typing — only then may the panel be open (legacy order).
         const keepOpen = await isOpenDropdownFilter(loc);
-        if (!keepOpen) {
+        let blurCleared = false;
+        if (!keepOpen && actual === realValue) {
           // React controlled forms often only commit state / trigger validation on blur.
           await deps.page.keyboard.press('Tab').catch(() => undefined);
           await deps.page.waitForTimeout(80);
+          // A field that emptied on blur is blur-clearing: refocus and retype so the typed state survives for the
+          // next step (e.g. clicking a candidate), and never report the wipe as a failure — typing did succeed.
+          const afterBlur = await loc.inputValue({ timeout: 3000 }).catch(() => actual);
+          if (afterBlur !== realValue) {
+            await loc.focus({ timeout: 3000 }).catch(() => undefined);
+            await loc.pressSequentially(realValue, { delay: 20 }).catch(() => undefined);
+            blurCleared = true;
+          }
+        } else if (!keepOpen) {
+          // Typing did not land cleanly; still blur so the component's own validation can surface (legacy behavior).
+          await deps.page.keyboard.press('Tab').catch(() => undefined);
+          await deps.page.waitForTimeout(80);
         }
-        // Read-back confirmation: DOM value differs from the target → feed back the actual value for the next round's correction (no echo when substitution happened, preventing password leakage).
-        const actual = await loc.inputValue({ timeout: 3000 }).catch(() => '');
         if (actual !== realValue) {
           const tail = substituted
             ? `实际值与目标不一致（实际值长度 ${actual.length}）。`
@@ -344,9 +359,10 @@ export function createFillTool(deps: ToolDeps) {
           );
         }
         await settleAfterAction(deps.page);
+        const note = blurCleared ? '（该控件失焦会清空，已重新聚焦填入并保持焦点）' : '';
         return toolOk(
           substituted ? '已填入（占位符已替换）' : '已填入',
-          `fill ${target}: ok（已填入${substituted ? '（占位符已替换）' : ''}）。`,
+          `fill ${target}: ok（已填入${substituted ? '（占位符已替换）' : ''}）${note}。`,
           label,
           validatedRoleLocator,
         );
@@ -367,7 +383,8 @@ export function createPressTool(deps: ToolDeps) {
   return defineTool({
     name: 'press',
     label: 'press',
-    description: '按下键盘键（页面级）：Enter 提交、Escape 关弹窗、Tab 切焦点等。键名用 Playwright 键名（Enter/Escape/Tab/ArrowDown...）。',
+    description: '按下键盘键（页面级）：Enter 提交、Escape 关弹窗、Tab 切焦点等。键名用 Playwright 键名（Enter/Escape/Tab/ArrowDown...）。本工具只按键名，不能输入文字——输入文本（含中文）请用 fill。',
+    promptGuidelines: ['press 只接受键名（Enter/Tab/Escape...），不能用来输入文字或中文——要往输入框填内容一律用 fill。'],
     parameters: Type.Object({ key: Type.String({ description: '键名，如 Enter、Escape、ArrowDown' }) }),
     executionMode: 'sequential',
     execute: async (_toolCallId, params) => {

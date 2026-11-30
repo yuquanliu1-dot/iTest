@@ -507,11 +507,35 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
         // fill('') first, then pressSequentially to simulate real typing, ensuring the component recomputes state (disabled status, error messages, etc.).
         await fillLoc.fill('', { timeout: 5000 });
         await fillLoc.pressSequentially(value, { delay: 20 });
+        // Read back BEFORE blur: the authoritative "did typing land" signal. Blur-clearing widgets (remote-search
+        // dropdowns, some custom components) wipe the value on focus loss, so a post-blur read would falsely look empty.
+        // inputValue is optional here (the compiled engine never treated a mismatch as failure) — a missing/throwing
+        // read leaves typed=null, which simply skips the recovery below and preserves legacy behavior.
+        let typed: string | null = null;
+        try {
+          typed = await fillLoc.inputValue({ timeout: 3000 });
+        } catch {
+          typed = null;
+        }
         // Trigger blur so onChange commits (Antd and friends validate/format synchronously on blur)
         // but the target being an「expanded dropdown's filter box」must not blur: blur clears the query text and closes the candidate list
         // (fatal for remote-search dropdowns); keeping focus and the panel open lets later steps click a candidate.
         if (!(await isOpenDropdownFilter(fillLoc))) {
           await page.keyboard.press('Tab').catch(() => undefined);
+          // A field that emptied on blur is blur-clearing: refocus and retype so the typed state survives for the next
+          // step, instead of silently losing the value (the pre-blur read confirmed typing had landed).
+          if (typed !== null && typed === value) {
+            let afterBlur: string | null = null;
+            try {
+              afterBlur = await fillLoc.inputValue({ timeout: 3000 });
+            } catch {
+              afterBlur = null;
+            }
+            if (afterBlur !== null && afterBlur !== value) {
+              await fillLoc.focus({ timeout: 3000 }).catch(() => undefined);
+              await fillLoc.pressSequentially(value, { delay: 20 }).catch(() => undefined);
+            }
+          }
         }
       } catch (e) {
         // strict-mode violation (getByRole hits multiple same-named elements) → fall back to the visible match's first()

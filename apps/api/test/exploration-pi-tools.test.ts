@@ -26,6 +26,9 @@ interface FakePageOpts {
   locatorEvaluateResult?: unknown;
   /** Readback value of locator().first().inputValue(). */
   inputValue?: string;
+  /** Sequenced inputValue() return values (consumed in order, then falls back to inputValue ?? ''). Used to simulate a
+   *  field that reads back the typed value pre-blur but empties after blur (blur-clearing widgets). */
+  inputValueSeq?: string[];
   /** Return value of page.evaluate() (evaluate tool). */
   evaluateResult?: unknown;
   /** Return value of page.ariaSnapshot() (observe semantic tree). Error instance = ariaSnapshot throws. */
@@ -37,10 +40,11 @@ interface FakePageOpts {
 }
 
 function makeFakePage(opts: FakePageOpts = {}) {
-  const calls: { clicks: string[]; typed: string[]; tab: number; evaluated: number; roleQueries: Array<{ role: string; name?: string }> } = {
+  const calls: { clicks: string[]; typed: string[]; tab: number; focused: number; evaluated: number; roleQueries: Array<{ role: string; name?: string }> } = {
     clicks: [],
     typed: [],
     tab: 0,
+    focused: 0,
     evaluated: 0,
     roleQueries: [],
   };
@@ -52,10 +56,13 @@ function makeFakePage(opts: FakePageOpts = {}) {
         calls.clicks.push(sel);
       },
       fill: async () => undefined,
+      focus: async () => {
+        calls.focused += 1;
+      },
       pressSequentially: async (v: string) => {
         calls.typed.push(v);
       },
-      inputValue: async () => opts.inputValue ?? '',
+      inputValue: async () => (opts.inputValueSeq && opts.inputValueSeq.length > 0 ? opts.inputValueSeq.shift() : opts.inputValue ?? ''),
       waitFor: async () => undefined,
       selectOption: async () => undefined,
       innerText: async () => '文本',
@@ -208,6 +215,20 @@ describe('pi 探索工具层', () => {
     const text = JSON.stringify(bad.content);
     expect(text).toContain('实际值长度 5');
     expect(text).not.toContain('wy');
+  }, 20000);
+
+  it('fill 失焦会清空的控件：按失焦前回读判成功，重新聚焦重填且不报失败', async () => {
+    const { createFillTool } = await import('../src/pi/browser-tools/browser.js');
+    // Pre-blur read returns the typed text; post-blur read returns '' (blur-clearing widget). The tool must treat the
+    // pre-blur read as authoritative, refocus+retype to preserve the state for the next step, and report success.
+    const fake = makeFakePage({ inputValueSeq: ['中文测试', ''] });
+    const fill = createFillTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+
+    const r = await fill.execute('f1', { target: '#kw', value: '中文测试' });
+    expect(r.isError).toBeFalsy();
+    expect(JSON.stringify(r.content)).toContain('失焦会清空');
+    expect(fake.calls.typed).toEqual(['中文测试', '中文测试']);
+    expect(fake.calls.focused).toBe(1);
   }, 20000);
 
   it('fill 缺凭据 → 终止性错误回调（onFatal）+ isError（工具不 throw）', async () => {

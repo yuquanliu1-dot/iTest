@@ -637,22 +637,36 @@ async function execAction(page: Page, action: AiAction, valueSub?: (v: string) =
       const loc = page.locator(selector).first();
       await loc.fill('', { timeout: 5000 });
       await loc.pressSequentially(realValue, { delay: 20 });
-      // An expanded dropdown's filter input must not blur: blur clears the query text and closes the candidate panel (fatal for remote-search
-      // dropdowns; later steps could never click a candidate). The detection runs after typing — only then can the panel be open.
+      // Read back the value BEFORE blur: the authoritative "did typing land" signal (consistent with the coordinate
+      // path above). Components that clear on focus loss (remote-search dropdowns, some custom widgets) wipe the
+      // value on blur, so a post-blur read would falsely look empty even when the text was typed correctly.
+      const actual = await loc.inputValue({ timeout: 3000 }).catch(() => '');
+      // An expanded dropdown's filter input must not blur: blur clears the query text and closes the candidate panel
+      // (fatal for remote-search dropdowns; later steps could never click a candidate). Detection runs after typing.
       const keepOpen = await isOpenDropdownFilter(loc);
-      if (!keepOpen) {
+      let blurCleared = false;
+      if (!keepOpen && actual === realValue) {
         // React controlled forms often only commit state / trigger validation on blur; kept consistent with cdp.ts's dispatch fill.
         await page.keyboard.press('Tab').catch(() => undefined);
         // Brief pause letting onChange/blur events land (Antd and friends validate asynchronously after blur).
         await page.waitForTimeout(80);
+        // Field emptied on blur → refocus and retype so the typed state survives for the next step, never report the wipe.
+        const afterBlur = await loc.inputValue({ timeout: 3000 }).catch(() => actual);
+        if (afterBlur !== realValue) {
+          await loc.focus({ timeout: 3000 }).catch(() => undefined);
+          await loc.pressSequentially(realValue, { delay: 20 }).catch(() => undefined);
+          blurCleared = true;
+        }
+      } else if (!keepOpen) {
+        // Typing did not land cleanly; still blur so the component's own validation can surface (legacy behavior).
+        await page.keyboard.press('Tab').catch(() => undefined);
+        await page.waitForTimeout(80);
       }
-      // Read-back confirmation: if the DOM value differs from the target, feed the actual value back to the LLM for next-turn correction.
-      const actual = await loc.inputValue({ timeout: 3000 }).catch(() => '');
       if (actual !== realValue) {
         if (substituted) return { report: `fill ${selector}: 实际值与目标不一致（实际值长度 ${actual.length}）` };
         return { report: `fill ${selector}: 实际值 "${actual}" 与目标 "${action.value}" 不一致` };
       }
-      return { report: `fill ${selector}: ok` };
+      return { report: `fill ${selector}: ok${blurCleared ? '（该控件失焦会清空，已重新聚焦填入并保持焦点）' : ''}` };
     }
     case 'press': {
       await page.keyboard.press(action.key as never);

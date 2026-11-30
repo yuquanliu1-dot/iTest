@@ -629,6 +629,36 @@ describe('executeCaseReal — dispatch via mocked chromium', () => {
     expect(results[0]!.status).toBe('passed');
   });
 
+  it('fill on a blur-clearing widget: pre-blur read confirms typing, refocus+retype preserves the value', async () => {
+    const typed = '中文关键字';
+    const pressSequentially = vi.fn().mockResolvedValue(undefined);
+    const focus = vi.fn().mockResolvedValue(undefined);
+    let reads = 0;
+    const loc = {
+      fill: vi.fn().mockResolvedValue(undefined),
+      pressSequentially,
+      focus,
+      // Pre-blur read returns the typed text; post-blur read returns '' (blur-clearing widget).
+      inputValue: vi.fn(async () => (reads++ === 0 ? typed : '')),
+      evaluate: vi.fn().mockResolvedValue(false),
+      first: vi.fn().mockReturnThis(),
+      filter: vi.fn().mockReturnThis(),
+      count: vi.fn().mockResolvedValue(1),
+      waitFor: vi.fn().mockResolvedValue(undefined),
+      isVisible: vi.fn().mockResolvedValue(true),
+      click: vi.fn().mockResolvedValue(undefined),
+    } as never;
+    mocked.__locator.mockReturnValueOnce(loc);
+    const results = await executeCaseReal(
+      '00000000-0000-0000-0000-000000000016',
+      [{ order: 1, compiled: [{ kind: 'fill', locator: [{ strategy: 'css', value: '#kw' }], value: typed }] }],
+      { reportId: 'r-blur-clear' },
+    );
+    expect(results[0]!.status).toBe('passed');
+    expect(pressSequentially).toHaveBeenCalledTimes(2); // original type + refocus retype
+    expect(focus).toHaveBeenCalledTimes(1);
+  });
+
   it('sensitive fill without resolver value fails secret-missing', async () => {
     const results = await executeCaseReal(
       '00000000-0000-0000-0000-000000000015',

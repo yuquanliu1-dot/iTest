@@ -6,7 +6,7 @@ import { runAiTask, solveCaptchaOnce, credentialPlaceholderKind, makeCredentialV
 /** Stub Page that records call order: screenshot/evaluate/url take default values; locator actions are all recorded.
  *  evaluate dispatches on the evaluatee source: elementFromPoint (coordinate resolution) has no target by default, canvas (fingerprint) is always stable,
  *  the rest (dumpElements) return an empty list -- coordinate-resolution specific cases use makeCoordStubPage. */
-function makeStubPage() {
+function makeStubPage(opts: { clearOnBlur?: string[] } = {}) {
   const calls: string[] = [];
   const values: Record<string, string> = {};
   const page = {
@@ -22,7 +22,11 @@ function makeStubPage() {
     goto: async (u: string) => { calls.push(`goto:${u}`); },
     waitForLoadState: async () => {},
     keyboard: {
-      press: async (key: string) => { calls.push(`press:${key}`); },
+      press: async (key: string) => {
+        calls.push(`press:${key}`);
+        // Simulate a blur-clearing widget: Tab (blur) empties the listed fields.
+        if (key === 'Tab' && opts.clearOnBlur) for (const s of opts.clearOnBlur) delete values[s];
+      },
       type: async (v: string) => { calls.push(`type:${v}`); },
     },
     mouse: { click: async (x: number, y: number) => { calls.push(`mouse:click:${x},${y}`); } },
@@ -30,6 +34,7 @@ function makeStubPage() {
     locator: (selector: string) => ({
       first: () => ({
         click: async () => { calls.push(`click:${selector}`); },
+        focus: async () => { calls.push(`focus:${selector}`); },
         fill: async (v: string) => { calls.push(`fill:${selector}:${v}`); values[selector] = v; },
         pressSequentially: async (v: string) => { calls.push(`type:${selector}:${v}`); values[selector] = v; },
         inputValue: async () => {
@@ -294,6 +299,7 @@ describe('runAiTask', () => {
     expect(actionCalls(calls)).toEqual([
       'fill:#auth-captcha:',
       'type:#auth-captcha:Ab3d',
+      'inputValue:#auth-captcha',
       'press:Tab',
       'wait:80',
       'inputValue:#auth-captcha',
@@ -302,6 +308,29 @@ describe('runAiTask', () => {
     // Turn 2 should carry turn 1's action-result feedback
     expect(requests[1]).toContain('上轮动作结果');
     expect(requests[1]).toContain('fill #auth-captcha: ok');
+  });
+
+  it('失焦会清空的输入框：按失焦前回读判成功，重新聚焦重填且不误报失败', async () => {
+    const { page, calls } = makeStubPage({ clearOnBlur: ['#kw'] });
+    const { llm, requests } = makeMockLlm([
+      { actions: [{ type: 'fill', selector: '#kw', value: '中文测试' }] },
+      { done: true, summary: '已填入中文关键字' },
+    ]);
+    const summary = await runAiTask(page, '在搜索框输入中文关键字', llm);
+    expect(summary).toBe('已填入中文关键字');
+    // Pre-blur read is authoritative; the blur wipe triggers refocus + retype (no failure reported).
+    expect(actionCalls(calls)).toEqual([
+      'fill:#kw:',
+      'type:#kw:中文测试',
+      'inputValue:#kw',
+      'press:Tab',
+      'wait:80',
+      'inputValue:#kw',
+      'focus:#kw',
+      'type:#kw:中文测试',
+    ]);
+    expect(requests[1]).toContain('fill #kw: ok');
+    expect(requests[1]).toContain('失焦会清空');
   });
 
   it('done 响应中携带动作时先执行动作再结束', async () => {
