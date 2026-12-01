@@ -13,6 +13,8 @@ export const FailureReason = z.enum([
   'AssertionMismatch',
   'FixedValueConflict',
   'TabMissing',
+  /** 2026-12-01: the AI step gave up after its turns (typical cause: the target lives in a popup/new tab the step never switched to, so the watched page shows no change). */
+  'AiTaskAbandoned',
   'AttachmentMissing',
   'SecretMissing',
   'DisabledTimeout',

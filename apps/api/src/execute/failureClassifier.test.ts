@@ -58,6 +58,15 @@ describe('classify - existing classification smoke', () => {
     expect(classify(err, { durationMs: 20000 }).reason).toBe('SlowLoad');
   });
 
+  it('classifies AiTaskAbandoned by name before the SlowLoad duration fallback', () => {
+    const err = Object.assign(new Error('aiTask 放弃：目标不存在'), { name: 'AiTaskAbandoned' });
+    expect(classify(err, { durationMs: 40000 }).reason).toBe('AiTaskAbandoned');
+  });
+
+  it('classifies AiTaskAbandoned by message prefix (older unnamed throws)', () => {
+    expect(classify(new Error('aiTask 超过 20 轮未完成：x'), { durationMs: 40000 }).reason).toBe('AiTaskAbandoned');
+  });
+
   it('falls back to Unknown', () => {
     const err = new Error('totally unrelated');
     expect(classify(err).reason).toBe('Unknown');

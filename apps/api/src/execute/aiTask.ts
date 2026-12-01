@@ -1186,7 +1186,10 @@ export async function runAiTask(
       continue;
     }
     if (typeof parsed.fail === 'string' && parsed.fail.trim()) {
-      throw new Error(`aiTask 放弃：${parsed.fail.trim()}`);
+      // Named so failureClassifier can file it under AiTaskAbandoned instead of the durationMs SlowLoad fallback.
+      const err = new Error(`aiTask 放弃：${parsed.fail.trim()}`);
+      err.name = 'AiTaskAbandoned';
+      throw err;
     }
     // Exploratory sessions: the model's defect candidates reported this turn. Callback before actions execute — a screenshot inside the callback captures the state at testimony time.
     if (opts?.onFindings && Array.isArray(parsed.findings) && parsed.findings.length > 0) {
@@ -1464,5 +1467,7 @@ export async function runAiTask(
   } catch {
     // Fallback judgment failure keeps throwing as a timeout
   }
-  throw new Error(`aiTask 超过 ${maxTurns} 轮未完成：${instruction.slice(0, 80)}`);
+  const err = new Error(`aiTask 超过 ${maxTurns} 轮未完成：${instruction.slice(0, 80)}`);
+  err.name = 'AiTaskAbandoned';
+  throw err;
 }

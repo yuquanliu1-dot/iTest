@@ -1431,6 +1431,21 @@ async function runStepsInContext(
     ctx.tabMap.set(ref, target);
     return { page: target };
   };
+  /** 2026-12-01: pages opened while a step ran. A click that only opens a popup leaves the current page unchanged, so the step
+   *  report must say so — otherwise the follow-up failure (AI sees no change / assertion on the wrong page) reads as a selector
+   *  problem (prod228 run b312884b: the 通报总数 click opened /#/work/notificationManagement and the report never mentioned it). */
+  const openedTabsNote = (since: number): string | undefined => {
+    const opened = sessionPages.slice(since).filter(isLive);
+    if (opened.length === 0) return undefined;
+    const urls = opened.map((p) => {
+      try {
+        return p.url();
+      } catch {
+        return '';
+      }
+    }).filter(Boolean);
+    return `本步新开了 ${opened.length} 个标签页${urls.length ? `（${urls.join('，')}）` : ''}；后续步骤如需断言/操作新标签页，须为其设置 tab_ref，否则仍按当前页执行`;
+  };
   // Initial navigation: the case-level init URL (targetUrl) always gets one goto first.
   // If the first step is also a navigate with the same URL as init, let the step do it to avoid a duplicate load.
   const firstCompiled = steps[0]?.compiled;
@@ -1533,6 +1548,8 @@ async function runStepsInContext(
     // Declared before the try: the catch block re-attributes the failure to the missing tab.
     let tabMissing = false;
     let tabMissingNote: string | undefined;
+    // New-tab detection baseline: pages registered before this step ran (see openedTabsNote).
+    const pagesBeforeStep = sessionPages.length;
     try {
       // Route to the step's recorded tab (multi-tab case); subsequent steps stay on the routed page.
       const routing = await pageForTabRef(step.tabRef);
@@ -1631,7 +1648,7 @@ async function runStepsInContext(
         startedAt: new Date(started).toISOString(),
         instruction: step.instruction ?? undefined,
         compiled: Array.isArray(step.compiled) ? step.compiled : undefined,
-        warning: [warning, skippedAssertionWarn, tabMissingNote].filter(Boolean).join('；') || undefined,
+        warning: [warning, skippedAssertionWarn, tabMissingNote, openedTabsNote(pagesBeforeStep)].filter(Boolean).join('；') || undefined,
         screenshot,
         hitLocator: opts.hitSink.current ?? undefined,
         tabIndex: tabIndex >= 0 ? tabIndex : 0,
@@ -1775,7 +1792,7 @@ async function runStepsInContext(
                 instruction: step.instruction ?? undefined,
                 compiled: Array.isArray(step.compiled) ? step.compiled : undefined,
                 // The original mechanical failure reason (e.g. count=0 (css #gone)) goes into the warning too; the report page can see “how far recognition got before failing”.
-                warning: [`机械执行失败（${rawMsg}），AI 按指令重做本步${aiSummary ? `：${aiSummary}` : ''}`, tabMissingNote]
+                warning: [`机械执行失败（${rawMsg}），AI 按指令重做本步${aiSummary ? `：${aiSummary}` : ''}`, tabMissingNote, openedTabsNote(pagesBeforeStep)]
                   .filter(Boolean)
                   .join('；'),
                 screenshot: aiScreenshot,
@@ -1804,6 +1821,7 @@ async function runStepsInContext(
       const failedWarning = [
         aiDegradedErr ? `AI 降级尝试未成功：${aiDegradedErr}` : undefined,
         tabMissingNote,
+        openedTabsNote(pagesBeforeStep),
       ].filter(Boolean).join('；') || undefined;
       const failedResult: ExecStepResult = {
         order: step.order,

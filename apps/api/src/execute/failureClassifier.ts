@@ -18,6 +18,8 @@ const HUMAN: Record<FailureReason, string> = {
   AssertionMismatch: '断言不匹配',
   FixedValueConflict: '固定输入值重复导致新建失败',
   TabMissing: '切换的目标标签页已不可用',
+  /** 2026-12-01: AI steps that quit after their turns — previously fell into the durationMs>15000 SlowLoad fallback and blamed "slow page", sending the investigation the wrong way. */
+  AiTaskAbandoned: 'AI 未能完成该步骤（多轮尝试后放弃）；常见原因是目标位于新开的标签页/弹窗内而本步骤只观察当前页，或页面实际状态与指令不符',
   AttachmentMissing: '上传附件未绑定或已失效',
   SecretMissing: '敏感字段未配置或解密失败',
   DisabledTimeout: '元素被禁用，等待超时',
@@ -124,6 +126,12 @@ export function classify(err: unknown, ctx: ClassifyCtx = {}): ClassifiedFailure
   // Must run before the durationMs SlowLoad fallback: LLM gateway failures often take over 15s,
   // and falling to the fallback would misreport them as 「页面加载过慢」. 2026-10-13 prod228 measured false positive.
   if (e?.name === 'LLMProviderError') return { reason: 'LLMProviderError', humanMessage: HUMAN.LLMProviderError };
+  // Same rule for AI give-ups: an aiTask that exhausts its turns or reports fail routinely burns >15s,
+  // and the fallback used to file it as SlowLoad even though the page was fine (2026-12-01 prod228 run b312884b:
+  // the click opened a popup the step never looked at). Name first; message prefixes cover older shapes.
+  if (e?.name === 'AiTaskAbandoned' || msg.includes('aiTask 放弃') || msg.includes('aiTask 超过')) {
+    return { reason: 'AiTaskAbandoned', humanMessage: HUMAN.AiTaskAbandoned };
+  }
   if (ctx.action && (ctx.action as { kind?: string }).kind === 'fill' &&
       (msg.includes('unique constraint') || msg.includes('duplicate'))) {
     return { reason: 'FixedValueConflict', humanMessage: HUMAN.FixedValueConflict };
