@@ -1,0 +1,126 @@
+import { describe, it, expect, vi } from 'vitest';
+import type { Browser, BrowserContext, Page } from 'playwright-core';
+import { executeCaseInBrowser } from '../src/execute/cdp.js';
+
+/**
+ * Multi-tab replay: recorded steps carry the session tabRef (`<sessionId>|tab#N`). The executor must route each step
+ * to the page of its tab — popups opened by the case appear on the context in creation order — instead of running
+ * every step against the main page (which made popup-tab steps fail as element-not-found).
+ */
+
+function makeLocator(page: FakePage, selector: string) {
+  return {
+    click: vi.fn(async () => { page.clicks.push(selector); page.onClick?.(selector); }),
+    fill: vi.fn(async () => {}),
+    press: vi.fn(async () => {}),
+    hover: vi.fn(async () => {}),
+    waitFor: vi.fn(async () => {}),
+    isVisible: vi.fn(async () => true),
+    isChecked: vi.fn(async () => false),
+    check: vi.fn(async () => {}),
+    uncheck: vi.fn(async () => {}),
+    selectOption: vi.fn(async () => {}),
+    innerText: vi.fn(async () => ''),
+    inputValue: vi.fn(async () => ''),
+    screenshot: vi.fn(async () => Buffer.alloc(0)),
+    filter: vi.fn(function (this: unknown) { return this; }),
+    first: vi.fn(function (this: unknown) { return this; }),
+    count: vi.fn(async () => 1),
+    pressSequentially: vi.fn(async () => {}),
+    evaluate: vi.fn(async () => false),
+  };
+}
+
+class FakePage {
+  clicks: string[] = [];
+  onClick?: (selector: string) => void;
+  constructor(private readonly ctx: FakeContext, private readonly name: string) {}
+  url(): string { return `https://sut.example/${this.name}`; }
+  async goto(): Promise<void> {}
+  async waitForLoadState(): Promise<void> {}
+  async waitForTimeout(): Promise<void> {}
+  async evaluate(): Promise<string> { return ''; }
+  async screenshot(): Promise<Buffer> { return Buffer.alloc(0); }
+  async content(): Promise<string> { return '<html></html>'; }
+  on(): void {}
+  off(): void {}
+  context(): FakeContext { return this.ctx; }
+  locator(selector: string) { return makeLocator(this, selector); }
+  getByRole(_role: string, opts?: { name?: string }) { return makeLocator(this, `role:${opts?.name ?? ''}`); }
+  getByText(text: string) { return makeLocator(this, `text:${text}`); }
+  keyboard = { press: vi.fn(async () => {}) };
+}
+
+class FakeContext {
+  pages_: FakePage[] = [];
+  private listeners = new Map<string, Array<(p: FakePage) => void>>();
+  on(event: string, fn: (p: FakePage) => void): void {
+    this.listeners.set(event, [...(this.listeners.get(event) ?? []), fn]);
+  }
+  off(event: string, fn: (p: FakePage) => void): void {
+    this.listeners.set(event, (this.listeners.get(event) ?? []).filter((f) => f !== fn));
+  }
+  emit(event: string, p: FakePage): void {
+    for (const fn of this.listeners.get(event) ?? []) fn(p);
+  }
+  pages(): FakePage[] { return [...this.pages_]; }
+  /** The executor's entry page is the one the case drives; the test seeds it at index 0. */
+  async newPage(): Promise<FakePage> { return this.pages_[0]!; }
+  /** Simulates the SUT opening a new tab: the page event fires on the context. */
+  openPopup(name: string): FakePage {
+    const p = new FakePage(this, name);
+    this.pages_.push(p);
+    this.emit('page', p);
+    return p;
+  }
+}
+
+const CLICK = (value: string) => [{ kind: 'click', locator: [{ strategy: 'css', value }] }];
+
+describe('executeCaseInBrowser 多标签页回放', () => {
+  it('按 tabRef 路由到对应页面：主页面点击打开的新页面上的步骤落在新页面上执行', async () => {
+    const ctx = new FakeContext();
+    const main = new FakePage(ctx, 'main');
+    ctx.pages_.push(main);
+    let popup: FakePage | undefined;
+    // The recorded click that opened the tab stays on the main page; the popup shows up on the context like a real one.
+    main.onClick = (sel) => { if (sel === '#open') popup = ctx.openPopup('popup'); };
+
+    const results = await executeCaseInBrowser(
+      'case-x',
+      [
+        { order: 1, tabRef: 'sid-1|tab#0', compiled: CLICK('#open') },
+        { order: 2, tabRef: 'sid-1|tab#1', compiled: CLICK('#in-popup') },
+        { order: 3, tabRef: 'sid-1|tab#0', compiled: CLICK('#back-on-main') },
+      ],
+      { reportId: 'ut-multitab' },
+      {} as Browser,
+      ctx as unknown as BrowserContext,
+    );
+
+    expect(results.map((r) => r.status)).toEqual(['passed', 'passed', 'passed']);
+    expect(main.clicks).toEqual(['#open', '#back-on-main']);
+    expect(popup!.clicks).toEqual(['#in-popup']);
+  });
+
+  it('tabRef 指向的页面不存在时退回当前页执行（不阻塞、不误报）', async () => {
+    const ctx = new FakeContext();
+    const main = new FakePage(ctx, 'main');
+    ctx.pages_.push(main);
+
+    const results = await executeCaseInBrowser(
+      'case-y',
+      [
+        { order: 1, tabRef: 'sid-2|tab#0', compiled: CLICK('#open') },
+        { order: 2, tabRef: 'sid-2|tab#1', compiled: CLICK('#nowhere') },
+      ],
+      { reportId: 'ut-multitab-fallback' },
+      {} as Browser,
+      ctx as unknown as BrowserContext,
+    );
+
+    expect(results.map((r) => r.status)).toEqual(['passed', 'passed']);
+    // Fallback keeps the old single-page behavior: the step runs on the current page instead of hanging.
+    expect(main.clicks).toEqual(['#open', '#nowhere']);
+  });
+});

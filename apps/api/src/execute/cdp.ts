@@ -1342,6 +1342,42 @@ async function runStepsInContext(
   // Browser console error / pageerror capture: one subscription; each step-result construction point drains its slice for attribution
   // (frontend JS errors are first-hand attribution evidence for "click had no effect / white screen" class failures).
   const consoleCapture = createConsoleCapture(page);
+  // Multi-tab replay: the recorder stamps every step with its session tabRef (`<sessionId>|tab#N`, N = the tab's
+  // creation order in the session: 0 = main tab, then opened tabs). Replay used to ignore it and run every step on
+  // the current page, so steps recorded in a popup tab were replayed against the main page. Track the context's
+  // pages in creation order and route each step to its tab's page. Popups appear asynchronously after the click
+  // that opens them, so pageForTabRef waits briefly for the Nth page instead of giving up on the first miss.
+  const sessionPages: Page[] = [page];
+  const onContextPage = (p: Page): void => {
+    if (!sessionPages.includes(p)) sessionPages.push(p);
+  };
+  // Guarded: a few tests drive this function with a bare `{ newPage }` context stub.
+  const tracksPages = typeof (context as { on?: unknown }).on === 'function';
+  if (tracksPages) context.on('page', onContextPage);
+  const tabRefIndex = (ref: string | null | undefined): number | undefined => {
+    if (!ref) return undefined;
+    const m = /\|tab#(\d+)$/.exec(ref);
+    return m ? Number(m[1]) : undefined;
+  };
+  /** The page owning a step's tabRef; undefined = no routing information (tabRef absent/foreign) → keep the current page. */
+  const missedTabRefs = new Set<string>();
+  const pageForTabRef = async (ref: string | null | undefined): Promise<Page | undefined> => {
+    if (!ref || missedTabRefs.has(ref)) return undefined;
+    const known = ctx.tabMap?.get(ref);
+    if (known) return known;
+    const idx = tabRefIndex(ref);
+    if (idx === undefined) return undefined;
+    const deadline = Date.now() + 3000;
+    while (sessionPages.length <= idx && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
+    const target = sessionPages[idx];
+    if (!target) {
+      missedTabRefs.add(ref); // no such page in this run: don't make every later step pay the wait again
+      return undefined;
+    }
+    if (!ctx.tabMap) ctx.tabMap = new Map<string, Page>();
+    ctx.tabMap.set(ref, target);
+    return target;
+  };
   // Initial navigation: the case-level init URL (targetUrl) always gets one goto first.
   // If the first step is also a navigate with the same URL as init, let the step do it to avoid a duplicate load.
   const firstCompiled = steps[0]?.compiled;
@@ -1438,6 +1474,12 @@ async function runStepsInContext(
       ? '步骤级断言未执行：整页模糊文本断言不参与逐步判定，终态由用例级预期结果（expectedOutcome）判定裁决'
       : undefined;
     try {
+      // Route to the step's recorded tab (multi-tab case); subsequent steps stay on the routed page.
+      const stepPage = await pageForTabRef(step.tabRef);
+      if (stepPage && stepPage !== opts.page) {
+        opts.page = stepPage;
+        ctx.liveView?.setPage(stepPage);
+      }
       if (step.delayMs) await opts.page.waitForTimeout(step.delayMs);
       // The dispatcher's sole replay path: dispatch atomic actions per the compiled array.
       // 1) compiled is a non-empty array → dispatch one by one, collecting warnings
@@ -1766,6 +1808,7 @@ async function runStepsInContext(
       if (last) last.visionAssert = { passed: true, ...va.onLastPass };
     }
   }
+  if (tracksPages) context.off('page', onContextPage);
   return results;
 }
 
