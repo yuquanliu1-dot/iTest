@@ -770,6 +770,20 @@ export class RecorderManager {
       { el: document, type: 'mouseover', fn: onMouseOver },
       { el: document, type: 'mouseleave', fn: onMouseLeave },
     );
+    // The page is about to be unloaded (navigation / closing the tab): the pending click / scroll / fill still sit in
+    // their debounce windows and the document dies together with them — the step is lost for good.
+    // "Click a link and navigate" is exactly this case: the click's 250ms window (the dblclick upgrade window) has not
+    // elapsed when the new document commits, so without this flush the jump step never makes it into the case.
+    // Only pagehide is used: visibilitychange (switching tabs) would flush the pending click early and break the
+    // double-click → clickCount=2 upgrade.
+    const onPageHide = () => {
+      this.flushPendingClick();
+      this.flushPendingScroll();
+      this.flushPendingFill();
+    };
+    // Capture phase, matching the uniform removal in detachListeners (removeEventListener must be given the same flag).
+    window.addEventListener('pagehide', onPageHide, true);
+    this.listeners.push({ el: window, type: 'pagehide', fn: onPageHide });
   }
 
   private detachListeners() {

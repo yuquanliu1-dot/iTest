@@ -945,3 +945,48 @@ describe('RecorderManager — input / aiTask dedup', () => {
     expect(captured.filter((s) => s.type === 'hover').length).toBeGreaterThanOrEqual(0);
   });
 });
+
+describe('RecorderManager — 页面卸载（跳转）兜底 flush', () => {
+  it('pagehide 时把还在 250ms 窗口内的 click 落下来（点链接跳转不丢步）', () => {
+    // 触发跳转的那次 click 落在双击升级窗口内，新文档提交时旧文档连同这个待发步骤一起销毁 →
+    // 没有 pagehide 兜底，这一步永远进不了用例（回放时少了"点开链接"这一步）。
+    const link = makeEl('<a href="/detail">详情</a>');
+    dom.window.document.body.appendChild(link);
+    vi.useFakeTimers();
+    const mgr = new RecorderManager();
+    mgr.start((s) => captured.push(s));
+    fire(link, 'click');
+    expect(captured).toHaveLength(0); // 还在窗口内，未落地
+    // 页面开始卸载
+    dom.window.dispatchEvent(new dom.window.Event('pagehide'));
+    expect(captured.map((s) => s.type)).toEqual(['click']);
+    mgr.stop();
+  });
+
+  it('pagehide 不会把已升级的双击再落一遍（dblclick 已发的 click 不重复）', () => {
+    const btn = makeEl('<button>确定</button>');
+    dom.window.document.body.appendChild(btn);
+    vi.useFakeTimers();
+    const mgr = new RecorderManager();
+    mgr.start((s) => captured.push(s));
+    fire(btn, 'click');
+    // dblclick 在窗口内到达 → 升级为 clickCount=2 并清掉挂起的 click
+    btn.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true, detail: 2 }));
+    dom.window.dispatchEvent(new dom.window.Event('pagehide'));
+    expect(captured.map((s) => s.type)).toEqual(['click']);
+    expect(captured[0]!.clickCount).toBe(2);
+    mgr.stop();
+  });
+
+  it('卸载后不再产出新步骤（manager 已停止捕获）', () => {
+    const btn = makeEl('<button>x</button>');
+    dom.window.document.body.appendChild(btn);
+    vi.useFakeTimers();
+    const mgr = new RecorderManager();
+    mgr.start((s) => captured.push(s));
+    mgr.stop();
+    dom.window.dispatchEvent(new dom.window.Event('pagehide'));
+    fire(btn, 'click');
+    expect(captured).toHaveLength(0);
+  });
+});

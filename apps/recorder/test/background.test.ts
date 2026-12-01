@@ -13,6 +13,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 
 /** chrome API stubs: only the surface background.js actually uses. */
 type MsgListener = (msg: any, sender: any, sendResponse: (r?: any) => void) => boolean | void;
+type AnyFn = (...args: any[]) => any;
 
 class FakeWebSocket {
   static instances: FakeWebSocket[] = [];
@@ -52,10 +53,17 @@ interface FakeState {
   listeners: MsgListener[];
   sentToTabs: Array<{ tabId: number; msg: any }>;
   createdTabs: any[];
+  /** chrome.tabs event listeners, captured so a case can drive real navigation / new-tab / close events. */
+  tabListeners: { updated: AnyFn[]; created: AnyFn[]; removed: AnyFn[] };
 }
 
 function createFakeChrome(sessionStore: Record<string, any>) {
-  const state: FakeState = { listeners: [], sentToTabs: [], createdTabs: [] };
+  const state: FakeState = {
+    listeners: [],
+    sentToTabs: [],
+    createdTabs: [],
+    tabListeners: { updated: [], created: [], removed: [] },
+  };
   const chrome = {
     runtime: {
       onMessage: { addListener: (fn: MsgListener) => { state.listeners.push(fn); } },
@@ -82,9 +90,9 @@ function createFakeChrome(sessionStore: Record<string, any>) {
       onChanged: { addListener: () => {} },
     },
     tabs: {
-      onUpdated: { addListener: () => {} },
-      onCreated: { addListener: () => {} },
-      onRemoved: { addListener: () => {} },
+      onUpdated: { addListener: (fn: AnyFn) => { state.tabListeners.updated.push(fn); } },
+      onCreated: { addListener: (fn: AnyFn) => { state.tabListeners.created.push(fn); } },
+      onRemoved: { addListener: (fn: AnyFn) => { state.tabListeners.removed.push(fn); } },
       async sendMessage(tabId: number, msg: any, cb?: (r?: any) => void) {
         state.sentToTabs.push({ tabId, msg });
         cb?.(undefined);
@@ -266,6 +274,60 @@ describe('background — 录制会话与步骤投递', () => {
 
     expect(sock.payloads().some((p) => p.type === 'finish')).toBe(true);
     expect(sessionStore.recordingSession).toBeUndefined();
+  });
+
+  it('会话内的广播（暂停/步数/停止）覆盖全部标签页，派生标签页不被漏掉', async () => {
+    const { state } = await load();
+    const startPromise = send(state, { type: 'start', session: SESSION });
+    await tick();
+    FakeWebSocket.instances[0]!.accept();
+    await tick();
+    await startPromise;
+
+    // The main tab opens a derived tab (target=_blank): it joins the session as tab#1
+    for (const fn of state.tabListeners.created) fn({ id: 5555, openerTabId: 4242 });
+    await tick();
+
+    // Pause: both tabs' recorders and panels must be switched
+    state.sentToTabs.length = 0;
+    await send(state, { type: 'pause' }, { tab: { id: 4242 } });
+    await tick(4);
+    expect(state.sentToTabs.filter((m) => m.msg.type === 'pause').map((m) => m.tabId).sort()).toEqual([4242, 5555]);
+
+    // Step count: both panels' counters advance
+    state.sentToTabs.length = 0;
+    await send(state, { type: 'step', dsl: CLICK }, { tab: { id: 4242 } });
+    await tick(4);
+    expect(state.sentToTabs.filter((m) => m.msg.type === 'step-count').map((m) => m.tabId).sort()).toEqual([4242, 5555]);
+
+    // Stop: the derived tab's panel must disappear too (otherwise it keeps capturing and every step is rejected as "not recording")
+    state.sentToTabs.length = 0;
+    await send(state, { type: 'stop', from: 'panel' }, { tab: { id: 4242 } });
+    await tick(20);
+    expect(state.sentToTabs.filter((m) => m.msg.type === 'stop').map((m) => m.tabId).sort()).toEqual([4242, 5555]);
+  });
+
+  it('面板内联生成的步骤按发起它的标签页记 tabRef（派生标签页不落到主标签）', async () => {
+    const { state } = await load();
+    const startPromise = send(state, { type: 'start', session: SESSION });
+    await tick();
+    FakeWebSocket.instances[0]!.accept();
+    await tick();
+    await startPromise;
+
+    for (const fn of state.tabListeners.created) fn({ id: 5555, openerTabId: 4242 });
+    await tick();
+
+    // An assertion generated inline in the derived tab's panel
+    await send(state, { type: 'emit-step', dsl: { kind: 'assertVisible', locator: [] }, url: 'http://sut/detail' }, { tab: { id: 5555 } });
+    await tick(4);
+    const payloads = FakeWebSocket.instances[0]!.payloads();
+    expect(payloads.at(-1)!.step.tabRef).toBe('sid-1|tab#1');
+
+    // An assertion generated inline in the main tab's panel stays on tab#0
+    await send(state, { type: 'emit-step', dsl: { kind: 'assertVisible', locator: [] }, url: 'http://sut/login' }, { tab: { id: 4242 } });
+    await tick(4);
+    expect(FakeWebSocket.instances[0]!.payloads().at(-1)!.step.tabRef).toBe('sid-1|tab#0');
   });
 
   it('录制标签页已关时恢复即判定录制结束并清会话', async () => {

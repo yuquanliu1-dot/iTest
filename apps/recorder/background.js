@@ -347,10 +347,16 @@ function scheduleReconnect() {
   }, delay);
 }
 
-/** Syncs the current step count to the in-page panel (after SW restore the panel counter may be stuck at an old value). */
+/** Every tab of the session: the main recording tab plus the tabs opened from it (each has its own in-page panel). */
+function sessionTabIds() {
+  return [recordingTabId, ...recordingTabs.keys()].filter((id) => id !== null && id !== undefined);
+}
+
+/** Syncs the current step count to the in-page panels of every session tab (after SW restore the panel counter may be stuck at an old value). */
 function syncStepCount() {
-  if (recordingTabId === null) return;
-  chrome.tabs.sendMessage(recordingTabId, { type: 'step-count', count: stepCount }, () => void chrome.runtime.lastError);
+  for (const tid of sessionTabIds()) {
+    chrome.tabs.sendMessage(tid, { type: 'step-count', count: stepCount }, () => void chrome.runtime.lastError);
+  }
 }
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -607,8 +613,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         return;
       }
       // Steps generated inline in the panel (assert/save-variable/AI/hover): frameChain was already attached to the dsl by bg
-      // at pick race time; no resolution here. The panel only exists in the main tab, so tabRef is fixed to tab#0.
-      sendOrQueue({ type: 'step', step: { action: msg.dsl, url: msg.url ?? null, tabRef: `${sessionId}|tab#0`, componentKind: null } });
+      // at pick race time; no resolution here. The panel exists in every tab of the session (the main tab plus the tabs
+      // opened from it), so the tabRef is derived from the tab that raised it — tabRef decides which tab the step replays
+      // into, and a hardcoded tab#0 would put a derived tab's assertion on the main tab.
+      const senderTabId = sender.tab?.id ?? recordingTabId;
+      const tabIndex = senderTabId === recordingTabId ? 0 : (recordingTabs.get(senderTabId) ?? 0);
+      sendOrQueue({ type: 'step', step: { action: msg.dsl, url: msg.url ?? null, tabRef: `${sessionId}|tab#${tabIndex}`, componentKind: null } });
       stepCount++;
       await persistSession();
       syncStepCount();
@@ -622,7 +632,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       await ready;
       if (recordingTabId === null) { sendResponse({ ok: false, error: chrome.i18n.getMessage('notRecordingTab') }); return; }
       // Broadcast to every tab in the session: each frame's manager must receive the latest recording options
-      for (const tid of [recordingTabId, ...recordingTabs.keys()]) {
+      for (const tid of sessionTabIds()) {
         chrome.tabs.sendMessage(tid, { type: 'set-options', options: msg.options ?? {} }, () => void chrome.runtime.lastError);
       }
       sendResponse({ ok: true });
@@ -647,10 +657,13 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     void (async () => {
       await ready;
       const stopTab = async () => {
-        if (recordingTabId !== null) {
-          chrome.tabs.sendMessage(recordingTabId, { type: 'stop' }, () => void chrome.runtime.lastError);
-          recordingTabId = null;
+        // Every tab of the session (the main tab plus the tabs opened from it): each one's panel and recorder must stop
+        // together — missing the derived tabs leaves their panels hanging and their recorders still capturing, and the
+        // steps they then emit are all rejected as "not recording".
+        for (const tid of sessionTabIds()) {
+          chrome.tabs.sendMessage(tid, { type: 'stop' }, () => void chrome.runtime.lastError);
         }
+        recordingTabId = null;
         recordingTabs.clear();
         paused = false;
         sessionId = null;
@@ -746,7 +759,11 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       await ready;
       paused = msg.type === 'pause';
       await persistSession();
-      if (recordingTabId !== null) chrome.tabs.sendMessage(recordingTabId, { type: msg.type }, () => void chrome.runtime.lastError);
+      // All session tabs: pausing only the main tab leaves the derived tabs' recorders capturing, and their panels
+      // keep showing "recording".
+      for (const tid of sessionTabIds()) {
+        chrome.tabs.sendMessage(tid, { type: msg.type }, () => void chrome.runtime.lastError);
+      }
       sendResponse({ recording: recordingTabId !== null, paused });
     })();
     return true;
@@ -763,7 +780,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (recordingTabId === null) { sendResponse({ ok: false, error: chrome.i18n.getMessage('notRecordingTab') }); return; }
         const pickId = ++pickSeq;
         pickState = { pickId, resolved: false, panelTabId: sender.tab?.id ?? recordingTabId };
-        for (const tid of [recordingTabId, ...recordingTabs.keys()]) {
+        for (const tid of sessionTabIds()) {
           chrome.tabs.sendMessage(tid, { type: 'pick-start', pickId }, () => void chrome.runtime.lastError);
         }
         sendResponse({ ok: true, pickId });
@@ -775,7 +792,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const result = msg.result ?? { canceled: true };
         // Broadcast wrap-up first (remaining frames exit pick mode and resume capture), then resolve the frame chain
         // (independent of per-frame pick state), finally forward to the panel
-        for (const tid of [recordingTabId, ...recordingTabs.keys()].filter((id) => id !== null)) {
+        for (const tid of sessionTabIds()) {
           chrome.tabs.sendMessage(tid, { type: 'pick-stop' }, () => void chrome.runtime.lastError);
         }
         if (!result.canceled && msg.token && sender.tab) {
@@ -789,7 +806,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       }
       // pick-cancel: panel timeout fallback (bg silent / user never clicks), settled as canceled
       pickState = null;
-      for (const tid of [recordingTabId, ...recordingTabs.keys()].filter((id) => id !== null)) {
+      for (const tid of sessionTabIds()) {
         chrome.tabs.sendMessage(tid, { type: 'pick-stop' }, () => void chrome.runtime.lastError);
       }
       sendResponse({ ok: true });
