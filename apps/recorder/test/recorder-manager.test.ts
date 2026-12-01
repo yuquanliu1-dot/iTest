@@ -417,6 +417,27 @@ describe('RecorderManager — dblclick 升级', () => {
     expect(captured[0]!.clickCount).toBe(2);
   });
 
+  it('真实浏览器的三击只产出一条（click(1) → click(2) → dblclick(2) → click(3)）', () => {
+    // Chrome's real triple-click sequence: dblclick fires after the second press, the third press arrives as
+    // click(detail=3) with no further dblclick. The step must stay pending through the whole sequence and end as
+    // ONE clickCount=3 step (emitting at the dblclick left the third press as a phantom second step).
+    const btn = makeEl('<button data-testid="row">行</button>');
+    dom.window.document.body.appendChild(btn);
+    vi.useFakeTimers();
+    withRecorder(() => {
+      firePress(btn, 1);
+      firePress(btn, 2);
+      fireDblClick(btn, 2);
+      firePress(btn, 3);
+      // Still pending right after the sequence: the flush window restarts from the last press.
+      expect(captured).toHaveLength(0);
+      vi.advanceTimersByTime(600);
+    });
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.type).toBe('click');
+    expect(captured[0]!.clickCount).toBe(3);
+  });
+
   it('浏览器未计入多击的两次独立单击产出两条', () => {
     // Past the browser's multi-click threshold the press count resets to 1, so these are two separate clicks.
     const btn = makeEl('<button data-testid="row">行</button>');

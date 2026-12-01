@@ -73,9 +73,8 @@ function isCaptchaInput(el: HTMLInputElement): boolean {
  * Browser-side recording coordinator:
  *  - click / input / change / mouseover / dblclick / scroll events are captured and produce multi-candidate locators.
  *  - change subtyping: checkbox → check (with target state), select → select (with selected value), file → upload (file name only).
- *  - click is emitted after a 500ms delay: a dblclick arriving within the window upgrades it to clickCount=2/3 (table-row double-click into details);
- *    the browser's own press count decides whether the second press belongs to the same click (MouseEvent.detail) — the first press of a
- *    double click is never settled by the second one, so a double click lands in the case as exactly one step.
+ *  - click is emitted after a 500ms delay: the browser's own press count (MouseEvent.detail) upgrades it in place to clickCount=2/3
+ *    and restarts the window, so a double click and a triple click each land in the case as exactly one step.
  *  - scroll is recorded with an event-stream debounce: after 350ms of stillness the scroll container's absolute position is emitted
  *    (window level anchors 'html'); net displacement <10px produces no step.
  *  - When an input event fires, a mouseover immediately after is skipped to avoid "type = hover" noise.
@@ -152,6 +151,8 @@ export class RecorderManager {
     timer: ReturnType<typeof setTimeout>;
     intentLocator?: ReturnType<typeof buildIntentLocator>;
     since: number;
+    /** 2=double 3=triple: upgraded in place while the multi-click sequence is still underway (MouseEvent.detail). */
+    clickCount?: 2 | 3;
   } | null = null;
   /** scroll step awaiting flush: scroll event-stream debounce; absolute position emitted after SCROLL_SETTLE_MS of stillness.
    *  startTop/startLeft are the start of this scroll sequence — micro-moves with net displacement below SCROLL_MIN_DELTA produce no step. */
@@ -269,13 +270,14 @@ export class RecorderManager {
 
   private flushPendingClick() {
     if (!this.pendingClick) return;
-    const { locs, timer, intentLocator } = this.pendingClick;
+    const { locs, timer, intentLocator, clickCount } = this.pendingClick;
     this.pendingClick = null;
     clearTimeout(timer);
     if (!this.canRecord()) return;
     this.handler?.({
       type: 'click',
       target: locs,
+      clickCount,
       url: location.href,
       timestamp: Date.now(),
       ...(intentLocator ? { intentLocator } : {}),
@@ -329,12 +331,32 @@ export class RecorderManager {
     this.flushPendingFill();
   }
 
-  /** Arms the pending click: emitted after CLICK_FLUSH_MS unless a dblclick arrives first and upgrades it. */
-  private armPendingClick(locs: Locator[], sig: string, intentLocator?: RecordedStep['intentLocator']) {
+  /** Arms the pending click: emitted after CLICK_FLUSH_MS unless the click gets upgraded into a multi-click first. */
+  private armPendingClick(
+    locs: Locator[],
+    sig: string,
+    intentLocator?: RecordedStep['intentLocator'],
+    clickCount?: 2 | 3,
+  ) {
     const timer = setTimeout(() => {
       if (this.pendingClick && this.pendingClick.timer === timer) this.flushPendingClick();
     }, RecorderManager.CLICK_FLUSH_MS);
-    this.pendingClick = { locs, sig, timer, intentLocator: intentLocator ?? undefined, since: Date.now() };
+    this.pendingClick = { locs, sig, timer, intentLocator: intentLocator ?? undefined, since: Date.now(), clickCount };
+  }
+
+  /** Upgrades the pending click to a double/triple click and restarts its flush window.
+   *  The window restarts from every press of the sequence, so the step is emitted only after the whole multi-click
+   *  has settled — a triple click arrives as click(1) → click(2) → dblclick(2) → click(3), and emitting at the
+   *  dblclick would leave the third press to be recorded as a second, phantom single-click step. */
+  private upgradePendingClick(clickCount: 2 | 3) {
+    const p = this.pendingClick;
+    if (!p) return;
+    p.clickCount = Math.max(p.clickCount ?? 1, clickCount) as 2 | 3;
+    clearTimeout(p.timer);
+    const timer = setTimeout(() => {
+      if (this.pendingClick && this.pendingClick.timer === timer) this.flushPendingClick();
+    }, RecorderManager.CLICK_FLUSH_MS);
+    p.timer = timer;
   }
 
   private flushPendingFill() {
@@ -417,14 +439,17 @@ export class RecorderManager {
       // event follows right after (Chrome: click(detail=1) → click(detail=2) → dblclick(detail=2)).
       const pressCount = (e as MouseEvent).detail ?? 1;
       if (pressCount >= 2) {
-        // Second press of a double/triple click: the first press's pending click must NOT be settled here — settling it
-        // emits the first press as its own step and the dblclick then emits a second one, so a double click lands in the
-        // case as two steps. Keep it pending and let the dblclick upgrade it into one step.
+        // A later press of the same multi-click sequence (Chrome: click(1) → click(2) → dblclick(2) → click(3)):
+        // never settle the first press here — that emits it as its own step and the dblclick lands as a second one.
+        // Upgrade the pending click instead and restart its window, so a triple click stays ONE step at clickCount=3.
         this.flushAllTransient(sig);
-        if (!this.pendingClick) {
+        if (this.pendingClick && this.pendingClick.sig === sig) {
+          this.upgradePendingClick(pressCount >= 3 ? 3 : 2);
+        } else if (pressCount === 2) {
           // The first press's pending is gone (settled by an intervening action): arm one so the dblclick can upgrade it,
-          // and so the timer still rescues it if the dblclick never arrives.
-          this.armPendingClick(locs, sig, buildIntentLocator(target));
+          // and so the timer still rescues it if the dblclick never arrives. detail>=3 without a pending is the tail of
+          // a sequence already settled — arming it would add a phantom single click.
+          this.armPendingClick(locs, sig, buildIntentLocator(target), 2);
         }
         this.lastClick = { signature: sig, at: now };
         return;
@@ -451,28 +476,23 @@ export class RecorderManager {
       this.cancelPendingHover();
       const target = e.target as Element;
       if (!target) return;
-      // Normal case: the first press of the double click is still pending (the second press does not settle it, see
-      // onClick) — take it and upgrade to double-click.
-      const taken = this.pendingClick;
-      this.pendingClick = null;
-      if (taken) clearTimeout(taken.timer);
       // Remaining pendings (fill/scroll) settle in order first: fill → double-click.
       this.flushPendingFill();
       this.flushPendingScroll();
       this.lastClick = null;
       const detail = (e as MouseEvent).detail ?? 2;
       const clickCount: 2 | 3 = detail >= 3 ? 3 : 2;
+      // Normal case: the first press is still pending (onClick keeps it for detail>=2). Upgrade it in place and let the
+      // flush window settle the whole sequence — a triple click is followed by click(detail=3), which upgrades it again.
+      // Emitting right here would leave that third press behind as a second, phantom single-click step.
+      if (this.pendingClick) {
+        this.upgradePendingClick(clickCount);
+        return;
+      }
       // Fallback for pendingClick having been flushed early: regenerate candidates from the dblclick's own target.
-      const locs = taken ? taken.locs : generateLocators(target);
-      const intentLocator = taken ? taken.intentLocator : buildIntentLocator(target);
-      this.handler?.({
-        type: 'click',
-        target: locs,
-        clickCount,
-        url: location.href,
-        timestamp: Date.now(),
-        ...(intentLocator ? { intentLocator } : {}),
-      });
+      const locs = generateLocators(target);
+      const sig = locs.map((l) => `${l.strategy}:${l.value}`).join('|');
+      this.armPendingClick(locs, sig, buildIntentLocator(target), clickCount);
     };
     // scroll events don't bubble; a capture listener on document intercepts scrolling of any element/document.
     // Event-stream debounce: while scrolling, keep resetting the timer and updating the final position; after
