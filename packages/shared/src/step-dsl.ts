@@ -176,6 +176,12 @@ export const SwitchTabAction = z.object({
   kind: z.literal('switchTab'),
   tabRef: z.string().min(1).max(64),
 });
+/** 2026-12-01: closeTab step — the recorder emits it when a session tab is closed; replay closes that tab's page
+ *  and points the executor back at a live page. */
+export const CloseTabAction = z.object({
+  kind: z.literal('closeTab'),
+  tabRef: z.string().min(1).max(64),
+});
 /** Smart task: a natural-language step driven by multi-turn LLM execution at replay (not precompiled; decisions made from screenshots at runtime).
  * Fits scenarios that resist solidifying into DSL, such as CAPTCHA recognition and dynamic/unstable page interactions. */
 export const AiTaskAction = z.object({
@@ -399,6 +405,7 @@ export type StepAction =
   | z.infer<typeof PressAction>
   | z.infer<typeof UploadAction>
   | z.infer<typeof SwitchTabAction>
+  | z.infer<typeof CloseTabAction>
   | z.infer<typeof AiTaskAction>
   | z.infer<typeof AssertJsonAction>
   | z.infer<typeof ExtractAction>
@@ -432,6 +439,7 @@ export const StepAction: z.ZodType<StepAction> = z.discriminatedUnion('kind', [
   PressAction,
   UploadAction,
   SwitchTabAction,
+  CloseTabAction,
   AiTaskAction,
   AssertJsonAction,
   ExtractAction,

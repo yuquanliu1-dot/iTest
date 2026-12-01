@@ -159,6 +159,16 @@ describe('step-dsl — phase2 new kinds', () => {
     expect(r.success).toBe(true);
   });
 
+  it('accepts closeTab action', () => {
+    const r = StepAction.safeParse({
+      kind: 'closeTab',
+      tabRef: 'session-abc|tab#1',
+    });
+    expect(r.success).toBe(true);
+    // tabRef is required: without it replay has no tab to close
+    expect(StepAction.safeParse({ kind: 'closeTab' }).success).toBe(false);
+  });
+
   it('accepts upload action with required fileId', () => {
     const ok = StepAction.safeParse({
       kind: 'upload',
