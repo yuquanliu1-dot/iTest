@@ -43,7 +43,10 @@ AI-first 测试管理平台：用一句话管理用例、环境与计划。基�
 - **数据驱动测试**：数据集（`/p/:projectId/datasets`）与用例参数绑定，一行数据一条场景
 - **用例随版本自愈**：实测即验收：步骤在生成时即被真实执行证明；页面结构变化时 `step_locator_cache` 自愈重编
 - **覆盖设计内建**：需求进来先做覆盖设计（功能/异常/边界/安全/UIUX 逐维度表态，`reqDesign.ts` + `packages/shared/coverage.ts`），不臆造预期值
-- **PC 与移动端全覆盖**：Web 走 playwright-core，iOS/Android 走 agent-device SDK，同一套平台管理
+- **目标全部收进环境**：一个环境可容纳任意数量的 web / 数据库 / SSH / 移动端 / 桌面端对象，每类至多勾选一个默认；用例按名字（web）或 label（移动端/桌面端/数据库/SSH）绑定目标，执行时在用例绑定的环境里解析——N 个前端、N 个后端、N 台桌面机、N 台设备共存，不需要拆项目
+- **探索式测试会话**：给 Agent 一份章程 + 一个视角即可开测；单视角或并行视角矩阵（通用测试员 / 新手 / 高级用户 / 无障碍 / 安全）在真实浏览器里自由探索，发现（findings）带证据截图入账本，确认后可直接升格为草稿用例
+- **跨服务、跨用例取数**：步骤可捕获运行时值（`saveAs` / `{{var}}`），同一计划执行中后续用例可直接读取；每个命名 web 服务自动注入 `{{web_<name>}}` origin 变量，一条用例即可驱动多个服务，无需硬编码主机
+- **Web / 桌面端 / 移动端全覆盖**：Web 走 playwright-core，Electron 桌面应用经带令牌的 CDP 中继，iOS/Android 走 agent-device SDK，同一套平台管理
 
 ## 架构
 
@@ -52,8 +55,8 @@ Turborepo monorepo：
 - `apps/api`：Node 22 + Express 5 + Drizzle + PostgreSQL + Redis（执行队列 worker + 计划调度器）
 - `apps/web`：React 19 + Vite + Tailwind v4 + assistant-ui（端口 5173）
 - `apps/recorder`：Chrome Manifest V3 扩展（Web 用例录制）
-- `apps/api/src/pi`：空间助手后端 —— pi AgentSession、空间工具集（暂存/验证/固化/技能/MCP）、SSE 事件流
-- `apps/api/src/execute`：执行引擎 —— playwright-core（Web）/ agent-device SDK（移动端）、AI 兜底降级、失败归因
+- `apps/api/src/pi`：空间助手后端 —— pi AgentSession、空间工具集（暂存/验证/固化/技能/MCP）、SSE 事件流；探索运行器与视角矩阵（`apps/api/src/pi/exploration`）
+- `apps/api/src/execute`：执行引擎 —— playwright-core（Web）/ 桌面中继 CDP（Electron）/ agent-device SDK（移动端）/ SSH `runCommand`、AI 兜底降级、失败归因
 - `packages/shared`：步骤 DSL + Zod schema + 回放工具
 - `packages/ui`：设计令牌（`tokens.css`）+ 工具类
 
@@ -88,10 +91,35 @@ pnpm dev   # docker compose 起 PG/Redis → drizzle migrate → turbo 并行起
 4. 传统路径：用例详情「录制补充」（Chrome 扩展）、「AI 补充步骤」、「执行」；步骤可编辑、复制粘贴、撤销、失败重编
 5. `/p/.../plans` 计划编排（关联用例 + 环境 + 定时调度）→ 执行历史含逐步截图与失败归因
 
+## 环境与目标
+
+环境（项目 → 环境）是所有渠道目标的唯一配置处；同一类型可有多个对象共存，每个对象带 label，每类至多一个勾选「默认」：
+
+| 渠道 | 对象 payload | 用例绑定（引用键） |
+|---|---|---|
+| Web | scheme / host / port + 可选 `name`、账号密码 / loginUrl | `webServiceRef` = 对象 `name`；空 = 环境默认 |
+| 数据库 | 连接配置 | `sql` 步骤 `dbRef`；空 = 默认 db 对象 |
+| SSH | host / port / user + 密码或私钥 | `runCommand` 步骤 `sshRef` |
+| 桌面端（Electron） | host / port + token | `desktopServiceRef` = 对象 label |
+| 移动端（iOS / Android） | os / deviceRef + 可选远程端点与 token | `mobileServiceRef` = 对象 label（外加 `appRef.bundleId`） |
+
+- 例：2 个前端 + 2 个后端 = 4 个 web 对象；5 台桌面机、3 台手机不过是同一环境里的更多行。设备只能经由用例绑定的环境访问——label 是引用键，具体机器/udid 存在对象 payload 里。
+- 执行时的环境解析链：计划组环境 → 用例默认环境 → 版本环境 → 项目默认环境。
+- 未指定设备 ref 时使用环境里勾选的默认对象；默认对象不完整时直接报错，不会静默换一台机器。
+- `httpRequest` 步骤没有按步的 web 引用：写绝对 URL，或用任意命名 web 服务自动注入的 `{{web_<name>}}` origin 变量。
+
+## 探索式测试
+
+`/p/.../explorations` 用一份**章程**加一个或多个**视角**开启会话（`packages/shared/exploration.ts`：通用测试员、新手、高级用户、无障碍、安全）。选 ≥2 个视角即对同一章程启动并行视角矩阵，归入同一矩阵 id。
+
+- Agent 自行浏览、探测与判定；发现（findings）带证据截图入账本并做「开发问题 vs 缺陷」归因，确认项可直接升格为草稿用例。
+- 轮次预算与墙钟可配（软预算：超限优雅收尾，已发现内容全部保留）；会话过程实时落库，可在线观看。
+- 可选的代码范围会把运行器指向一个仓库检出，供只读参考。
+
 ## 空间助手（pi）
 
 - **作用域**：线程按版本空间隔离（`workspacePath ≡ versionId`），左栏 ThreadList 支持切换/改名/删除/收缩。
-- **工具集**（`apps/api/src/pi/space/tools/`）：inspect_page / announce_plan / manage_cases / manage_scenarios / manage_environments / manage_plans / http_probe / sql_probe / collect_case_steps / manage_skill / manage_mcp / query_history 等；另有 repo 沙箱工具 `repo_ls` / `repo_read` / `repo_grep` / `static_locator` / `repo_run`（`apps/api/src/repo.ts`）。
+- **工具集**（`apps/api/src/pi/space/tools/`）：inspect_page / announce_plan / manage_cases / manage_scenarios / manage_environments / manage_plans / http_probe / sql_probe / collect_case_steps / manage_skill / manage_mcp / query_history 等；另有桌面实测通道 `attach_desktop` 与 repo 沙箱工具 `repo_ls` / `repo_read` / `repo_grep` / `static_locator` / `repo_run`（`apps/api/src/repo.ts`）。
 - **技能（skills）**：内容存磁盘目录树（容器 `skills/` 卷，DB 只留元数据），支持导入/编辑/脚本执行；发布前跑 `export-skills-to-disk.mjs` 导出。
 - **推荐追问**：每轮回答落定后按线程转写生成 3 条追问建议。
 - **图片附件**：composer 截图直接进对话（模型 `input` 须声明 `image`，网关别名模型漏声明会静默剥图）。
@@ -121,11 +149,20 @@ chromium 二进制 **不会** 随 `pnpm install` 下载，需要本机已存在�
 
 支持 **iOS Simulator** 与 **Android Emulator**，基于 [agent-device](https://github.com/callstack/agent-device) SDK（`apps/api/src/execute/mobileEngine.ts`）。
 
-- 设备目标：项目下 `/p/:projectId/device-targets`，按 mobileOs 区分，带 deviceRef 与 appBundleId 兜底。
+- 移动端/桌面端设备对象都放在测试环境里（项目 → 环境）；用例按 label 绑定（`mobileServiceRef` / `desktopServiceRef`），执行时在绑定的环境里解析。
 - 用例 `platform='mobile'` 后执行自动路由 MobileEngine；报告 header 显示设备 pill。
-- 设备目标可指向**远程设备机**（另一台机器上的 agent-device proxy）——见 [docs/remote-device-machine.md](docs/remote-device-machine.md)；或保持本地模式，由 api 主机直接驱动模拟器——见 [docs/local-mobile-emulator.md](docs/local-mobile-emulator.md)。
+- 移动端设备对象可指向**远程设备机**（另一台机器上的 agent-device proxy）——见 [docs/remote-device-machine.md](docs/remote-device-machine.md)；或保持本地模式，由 api 主机直接驱动模拟器——见 [docs/local-mobile-emulator.md](docs/local-mobile-emulator.md)。
 - 手动验证：`node apps/api/probe-mobile.mjs`（`DRY_RUN=1` 仅打印请求序列）。
 - 边界：暂不支持真机 / 云设备 / 屏幕录制。
+
+## 桌面端测试（Electron）
+
+通过一个小中继驱动另一台机器上已在运行的 Electron 应用：
+
+- 在桌面机上把中继跑在应用旁边（`infra/desktop-node/relay.mjs`；同一份文件也由 web 应用在 `/relay.mjs` 提供，字节一致性有测试锁定），配置应用的 CDP 端口、中继端口与 bearer token。
+- 在环境里添加**桌面端对象**（host / port / token）。用例 `platform='desktop'` 后按 label 绑定，经 CDP 直接附着应用已打开的窗口回放（`apps/api/src/execute/desktopEngine.ts`）；登录准备、storageState、窗口策略都是 Web 专属语义。
+- 助手可在对话中把实测通道附着到桌面端对象（`attach_desktop`），随后照常使用 inspect / observe 工具操作应用窗口。
+- 边界：Electron CDP 没有浏览器上下文管理（以 `noDefaults` 连接）；窗口最小化或隐藏会停止合成，截图需要窗口可见；只选取并驱动一个应用窗口。
 
 ## 测试与质量
 

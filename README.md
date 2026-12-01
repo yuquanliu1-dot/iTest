@@ -43,7 +43,10 @@ Regression automation usually gets stuck at three barriers. iTest has an enginee
 - **Data-driven testing**: datasets (`/p/:projectId/datasets`) bind to case parameters, one row of data per scenario
 - **Self-healing cases**: Test-as-acceptance: steps carry real execution proof at generation time; when page structure shifts, `step_locator_cache` self-heals and recompiles
 - **Coverage design built in**: incoming requirements go through a coverage design first (functionality / exception / boundary / security / UIUX — every dimension takes a stance, per `reqDesign.ts` + `packages/shared/coverage.ts`), so expected values are never invented
-- **PC and mobile coverage**: Web runs on playwright-core, iOS/Android on the agent-device SDK, all managed from one platform
+- **Every target lives in the environment**: one environment holds any number of web / database / SSH / mobile / desktop objects, each type optionally flagging one as default; a case binds its target by name (web) or label (mobile / desktop / db / ssh) and resolves it against the case's environment at execution time — N frontends, N backends, N desktops and N devices coexist without extra projects
+- **Exploratory testing sessions**: hand the agent a charter and a persona; it explores in a real browser — one persona, or a parallel persona matrix (QA generalist / novice / power user / accessibility / security) — records findings with evidence screenshots into a ledger, and confirmed findings promote into draft cases
+- **Cross-service and cross-case data**: steps capture runtime values (`saveAs` / `{{var}}`) that later cases in the same plan run read back; every named web service auto-injects a `{{web_<name>}}` origin variable, so one case can drive several services without hardcoded hosts
+- **Web / desktop / mobile coverage**: Web runs on playwright-core, Electron desktop apps over a token-authed CDP relay, iOS/Android on the agent-device SDK — all managed from one platform
 
 ## Architecture
 
@@ -52,8 +55,8 @@ Turborepo monorepo:
 - `apps/api`: Node 22 + Express 5 + Drizzle + PostgreSQL + Redis (execution queue worker + plan scheduler)
 - `apps/web`: React 19 + Vite + Tailwind v4 + assistant-ui (port 5173)
 - `apps/recorder`: Chrome Manifest V3 extension (recording Web cases)
-- `apps/api/src/pi`: space assistant backend — pi AgentSession, space tool set (staging / verification / solidification / skills / MCP), SSE event stream
-- `apps/api/src/execute`: execution engine — playwright-core (Web) / agent-device SDK (mobile), AI fallback downgrade, failure attribution
+- `apps/api/src/pi`: space assistant backend — pi AgentSession, space tool set (staging / verification / solidification / skills / MCP), SSE event stream; exploration runner and persona matrix (`apps/api/src/pi/exploration`)
+- `apps/api/src/execute`: execution engines — playwright-core (Web) / desktop relay over CDP (Electron) / agent-device SDK (mobile) / SSH `runCommand`, AI fallback downgrade, failure attribution
 - `packages/shared`: step DSL + Zod schema + replay utilities
 - `packages/ui`: design tokens (`tokens.css`) + utility classes
 
@@ -88,10 +91,35 @@ Four steps to run a regression: **ingest requirement → generate cases → exec
 4. Traditional path: case detail → "Record supplement" (Chrome extension), "AI supplement steps", "Execute"; steps can be edited, copy-pasted, undone, and recompiled on failure
 5. `/p/.../plans` — plan orchestration (link cases + environment + scheduled runs) → execution history includes per-step screenshots and failure attribution
 
+## Environments and targets
+
+An environment (project → Environments) is the single place every channel target is configured; multiple objects of one type coexist in it, each with a label and at most one flagged default:
+
+| Channel | Object payload | Case binding (the reference key) |
+|---|---|---|
+| Web | scheme / host / port + optional `name`, user/password/loginUrl | `webServiceRef` = object `name`; empty = the environment default |
+| Database | connection settings | `sql` steps `dbRef`; empty = the default db object |
+| SSH | host / port / user + password or private key | `runCommand` steps `sshRef` |
+| Desktop (Electron) | host / port + token | `desktopServiceRef` = object label |
+| Mobile (iOS / Android) | os / deviceRef + optional remote endpoint and token | `mobileServiceRef` = object label (plus `appRef.bundleId`) |
+
+- Example: 2 frontends + 2 backends = 4 web objects; 5 desktops and 3 phones are just more rows in the same environment. Devices are only reachable through a case's environment — the label is the reference key, the concrete machine/udid lives in the object payload.
+- The environment used at execution resolves through: plan group environment → case default environment → version environment → project default environment.
+- An unset device ref uses the environment's flagged default; if that default is incomplete the run fails explicitly rather than silently picking another machine.
+- `httpRequest` steps carry no per-step web ref: write an absolute URL, or use the auto-injected `{{web_<name>}}` origin variable of any named web service.
+
+## Exploratory testing
+
+`/p/.../explorations` starts a session from a **charter** plus one or more **personas** (`packages/shared/exploration.ts`: QA generalist, novice, power user, accessibility, security). Picking ≥2 personas launches a parallel persona matrix over the same charter, grouped under one matrix id.
+
+- The agent browses, probes and judges on its own; findings land in a ledger with evidence screenshots and a dev-vs-defect attribution, and confirmed findings promote into draft cases.
+- Turn budget and wall clock are configurable (soft budget: exceeding it winds down gracefully and keeps everything discovered); the session trail is persisted as it happens and watchable live.
+- The optional code scope points the runner at a repository checkout for read-only grounding.
+
 ## Space assistant (pi)
 
 - **Scope**: threads are isolated per version space (`workspacePath ≡ versionId`); the left rail ThreadList supports switch / rename / delete / collapse.
-- **Tool set** (`apps/api/src/pi/space/tools/`): inspect_page / announce_plan / manage_cases / manage_scenarios / manage_environments / manage_plans / http_probe / sql_probe / collect_case_steps / manage_skill / manage_mcp / query_history, etc.; plus repo sandbox tools `repo_ls` / `repo_read` / `repo_grep` / `static_locator` / `repo_run` (`apps/api/src/repo.ts`).
+- **Tool set** (`apps/api/src/pi/space/tools/`): inspect_page / announce_plan / manage_cases / manage_scenarios / manage_environments / manage_plans / http_probe / sql_probe / collect_case_steps / manage_skill / manage_mcp / query_history, etc.; plus the desktop live-testing channel `attach_desktop` and repo sandbox tools `repo_ls` / `repo_read` / `repo_grep` / `static_locator` / `repo_run` (`apps/api/src/repo.ts`).
 - **Skills**: content lives in an on-disk directory tree (container `skills/` volume; the DB keeps metadata only), with import / edit / script execution; `export-skills-to-disk.mjs` exports before publishing.
 - **Suggested follow-ups**: after each answer settles, 3 follow-up suggestions are generated by transcribing the thread.
 - **Image attachments**: composer screenshots go straight into the conversation (the model's `input` must declare `image`; a gateway alias model that omits the declaration silently strips images).
@@ -126,6 +154,15 @@ Supports **iOS Simulator** and **Android Emulator**, based on the [agent-device]
 - A mobile device object can point at a **remote device machine** (an agent-device proxy on another host) — see [docs/remote-device-machine.md](docs/remote-device-machine.md); or stay in local mode and drive an emulator on the api host — see [docs/local-mobile-emulator.md](docs/local-mobile-emulator.md).
 - Manual check: `node apps/api/probe-mobile.mjs` (`DRY_RUN=1` only prints the request sequence).
 - Boundaries: no real devices / cloud devices / screen recording.
+
+## Desktop testing (Electron)
+
+Drives an already-running Electron app on another machine through a small relay:
+
+- On the desktop machine, run the relay next to the app (`infra/desktop-node/relay.mjs`; the same copy is served by the web app at `/relay.mjs`, byte-parity pinned by tests) with the app's CDP port, a relay port and a bearer token.
+- In the environment, add a **desktop object** (`host` / `port` / token). A case with `platform='desktop'` binds one by label and replays in the app's existing window over CDP (`apps/api/src/execute/desktopEngine.ts`); login preparation, storage state and window strategy are web-only semantics.
+- The assistant can attach its live-testing channel to a desktop object mid-conversation (`attach_desktop`), then keep using the normal inspect / observe tools on the app window.
+- Boundaries: Electron CDP has no browser-context management (connected with `noDefaults`); a minimized or hidden window stops compositing, so screenshots require the window to be visible; one app window is picked and driven.
 
 ## Testing and quality
 
