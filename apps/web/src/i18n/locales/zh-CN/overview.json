@@ -93,6 +93,7 @@
   "recordingKindSelect": "选择",
   "recordingKindUpload": "上传",
   "recordingKindSwitchTab": "切换标签",
+  "recordingKindCloseTab": "关闭标签",
   "recordingKindAiTask": "AI 任务",
   "recordingKindAssertJson": "断言JSON",
   "recordingKindExtract": "提取变量",

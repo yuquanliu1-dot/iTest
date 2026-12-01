@@ -62,6 +62,7 @@ export const STEP_KIND_LABELS: Record<string, string> = {
   extract: 'cases:stepKind.extract',
   aiTask: 'cases:stepKind.aiTask',
   switchTab: 'cases:stepKind.switchTab',
+  closeTab: 'cases:stepKind.closeTab',
   screenshot: 'cases:stepKind.screenshot',
   observeLog: 'cases:stepKind.observeLog',
   runCommand: 'cases:stepKind.runCommand',

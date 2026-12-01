@@ -51,6 +51,11 @@ describe('validateStepEdit', () => {
     expect(r.errors['action.tabRef']).toBeTruthy();
   });
 
+  it('closeTab 缺 tabRef', () => {
+    const r = validateStepEdit({ action: { kind: 'closeTab', tabRef: '' } });
+    expect(r.errors['action.tabRef']).toBeTruthy();
+  });
+
   it('组合值总长超 1024 被 zod refine 拦截', () => {
     const fragments = Array.from({ length: 15 }, () => ({ mode: 'randomString', length: 100 }));
     const r = validateStepEdit({ action: { kind: 'fill', locator: click.locator, value: { mode: 'composite', fragments } } });

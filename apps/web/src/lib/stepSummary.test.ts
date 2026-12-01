@@ -85,6 +85,7 @@ describe('stepSummary', () => {
     expect(stepSummary({ compiled: [{ kind: 'screenshot', name: 'shot1' }] }, t)).toBe('截图 shot1');
     expect(stepSummary({ compiled: [{ kind: 'upload', locator: loc(), fileId: 'u-1' }] }, t)).toBe('上传文件');
     expect(stepSummary({ compiled: [{ kind: 'switchTab', tabRef: 't1' }] }, t)).toBe('切换标签页 t1');
+    expect(stepSummary({ compiled: [{ kind: 'closeTab', tabRef: 't1' }] }, t)).toBe('关闭标签页 t1');
     expect(stepSummary({ compiled: [{ kind: 'assertJson', locator: loc(), equals: { a: 1 } }] }, t)).toBe('断言 JSON');
   });
 

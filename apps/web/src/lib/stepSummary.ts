@@ -143,6 +143,8 @@ function actionSummary(a: KnownAction, t: TFunction): string {
       return t('cases:stepSummary.act.upload');
     case 'switchTab':
       return t('cases:stepSummary.act.switchTab', { tab: clip(str(a.tabRef), 20) });
+    case 'closeTab':
+      return t('cases:stepSummary.act.closeTab', { tab: clip(str(a.tabRef), 20) });
     case 'extract':
       return t('cases:stepSummary.act.extract', { name: `{{${clip(str(a.varName), 30)}}}` });
     case 'aiTask':

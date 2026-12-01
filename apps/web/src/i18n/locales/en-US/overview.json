@@ -100,6 +100,7 @@
   "recordingKindSelect": "Select",
   "recordingKindUpload": "Upload",
   "recordingKindSwitchTab": "Switch tab",
+  "recordingKindCloseTab": "Close tab",
   "recordingKindAiTask": "AI task",
   "recordingKindAssertJson": "Assert JSON",
   "recordingKindExtract": "Extract variable",

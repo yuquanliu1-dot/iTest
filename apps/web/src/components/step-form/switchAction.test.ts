@@ -49,9 +49,10 @@ describe('switchAction', () => {
     expect((out.action as Record<string, unknown>).locator).toEqual(loc);
   });
 
-  it('click → aiTask / switchTab / screenshot 无 locator', () => {
+  it('click → aiTask / switchTab / closeTab / screenshot 无 locator', () => {
     expect(switchAction(clipOf({ kind: 'click', locator: loc }), 'aiTask').action).toEqual({ kind: 'aiTask', instruction: '' });
     expect(switchAction(clipOf({ kind: 'click', locator: loc }), 'switchTab').action).toEqual({ kind: 'switchTab', tabRef: '' });
+    expect(switchAction(clipOf({ kind: 'click', locator: loc }), 'closeTab').action).toEqual({ kind: 'closeTab', tabRef: '' });
     expect(switchAction(clipOf({ kind: 'click', locator: loc }), 'screenshot').action).toEqual({ kind: 'screenshot', name: '' });
   });
 

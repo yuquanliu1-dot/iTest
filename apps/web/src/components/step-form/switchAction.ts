@@ -3,7 +3,7 @@ import type { StepClip } from '../../stores/stepClipboard';
 export const STEP_KINDS = [
   'navigate', 'click', 'press', 'fill', 'select', 'check', 'hover', 'waitFor',
   'assertVisible', 'assertText', 'assertJson', 'extract', 'upload',
-  'switchTab', 'screenshot', 'aiTask', 'observeLog', 'runCommand', 'httpRequest', 'sendSyslog', 'sql',
+  'switchTab', 'closeTab', 'screenshot', 'aiTask', 'observeLog', 'runCommand', 'httpRequest', 'sendSyslog', 'sql',
   'scroll',
   'tap', 'swipe', 'setAppearance', 'setNetwork', 'setLocation',
   'appOpen', 'appBack', 'appRestart', 'home',
@@ -85,6 +85,9 @@ export function switchAction(clip: StepClip, to: StepKind): StepClip {
       break;
     case 'switchTab':
       action = { kind: 'switchTab', tabRef: '' };
+      break;
+    case 'closeTab':
+      action = { kind: 'closeTab', tabRef: '' };
       break;
     case 'screenshot':
       action = { kind: 'screenshot', name: '' };

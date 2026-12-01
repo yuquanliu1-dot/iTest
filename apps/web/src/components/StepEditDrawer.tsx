@@ -375,7 +375,7 @@ function DrawerForm({ clip, kind, delayMs, onDelayMs, availableVars, datasetVars
     }
     // press requires a key (zod); fallback to Enter when missing/lost (the recorder only produces Enter presses)
     if (kind === 'press') next.key = typeof next.key === 'string' && next.key.trim() ? next.key : 'Enter';
-    if (kind === 'switchTab') next.tabRef = tabRef;
+    if (kind === 'switchTab' || kind === 'closeTab') next.tabRef = tabRef;
     if (kind === 'screenshot') next.name = shotName;
     if (kind === 'observeLog') {
       if (observeSyslogRef.trim()) next.syslogRef = observeSyslogRef.trim();
@@ -969,7 +969,7 @@ function DrawerForm({ clip, kind, delayMs, onDelayMs, availableVars, datasetVars
           </div>
         )}
 
-        {kind === 'switchTab' && (
+        {(kind === 'switchTab' || kind === 'closeTab') && (
           <label className="flex flex-col gap-1 text-[11px]" style={{ color: 'var(--muted-foreground)' }}>
             <span>{t('cases:tabRefLabel')}</span>
             <input

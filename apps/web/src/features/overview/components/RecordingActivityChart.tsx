@@ -19,6 +19,7 @@ const KIND_I18N: Record<string, string> = {
   select: 'recordingKindSelect',
   upload: 'recordingKindUpload',
   switchTab: 'recordingKindSwitchTab',
+  closeTab: 'recordingKindCloseTab',
   aiTask: 'recordingKindAiTask',
   assertJson: 'recordingKindAssertJson',
   extract: 'recordingKindExtract',
