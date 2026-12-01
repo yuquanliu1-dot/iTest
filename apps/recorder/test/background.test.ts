@@ -249,6 +249,59 @@ describe('background — 录制会话与步骤投递', () => {
     expect(sock.payloads().map((p) => p.step.action.kind)).toEqual(['click']);
   });
 
+  it('录制选项由后台持有：改设置后新帧/新面板沿用同一份', async () => {
+    // A navigation destroys the panel and the recorder together, so the options live in the background: the new
+    // document's frame gets them in the announce reply, the re-injected panel gets them back through get-state.
+    const { state } = await load();
+    const startPromise = send(state, { type: 'start', session: SESSION });
+    await tick();
+    FakeWebSocket.instances[0]!.accept();
+    await tick();
+    await startPromise;
+
+    const setResp = await send(state, { type: 'set-options', options: { recordHover: true, fillFlushMs: 500 } });
+    expect(setResp.ok).toBe(true);
+
+    // The re-injected panel reads them back
+    const st = await send(state, { type: 'get-state' });
+    expect(st.options).toEqual({ recordHover: true, fillFlushMs: 500 });
+
+    // The new document's frame starts with them
+    const ann = await send(state, { type: 'frame-announce', token: 'tok-a', parentToken: null }, { tab: { id: 4242 } });
+    expect(ann.recording).toBe(true);
+    expect(ann.options).toEqual({ recordHover: true, fillFlushMs: 500 });
+
+    // Stopping the session clears them — the next session starts from the defaults
+    await send(state, { type: 'stop', from: 'panel' });
+    await tick(10);
+    const after = await send(state, { type: 'get-state' });
+    expect(after.options).toEqual({});
+  });
+
+  it('SW 被回收后录制选项一并恢复', async () => {
+    sessionStore.recordingSession = {
+      wsUrl: 'ws://sut/recorder',
+      sessionId: 'sid-9',
+      token: 'tok-9',
+      mode: 'fresh',
+      incognito: false,
+      webTabId: 77,
+      recordingTabId: 4242,
+      recordingTabs: [],
+      nextTabIndex: 1,
+      paused: false,
+      stepCount: 3,
+      options: { recordHover: true, fillFlushMs: 500 },
+      pending: [],
+    };
+    const { state } = await load();
+    // The restored session reconnects; the socket has to be accepted before the session state is served.
+    FakeWebSocket.instances[0]!.accept();
+    await tick();
+    const st = await send(state, { type: 'get-state' });
+    expect(st.options).toEqual({ recordHover: true, fillFlushMs: 500 });
+  });
+
   it('没有活动会话时明确回失败（不再假成功）', async () => {
     const { state } = await load();
     const resp = await send(state, { type: 'step', dsl: CLICK });

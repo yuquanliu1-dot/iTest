@@ -73,8 +73,9 @@ function isCaptchaInput(el: HTMLInputElement): boolean {
  * Browser-side recording coordinator:
  *  - click / input / change / mouseover / dblclick / scroll events are captured and produce multi-candidate locators.
  *  - change subtyping: checkbox → check (with target state), select → select (with selected value), file → upload (file name only).
- *  - click is emitted after a 250ms delay: a dblclick arriving within the window upgrades it to clickCount=2/3 (table-row double-click into details);
- *    repeated same-signature clicks within 200ms are deduped (a double-click's second press produces no separate step).
+ *  - click is emitted after a 500ms delay: a dblclick arriving within the window upgrades it to clickCount=2/3 (table-row double-click into details);
+ *    the browser's own press count decides whether the second press belongs to the same click (MouseEvent.detail) — the first press of a
+ *    double click is never settled by the second one, so a double click lands in the case as exactly one step.
  *  - scroll is recorded with an event-stream debounce: after 350ms of stillness the scroll container's absolute position is emitted
  *    (window level anchors 'html'); net displacement <10px produces no step.
  *  - When an input event fires, a mouseover immediately after is skipped to avoid "type = hover" noise.
@@ -119,10 +120,12 @@ export class RecorderManager {
   /** Password autofill fallback dedupe window: Chrome autofill / 1Password may fire change repeatedly across blur+focus cycles;
    *  the same locator produces only one fill per 1s to avoid duplicate steps. */
   private static SENSITIVE_CHANGE_DEDUP_MS = 1000;
-  /** click emit delay window: a dblclick within the window upgrades the pending single click to double. Must be slightly larger
-   *  than the interval between two clicks (browsers judge dblclick within ~500ms); 250ms is the same order as the fill merge
-   *  window and imperceptible in interaction. */
-  private static CLICK_FLUSH_MS = 250;
+  /** click emit delay window: a dblclick within the window upgrades the pending single click to double.
+   *  Must cover the browser's own multi-click threshold: Chrome counts the presses itself and reports detail=2 on the
+   *  second one (verified against Chrome: click(detail=1) → click(detail=2) → dblclick(detail=2)), and it counts a
+   *  press as a multi-click for ~500ms. A shorter window emits the first press on its own and the dblclick lands as a
+   *  second step, so a double click lands in the case as two steps. */
+  private static CLICK_FLUSH_MS = 500;
   /** scroll event-stream stillness window: reset continuously while scrolling; the final position is emitted only after still for this long. */
   private static SCROLL_SETTLE_MS = 350;
   /** scroll minimum net displacement (px): |Δtop|+|Δleft| from start to end below this counts as micro-move noise and produces no step. */
@@ -306,10 +309,14 @@ export class RecorderManager {
 
   /** Emits pending click / scroll sorted by each one's sequence start time (fill untouched — it has its own debounce
    *  semantics, managed separately by the input/change/blur entries). Used by high-frequency entries like input, so the
-   *  click→input / scroll→input step order isn't scrambled by pending windows. */
-  private flushInteractions() {
+   *  click→input / scroll→input step order isn't scrambled by pending windows.
+   *  `keepClickSig` keeps a pending click with that signature alive: the second press of a double click must not settle
+   *  the first press, otherwise the first press is emitted on its own and the dblclick lands as a second step. */
+  private flushInteractions(keepClickSig?: string) {
     const jobs: Array<{ since: number; run: () => void }> = [];
-    if (this.pendingClick) jobs.push({ since: this.pendingClick.since, run: () => this.flushPendingClick() });
+    if (this.pendingClick && this.pendingClick.sig !== keepClickSig) {
+      jobs.push({ since: this.pendingClick.since, run: () => this.flushPendingClick() });
+    }
     if (this.pendingScroll) jobs.push({ since: this.pendingScroll.since, run: () => this.flushPendingScroll() });
     jobs.sort((a, b) => a.since - b.since);
     for (const j of jobs) j.run();
@@ -317,9 +324,17 @@ export class RecorderManager {
 
   /** click + fill + scroll all settled (sorted by sequence start). Used by "input finalized" entries like
    *  change/keydown/blur and by explicit interaction entries other than dblclick. */
-  private flushAllTransient() {
-    this.flushInteractions();
+  private flushAllTransient(keepClickSig?: string) {
+    this.flushInteractions(keepClickSig);
     this.flushPendingFill();
+  }
+
+  /** Arms the pending click: emitted after CLICK_FLUSH_MS unless a dblclick arrives first and upgrades it. */
+  private armPendingClick(locs: Locator[], sig: string, intentLocator?: RecordedStep['intentLocator']) {
+    const timer = setTimeout(() => {
+      if (this.pendingClick && this.pendingClick.timer === timer) this.flushPendingClick();
+    }, RecorderManager.CLICK_FLUSH_MS);
+    this.pendingClick = { locs, sig, timer, intentLocator: intentLocator ?? undefined, since: Date.now() };
   }
 
   private flushPendingFill() {
@@ -393,35 +408,42 @@ export class RecorderManager {
       if (!this.canRecord()) return;
       if (isOnRecorderPanel(e)) return;
       this.cancelPendingHover();
-      // Clicking a button / elsewhere: flush the current input's accumulated fill, otherwise characters typed before the
-      // last pause are lost; pending click/scroll (rapid consecutive actions) also settle in order, preserving step timing.
-      this.flushAllTransient();
       const target = e.target as Element;
       if (!target) return;
       const locs = generateLocators(target);
       const sig = locs.map((l) => `${l.strategy}:${l.value}`).join('|');
       const now = Date.now();
+      // The browser counts the presses of a multi-click itself: the second press arrives with detail=2 and the dblclick
+      // event follows right after (Chrome: click(detail=1) → click(detail=2) → dblclick(detail=2)).
+      const pressCount = (e as MouseEvent).detail ?? 1;
+      if (pressCount >= 2) {
+        // Second press of a double/triple click: the first press's pending click must NOT be settled here — settling it
+        // emits the first press as its own step and the dblclick then emits a second one, so a double click lands in the
+        // case as two steps. Keep it pending and let the dblclick upgrade it into one step.
+        this.flushAllTransient(sig);
+        if (!this.pendingClick) {
+          // The first press's pending is gone (settled by an intervening action): arm one so the dblclick can upgrade it,
+          // and so the timer still rescues it if the dblclick never arrives.
+          this.armPendingClick(locs, sig, buildIntentLocator(target));
+        }
+        this.lastClick = { signature: sig, at: now };
+        return;
+      }
+      // A single click: settle the pending steps in order — clicking a button / elsewhere flushes the current input's
+      // accumulated fill (otherwise the characters typed before the last pause are lost), and a click on another target
+      // settles the previous click.
+      this.flushAllTransient();
       if (this.lastClick && this.lastClick.signature === sig && now - this.lastClick.at < RecorderManager.DEDUP_WINDOW_MS) {
         this.lastClick.at = now;
-        // The second press of a double/triple click: don't reset pendingClick (wait for dblclick to decide the upgrade;
-        // if dblclick is swallowed by the page and never arrives, the timer emits a single click when due — one more
-        // rescue than the old "compress into 1 click" behavior)
+        // Repeated press on the same target within the dedup window: no independent step (the browser counts these as one
+        // multi-click anyway).
         return;
       }
       this.lastClick = { signature: sig, at: now };
-      // A pending click on a different target settles first (two different targets clicked within 250ms each leave a step);
-      // the old same-target pending is NOT flushed — the dblclick upgrade depends on it (the second press beyond the 200ms
-      // dedupe window reaches here and overwrites the old pending, so when dblclick arrives it upgrades the latest press
-      // and the double-click always totals one step).
-      if (this.pendingClick && this.pendingClick.sig !== sig) this.flushPendingClick();
       // click is emitted after CLICK_FLUSH_MS delay: a dblclick within the window upgrades it to clickCount=2/3,
       // otherwise the timer emits a single click when due. Previously double-clicks were compressed into 1 click,
       // so scenarios like table-row double-click into details couldn't be recorded.
-      const intentLocator = buildIntentLocator(target);
-      const timer = setTimeout(() => {
-        if (this.pendingClick && this.pendingClick.timer === timer) this.flushPendingClick();
-      }, RecorderManager.CLICK_FLUSH_MS);
-      this.pendingClick = { locs, sig, timer, intentLocator: intentLocator ?? undefined, since: now };
+      this.armPendingClick(locs, sig, buildIntentLocator(target));
     };
     const onDblClick = (e: Event) => {
       if (!this.canRecord()) return;
@@ -429,8 +451,8 @@ export class RecorderManager {
       this.cancelPendingHover();
       const target = e.target as Element;
       if (!target) return;
-      // Normal case: a same-target click is always pending before a double-click (the second click goes through the
-      // dedupe return) — take it and upgrade to double-click.
+      // Normal case: the first press of the double click is still pending (the second press does not settle it, see
+      // onClick) — take it and upgrade to double-click.
       const taken = this.pendingClick;
       this.pendingClick = null;
       if (taken) clearTimeout(taken.timer);

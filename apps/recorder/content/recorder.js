@@ -70,6 +70,9 @@
     manager = new mod.RecorderManager();
     picker = new pickerMod.ElementPicker();
     currentTabRef = reply?.tabRef ?? 'tab#0';
+    // The announce reply carries the session's recording options (recordHover / fillFlushMs): a navigation destroys the
+    // panel and the recorder together, so the options live in the background and are re-applied to the new document.
+    panelOptions = reply?.options ?? {};
 
     window.addEventListener('message', (e) => {
       if (e.data?.source !== 'ita-web') return;

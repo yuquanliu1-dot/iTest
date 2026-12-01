@@ -357,14 +357,18 @@ describe('RecorderManager — dblclick 升级', () => {
   const fireDblClick = (target: Element, detail = 2) => {
     target.dispatchEvent(new dom.window.MouseEvent('dblclick', { bubbles: true, detail }));
   };
+  /** A press carrying the browser's own press count: Chrome reports 1 for the first press, 2 for the second one. */
+  const firePress = (target: Element, detail: number) => {
+    target.dispatchEvent(new dom.window.MouseEvent('click', { bubbles: true, detail }));
+  };
 
-  it('单击单独发生：250ms 窗口到点按单击发射（无 clickCount）', () => {
+  it('单击单独发生：点击窗口到点按单击发射（无 clickCount）', () => {
     const btn = makeEl('<button data-testid="row">行</button>');
     dom.window.document.body.appendChild(btn);
     vi.useFakeTimers();
     withRecorder(() => {
       fire(btn, 'click');
-      vi.advanceTimersByTime(300);
+      vi.advanceTimersByTime(600);
     });
     expect(captured).toHaveLength(1);
     expect(captured[0]!.type).toBe('click');
@@ -396,7 +400,40 @@ describe('RecorderManager — dblclick 升级', () => {
     expect(captured[0]!.clickCount).toBe(3);
   });
 
-  it('去重窗内的第二次 click 不产独立步骤（双击只出一条）', () => {
+  it('真实浏览器的双击只产出一条（click(1) → click(2) → dblclick(2)）', () => {
+    // Chrome's real double-click sequence (verified against Chrome): click(detail=1) → click(detail=2) → dblclick(detail=2).
+    // The second press must not settle the first press's pending click — settling it emits the first press on its own and
+    // the dblclick lands as a second step, so a double click ended up in the case as two steps.
+    const btn = makeEl('<button data-testid="row">行</button>');
+    dom.window.document.body.appendChild(btn);
+    vi.useFakeTimers();
+    withRecorder(() => {
+      firePress(btn, 1);
+      firePress(btn, 2);
+      fireDblClick(btn, 2);
+    });
+    expect(captured).toHaveLength(1);
+    expect(captured[0]!.type).toBe('click');
+    expect(captured[0]!.clickCount).toBe(2);
+  });
+
+  it('浏览器未计入多击的两次独立单击产出两条', () => {
+    // Past the browser's multi-click threshold the press count resets to 1, so these are two separate clicks.
+    const btn = makeEl('<button data-testid="row">行</button>');
+    dom.window.document.body.appendChild(btn);
+    vi.useFakeTimers();
+    withRecorder(() => {
+      firePress(btn, 1);
+      vi.advanceTimersByTime(600);
+      firePress(btn, 1);
+      vi.advanceTimersByTime(600);
+    });
+    expect(captured).toHaveLength(2);
+    expect(captured[0]!.clickCount).toBeUndefined();
+    expect(captured[1]!.clickCount).toBeUndefined();
+  });
+
+  it('去重窗内的第二次 click 不产独立步骤', () => {
     const btn = makeEl('<button data-testid="row">行</button>');
     dom.window.document.body.appendChild(btn);
     vi.useFakeTimers();
@@ -418,7 +455,7 @@ describe('RecorderManager — dblclick 升级', () => {
     withRecorder(() => {
       fire(btn, 'click');
       // Do not dispatch dblclick — simulate it being intercepted
-      vi.advanceTimersByTime(300);
+      vi.advanceTimersByTime(600);
     });
     expect(captured).toHaveLength(1);
     expect(captured[0]!.type).toBe('click');
@@ -656,8 +693,8 @@ describe('recorder-manager — phase1 change events + pause', () => {
     mgr.setPaused(false);
     vi.useFakeTimers();
     btn.dispatchEvent(new Event('click', { bubbles: true }));
-    // click goes through the 250ms deferred emit window
-    vi.advanceTimersByTime(300);
+    // click goes through the deferred emit window
+    vi.advanceTimersByTime(600);
     expect(captured).toHaveLength(1);
     btn.remove();
   });
@@ -671,8 +708,8 @@ describe('recorder-manager — phase1 change events + pause', () => {
     document.body.appendChild(btn);
     vi.useFakeTimers();
     btn.dispatchEvent(new Event('click', { bubbles: true }));
-    // click goes through the 250ms deferred emit window
-    vi.advanceTimersByTime(300);
+    // click goes through the deferred emit window
+    vi.advanceTimersByTime(600);
     expect(captured).toHaveLength(1);
     btn.remove();
   });

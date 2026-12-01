@@ -426,6 +426,14 @@
   hoverChk.addEventListener('change', sendOptions);
   fillMsInput.addEventListener('change', sendOptions);
 
+  // Reflects the session's options in the panel: after a navigation the panel is re-injected empty, and the options the
+  // user set live on in the background — pull them back so the switches show what is actually in effect.
+  const applyOptions = (opts) => {
+    if (!opts) return;
+    if (typeof opts.recordHover === 'boolean') hoverChk.checked = opts.recordHover;
+    if (typeof opts.fillFlushMs === 'number') fillMsInput.value = String(opts.fillFlushMs);
+  };
+
   toggleBtn.addEventListener('click', () => { collapsed = !collapsed; render(); });
 
   // Title-bar drag: the first drag converts the bottom/right anchor to top/left; afterwards follow the mouse, clamped to the viewport
@@ -510,6 +518,9 @@
       render();
     } else if (msg?.type === 'stop') {
       host.remove();
+    } else if (msg?.type === 'set-options') {
+      // Another tab's panel changed the options: keep this panel's switches in sync with what is in effect.
+      applyOptions(msg.options);
     } else if (msg?.type === 'pick-result') {
       // Pick result forwarded after bg's race (frameChain already attached, if any); stale pickIds are dropped in finishPick
       finishPick(msg.result, msg.pickId);
@@ -521,6 +532,7 @@
     if (!s || !s.recording) return;
     count = s.stepCount ?? count;
     paused = !!s.paused;
+    applyOptions(s.options);
     render();
   });
 

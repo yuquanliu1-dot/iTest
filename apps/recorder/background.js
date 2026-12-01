@@ -14,6 +14,10 @@ let webTabId = null;
 // tab routing: tabIndex of opener-derived tabs; tab #0 is the main tab
 const recordingTabs = new Map(); // tabId -> tabIndex
 let nextTabIndex = 1;
+// Recording options (recordHover / fillFlushMs), set from the in-page panel. Held here because a navigation destroys
+// the panel and the recorder together — without the background holding them, the options reset to the defaults on every
+// page load (the panel comes back unchecked / 250ms and the new frame's recorder starts with the defaults).
+let recorderOptions = {};
 
 // ---- iframe frame chain (same-origin iframe recording, 0.1.0) ----
 // Frame mapping: tabId → Map<token, {frameId, parentToken}>. Registered when a frame script announces;
@@ -92,6 +96,7 @@ function sessionSnapshot() {
     nextTabIndex,
     paused,
     stepCount,
+    options: recorderOptions,
     pending: pendingSteps,
   };
 }
@@ -135,6 +140,7 @@ async function restoreSession() {
   nextTabIndex = s.nextTabIndex ?? 1;
   paused = !!s.paused;
   stepCount = s.stepCount ?? 0;
+  recorderOptions = s.options ?? {};
   pendingSteps = Array.isArray(s.pending) ? s.pending : [];
   // The recording tab may already have been closed by the user: if it can't be found, recording is over — wrap up and clear the session.
   if (recordingTabId !== null) {
@@ -397,6 +403,9 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
       .then(() => {
         chrome.tabs.sendMessage(tabId, { type: 'start', mode: sessionMode, tabRef: `${sessionId}|tab#${tabIndex}` });
         chrome.tabs.sendMessage(tabId, { type: 'step-count', count: stepCount }, () => void chrome.runtime.lastError);
+        // The new document's recorder starts with the default options; re-push the session's options so a navigation
+        // does not silently reset the panel's switches.
+        chrome.tabs.sendMessage(tabId, { type: 'set-options', options: recorderOptions }, () => void chrome.runtime.lastError);
         if (paused) chrome.tabs.sendMessage(tabId, { type: 'pause' });
       })
       .catch(() => {});
@@ -523,7 +532,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       if (!frames) { frames = new Map(); frameMap.set(tabId, frames); }
       frames.set(msg.token, { frameId, parentToken: msg.parentToken ?? null });
       const tabIndex = isMain ? 0 : recordingTabs.get(tabId);
-      sendResponse({ recording: true, mode: sessionMode, tabRef: `${sessionId}|tab#${tabIndex}`, paused, stepCount });
+      sendResponse({ recording: true, mode: sessionMode, tabRef: `${sessionId}|tab#${tabIndex}`, paused, stepCount, options: recorderOptions });
     })();
     return true;
   }
@@ -546,6 +555,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       stepCount = 0;
       paused = false;
       pendingSteps = [];
+      recorderOptions = {}; // a new session starts from the default options
       sessionLive = false;
       webTabId = sender.tab?.id ?? null;
       frameMap.clear();
@@ -631,9 +641,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     void (async () => {
       await ready;
       if (recordingTabId === null) { sendResponse({ ok: false, error: chrome.i18n.getMessage('notRecordingTab') }); return; }
+      // Held by the background: a navigation destroys the panel and the recorder together, so the options have to live
+      // here to be re-applied to the new document.
+      recorderOptions = msg.options ?? {};
       // Broadcast to every tab in the session: each frame's manager must receive the latest recording options
       for (const tid of sessionTabIds()) {
-        chrome.tabs.sendMessage(tid, { type: 'set-options', options: msg.options ?? {} }, () => void chrome.runtime.lastError);
+        chrome.tabs.sendMessage(tid, { type: 'set-options', options: recorderOptions }, () => void chrome.runtime.lastError);
       }
       sendResponse({ ok: true });
     })();
@@ -666,6 +679,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         recordingTabId = null;
         recordingTabs.clear();
         paused = false;
+        recorderOptions = {};
         sessionId = null;
         wsUrl = null;
         sessionToken = null;
@@ -748,6 +762,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         paused,
         mode: sessionMode,
         stepCount,
+        options: recorderOptions,
         tabs: Array.from(recordingTabs.entries()).map(([id, idx]) => ({ tabId: id, tabRef: `${sessionId}|tab#${idx}` })),
       });
     })();
