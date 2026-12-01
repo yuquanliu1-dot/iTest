@@ -25,7 +25,8 @@ function makeLocator(page: FakePage, selector: string) {
     screenshot: vi.fn(async () => Buffer.alloc(0)),
     filter: vi.fn(function (this: unknown) { return this; }),
     first: vi.fn(function (this: unknown) { return this; }),
-    count: vi.fn(async () => 1),
+    // Selectors listed in page.missing resolve to nothing (count=0) — the shape of "the element isn't on this page".
+    count: vi.fn(async () => (page.missing.has(selector) ? 0 : 1)),
     pressSequentially: vi.fn(async () => {}),
     evaluate: vi.fn(async () => false),
   };
@@ -35,6 +36,8 @@ class FakePage {
   clicks: string[] = [];
   closed = false;
   broughtToFront = 0;
+  /** Selectors that resolve to nothing on this page. */
+  missing = new Set<string>();
   onClick?: (selector: string) => void;
   constructor(private readonly ctx: FakeContext, private readonly name: string) {}
   url(): string { return `https://sut.example/${this.name}`; }
@@ -130,6 +133,8 @@ describe('executeCaseInBrowser 多标签页回放', () => {
     expect(results.map((r) => r.status)).toEqual(['passed', 'passed']);
     // Fallback keeps the old single-page behavior: the step runs on the current page instead of hanging.
     expect(main.clicks).toEqual(['#open', '#nowhere']);
+    // …but the fallback is no longer silent: the report says the recorded tab never opened.
+    expect(results[1]!.warning).toContain('tab#1');
   });
 
   it('closeTab 关掉被路由到的页面，后续步骤回到存活页面执行', async () => {
@@ -158,6 +163,27 @@ describe('executeCaseInBrowser 多标签页回放', () => {
     expect(popup!.closed).toBe(true);
     expect(popup!.clicks).toEqual(['#in-popup']);
     expect(main.clicks).toEqual(['#open', '#back-on-main', '#untracked']);
+  });
+
+  it('录制时的标签页未打开 → 失败归因为 TabMissing，而不是伪装成定位失败', async () => {
+    // prod228 report 85b0af8d: step 4 targeted tab#2, but that tab never opened (the previous step clicked the wrong element).
+    // The step then ran on the current page and failed with "count=0 (css)" — reading like a selector problem.
+    const ctx = new FakeContext();
+    const main = new FakePage(ctx, 'main');
+    ctx.pages_.push(main);
+    main.missing.add('#left-nav');
+
+    const results = await executeCaseInBrowser(
+      'case-tab-missing',
+      [{ order: 1, tabRef: 'sid-9|tab#2', compiled: CLICK('#left-nav') }],
+      { reportId: 'ut-tab-missing' },
+      {} as Browser,
+      ctx as unknown as BrowserContext,
+    );
+
+    expect(results[0]!.status).toBe('failed');
+    expect(results[0]!.failureReason).toBe('TabMissing');
+    expect(results[0]!.warning).toContain('tab#2');
   });
 
   it('报告按步骤自己的 tabRef 记 tabIndex（不再一律记 0）', async () => {

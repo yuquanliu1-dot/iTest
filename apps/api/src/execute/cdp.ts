@@ -1045,6 +1045,11 @@ async function tryFirstMatch(
   let lastErr: unknown;
   for (let round = 0; round < LOCATOR_PROBE_ROUNDS; round++) {
     if (round > 0) await page.waitForTimeout(LOCATOR_PROBE_INTERVAL_MS);
+    // 2026-12-01 (ambiguity): a candidate matching several elements is ambiguous — it becomes this round's fallback instead of
+    // the winner, so a later candidate matching exactly one element takes over. The previous "first visible match wins" rule took the
+    // DOM-order-first of an ambiguous text candidate: getByText matches by substring, so text "Login" hit the page header and text "0"
+    // hit an arbitrary dashboard number, clicking the wrong element while the recorded structural candidate sat unused behind it.
+    let ambiguous: { cand: (typeof cands)[number]; loc: ReturnType<Page['locator']> } | null = null;
     for (const c of cands) {
       const probe = c.loc as unknown as ProbeLocator;
       if (!probe || typeof probe.count !== 'function') {
@@ -1070,12 +1075,23 @@ async function tryFirstMatch(
           lastErr = new Error(`resolved ${n} match(es) but none visible (${c.kind})`);
           continue;
         }
-        if (hitSink) hitSink.current = hitFor(c);
         const chosen = (vn > 0 ? visibleLoc! : c.loc) as ReturnType<Page['locator']>;
+        if (n > 1) {
+          // Keep the earliest ambiguous candidate: when no unique candidate exists, the historical "first visible match wins" applies.
+          if (!ambiguous) ambiguous = { cand: c, loc: chosen };
+          continue;
+        }
+        if (hitSink) hitSink.current = hitFor(c);
         await annotateAction(page, () => chosen.boundingBox().catch(() => null));
         return chosen;
       }
       if (n === 0) lastErr = new Error(`count=0 (${c.kind})`);
+    }
+    // No unique candidate in this round: keep the earliest ambiguous hit (the historical "first visible match wins" behavior).
+    if (ambiguous) {
+      if (hitSink) hitSink.current = hitFor(ambiguous.cand);
+      await annotateAction(page, () => ambiguous!.loc.boundingBox().catch(() => null));
+      return ambiguous.loc;
     }
   }
   throw lastErr instanceof Error ? lastErr : new Error('all locator candidates failed');
@@ -1379,26 +1395,36 @@ async function runStepsInContext(
     const m = /\|tab#(\d+)$/.exec(ref);
     return m ? Number(m[1]) : undefined;
   };
-  /** The page owning a step's tabRef; undefined = no routing information (tabRef absent/foreign) → keep the current page. */
+  /** User-facing label of a tabRef: the "tab#N" part of "<sessionId>|tab#N" (the session id is noise in a report). */
+  const tabRefLabel = (ref: string | null | undefined): string => {
+    if (!ref) return '';
+    const m = /\|(tab#\d+)$/.exec(ref);
+    return m ? m[1]! : ref;
+  };
+  /** The page owning a step's tabRef:
+   *  - { page } → that tab's page (the step is routed there).
+   *  - { missing: true } → the tabRef names a session tab that never materialized in this replay (the recorded tab didn't open).
+   *  - {} → no routing information (tabRef absent or foreign) → keep the current page. */
   const missedTabRefs = new Set<string>();
   const isLive = (p: Page | undefined): p is Page =>
     !!p && (typeof (p as { isClosed?: unknown }).isClosed !== 'function' || !(p as { isClosed: () => boolean }).isClosed());
-  const pageForTabRef = async (ref: string | null | undefined): Promise<Page | undefined> => {
-    if (!ref || missedTabRefs.has(ref)) return undefined;
+  const pageForTabRef = async (ref: string | null | undefined): Promise<{ page?: Page; missing?: boolean }> => {
+    if (!ref) return {};
+    if (missedTabRefs.has(ref)) return { missing: true };
     const known = ctx.tabMap?.get(ref);
-    if (isLive(known)) return known;
+    if (isLive(known)) return { page: known };
     const idx = tabRefIndex(ref);
-    if (idx === undefined) return undefined;
+    if (idx === undefined) return {};
     const deadline = Date.now() + 3000;
     while (sessionPages.length <= idx && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
     const target = sessionPages[idx];
     if (!isLive(target)) {
       missedTabRefs.add(ref); // no such (live) page in this run: don't make every later step pay the wait again
-      return undefined;
+      return { missing: true };
     }
     if (!ctx.tabMap) ctx.tabMap = new Map<string, Page>();
     ctx.tabMap.set(ref, target);
-    return target;
+    return { page: target };
   };
   // Initial navigation: the case-level init URL (targetUrl) always gets one goto first.
   // If the first step is also a navigate with the same URL as init, let the step do it to avoid a duplicate load.
@@ -1496,12 +1522,22 @@ async function runStepsInContext(
     const skippedAssertionWarn = step.assertion != null && !assertionAction
       ? '步骤级断言未执行：整页模糊文本断言不参与逐步判定，终态由用例级预期结果（expectedOutcome）判定裁决'
       : undefined;
+    // 2026-12-01: the recorded tab never opened (the drill-down popup didn't materialize in this replay). The step keeps running on
+    // the current page, but the fact is stated explicitly — otherwise a locator failure on the wrong page reads as a selector problem
+    // (prod228 report 85b0af8d: step 4's tab#2 was missing, the step ran on the 大屏 page and reported "count=0 (css)").
+    // Declared before the try: the catch block re-attributes the failure to the missing tab.
+    let tabMissing = false;
+    let tabMissingNote: string | undefined;
     try {
       // Route to the step's recorded tab (multi-tab case); subsequent steps stay on the routed page.
-      const stepPage = await pageForTabRef(step.tabRef);
-      if (stepPage && stepPage !== opts.page) {
-        opts.page = stepPage;
-        ctx.liveView?.setPage(stepPage);
+      const routing = await pageForTabRef(step.tabRef);
+      if (routing.page && routing.page !== opts.page) {
+        opts.page = routing.page;
+        ctx.liveView?.setPage(routing.page);
+      }
+      tabMissing = routing.missing === true;
+      if (tabMissing) {
+        tabMissingNote = `录制时的标签页 ${tabRefLabel(step.tabRef)} 未打开,本步在当前页执行`;
       }
       if (step.delayMs) await opts.page.waitForTimeout(step.delayMs);
       // The dispatcher's sole replay path: dispatch atomic actions per the compiled array.
@@ -1589,7 +1625,7 @@ async function runStepsInContext(
         startedAt: new Date(started).toISOString(),
         instruction: step.instruction ?? undefined,
         compiled: Array.isArray(step.compiled) ? step.compiled : undefined,
-        warning: [warning, skippedAssertionWarn].filter(Boolean).join('；') || undefined,
+        warning: [warning, skippedAssertionWarn, tabMissingNote].filter(Boolean).join('；') || undefined,
         screenshot,
         hitLocator: opts.hitSink.current ?? undefined,
         tabIndex: tabIndex >= 0 ? tabIndex : 0,
@@ -1627,7 +1663,12 @@ async function runStepsInContext(
         rawMsg = maskSensitiveValues(rawMsg, vars, ctx.sensitiveVarKeys);
         if (e instanceof Error) e.message = rawMsg;
       }
-      const classified = classify(e, { action: failedAction, durationMs });
+      const classifiedRaw = classify(e, { action: failedAction, durationMs });
+      // A missing tab is the root cause of a locator failure that ran on the wrong page: report it as the tab problem,
+      // not as a selector problem (the element was never looked for on the page it was recorded on).
+      const classified = tabMissing && classifiedRaw.reason === 'LocatorAllFailed'
+        ? { reason: 'TabMissing' as const, humanMessage: `录制时的标签页 ${tabRefLabel(step.tabRef)} 未打开,本步在当前页执行仍未命中` }
+        : classifiedRaw;
       // Plan-level variable channel: a var-missing failure inside a plan run also says whether the plan produced the variable at all.
       // Placed after classify() on purpose — the added text must not influence the failure classification.
       if (ctx.planScope) {
@@ -1728,7 +1769,9 @@ async function runStepsInContext(
                 instruction: step.instruction ?? undefined,
                 compiled: Array.isArray(step.compiled) ? step.compiled : undefined,
                 // The original mechanical failure reason (e.g. count=0 (css #gone)) goes into the warning too; the report page can see “how far recognition got before failing”.
-                warning: `机械执行失败（${rawMsg}），AI 按指令重做本步${aiSummary ? `：${aiSummary}` : ''}`,
+                warning: [`机械执行失败（${rawMsg}），AI 按指令重做本步${aiSummary ? `：${aiSummary}` : ''}`, tabMissingNote]
+                  .filter(Boolean)
+                  .join('；'),
                 screenshot: aiScreenshot,
                 hitLocator: opts.hitSink.current ?? undefined,
                 tabIndex: tabIndex >= 0 ? tabIndex : 0,
@@ -1752,6 +1795,10 @@ async function runStepsInContext(
         }
       }
       const failedConsole = consoleCapture.drain();
+      const failedWarning = [
+        aiDegradedErr ? `AI 降级尝试未成功：${aiDegradedErr}` : undefined,
+        tabMissingNote,
+      ].filter(Boolean).join('；') || undefined;
       const failedResult: ExecStepResult = {
         order: step.order,
         status: 'failed',
@@ -1775,7 +1822,7 @@ async function runStepsInContext(
           : {}),
         // AI fallback ran but failed (gave up/turn-exhausted/exception): append a warning noting the AI attempt's outcome,
         // otherwise the report keeps only the mechanical error + an orphan aiUsage, hiding that the AI intervened but couldn't save it.
-        ...(aiDegradedErr ? { warning: `AI 降级尝试未成功：${aiDegradedErr}` } : {}),
+        ...(failedWarning ? { warning: failedWarning } : {}),
         ...(aiUsage.stat.calls > 0 ? { aiUsage: aiUsage.stat } : {}),
         ...(failedConsole.length ? { console: failedConsole } : {}),
       };

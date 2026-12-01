@@ -1078,6 +1078,69 @@ describe('Fix C — visibility-aware probe (tryFirstMatch)', () => {
   });
 });
 
+describe('候选唯一性优先 (ambiguity)', () => {
+  it('多匹配的 text 候选降为兜底，后续唯一候选命中（text "0" vs 记录的结构链）', async () => {
+    // prod228 report 85b0af8d: the 大屏 metric "0" was recorded as [text "0", css ".report-incident-box > ... > .val"].
+    // getByText matches by substring, so text "0" resolved to every number on the dashboard and the click landed on an
+    // arbitrary metric (the drill-down tab never opened). A multi-match candidate must no longer win over a unique one.
+    mocked.__getByText.mockClear();
+    mocked.__locator.mockClear();
+    const textClick = vi.fn().mockResolvedValue(undefined);
+    const textLoc = { click: textClick, count: vi.fn().mockResolvedValue(5), filter: vi.fn().mockReturnThis() };
+    const cssClick = vi.fn().mockResolvedValue(undefined);
+    const cssLoc = { click: cssClick, count: vi.fn().mockResolvedValue(1), filter: vi.fn().mockReturnThis() };
+    mocked.__getByText.mockImplementationOnce(() => textLoc as never);
+    mocked.__locator.mockImplementationOnce(() => cssLoc as never);
+    const results = await executeCaseReal(
+      '00000000-0000-0000-0000-000000000064',
+      [{
+        order: 1,
+        compiled: [{
+          kind: 'click',
+          locator: [
+            { strategy: 'text', value: '0' },
+            { strategy: 'css', value: '.report-incident-box > div:nth-of-type(1) > .val' },
+          ],
+        }],
+      }],
+      { reportId: 'r-ambiguity-unique-wins' },
+    );
+    expect(results[0]!.status).toBe('passed');
+    expect(cssClick).toHaveBeenCalled();
+    expect(textClick).not.toHaveBeenCalled();
+    expect(results[0]!.hitLocator).toEqual({ kind: 'css', value: '.report-incident-box > div:nth-of-type(1) > .val' });
+  });
+
+  it('全部候选都多匹配 → 仍取最早的可见命中（保持历史行为）', async () => {
+    mocked.__getByText.mockClear();
+    mocked.__locator.mockClear();
+    const textClick = vi.fn().mockResolvedValue(undefined);
+    const textLoc = { click: textClick, count: vi.fn().mockResolvedValue(5), filter: vi.fn().mockReturnThis() };
+    const cssClick = vi.fn().mockResolvedValue(undefined);
+    const cssLoc = { click: cssClick, count: vi.fn().mockResolvedValue(3), filter: vi.fn().mockReturnThis() };
+    mocked.__getByText.mockImplementationOnce(() => textLoc as never);
+    mocked.__locator.mockImplementationOnce(() => cssLoc as never);
+    const results = await executeCaseReal(
+      '00000000-0000-0000-0000-000000000065',
+      [{
+        order: 1,
+        compiled: [{
+          kind: 'click',
+          locator: [
+            { strategy: 'text', value: 'Login' },
+            { strategy: 'css', value: '.login-btn' },
+          ],
+        }],
+      }],
+      { reportId: 'r-ambiguity-all-multi' },
+    );
+    expect(results[0]!.status).toBe('passed');
+    expect(textClick).toHaveBeenCalled();
+    expect(cssClick).not.toHaveBeenCalled();
+    expect(results[0]!.hitLocator).toEqual({ kind: 'text', value: 'Login' });
+  });
+});
+
 describe('phase3 — composite value at execute', () => {
   it('composite fill uses materialized fragment value', async () => {
     mocked.__locator.mockClear();
