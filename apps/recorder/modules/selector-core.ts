@@ -20,6 +20,16 @@ const SEMANTIC_CLASSES = new Set([
 
 /** "Time / count" tail regex that text candidates should drop. Matches `13 天前`, `活跃 1`, `2 hours ago`, etc. */
 const VOLATILE_TAIL_RE = /\d+\s*(?:天|小时|分钟|秒|months?|days?|hours?|minutes?|seconds?|周|week)\s*(?:前|ago)|活跃\s*\d+|待澄清\s*\d+/i;
+/** Text made only of digits and numeric punctuation (`0`, `12%`, `1,234`, `2026-12-01`). */
+const NUMERIC_TEXT_RE = /^[\d\s.,:%‰+\-–—/]*$/;
+
+/** Whether a text is a bare number (optionally with units/punctuation). A number carries no identity: replay's getByText
+ *  matches by substring, so a "0" candidate hits every dashboard number on the page and the recorded structural candidate
+ *  (the one that actually points at the element) is left unused behind it — prod228 report 85b0af8d: the 大屏 drill-down
+ *  clicked an arbitrary metric, the detail tab never opened, and the next step failed on the wrong page. */
+function isNumericText(text: string): boolean {
+  return /\d/.test(text) && NUMERIC_TEXT_RE.test(text);
+}
 
 function getAccessibleRole(el: Element): string | null {
   const role = el.getAttribute('role');
@@ -300,7 +310,8 @@ export function generateLocators(el: Element, options: GenerateLocatorsOptions =
   const tag = el.tagName.toLowerCase();
   // text candidates only accept real subtree text nodes (getByText only matches text nodes); svg / path innerText
   // is often the parent container's copy or an empty string — also skipped.
-  if (subtreeText && subtreeText.length <= 50 && tag !== 'svg' && tag !== 'path') {
+  // Purely numeric text is skipped too: it never identifies an element (isNumericText).
+  if (subtreeText && subtreeText.length <= 50 && tag !== 'svg' && tag !== 'path' && !isNumericText(subtreeText)) {
     push({ strategy: 'text', value: subtreeText });
   }
 

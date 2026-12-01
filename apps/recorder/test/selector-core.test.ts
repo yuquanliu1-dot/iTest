@@ -217,6 +217,30 @@ describe('selector-core — hardened text candidate', () => {
     const a = dom.window.document.querySelector('a')!;
     expect(generateLocators(a).find((l) => l.strategy === 'role')?.value).toBe('link[name="退出登录"]');
   });
+
+  it('drops text candidate for a bare number (0) — 数字不标识元素，getByText 子串匹配会命中页面上所有数字', () => {
+    // prod228 report 85b0af8d: the 大屏 metric "0" was recorded as text "0"; on replay getByText('0') matched every number on
+    // the dashboard and the click landed on an arbitrary metric, so the drill-down tab never opened.
+    const dom = new JSDOM(`<div class="report-incident-box"><div><span class="val">0</span></div></div>`);
+    const val = dom.window.document.querySelector('.val')!;
+    expect(generateLocators(val).find((l) => l.strategy === 'text')).toBeUndefined();
+    // The structural candidate is what actually identifies the element — it must survive.
+    expect(generateLocators(val).find((l) => l.strategy === 'css')?.value).toContain('val');
+  });
+
+  it('drops text candidate for numeric-only text with units/punctuation (12%, 1,234, 2026-12-01)', () => {
+    for (const raw of ['12%', '1,234', '2026-12-01']) {
+      const dom = new JSDOM(`<span class="num">${raw}</span>`);
+      const span = dom.window.document.querySelector('span')!;
+      expect(generateLocators(span).find((l) => l.strategy === 'text')).toBeUndefined();
+    }
+  });
+
+  it('keeps text candidate when the text mixes digits and words (第 3 页)', () => {
+    const dom = new JSDOM(`<span>第 3 页</span>`);
+    const span = dom.window.document.querySelector('span')!;
+    expect(generateLocators(span).find((l) => l.strategy === 'text')?.value).toBe('第 3 页');
+  });
 });
 
 describe('selector-core — preferredDataAttribute', () => {
