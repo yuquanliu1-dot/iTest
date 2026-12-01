@@ -33,6 +33,8 @@ function makeLocator(page: FakePage, selector: string) {
 
 class FakePage {
   clicks: string[] = [];
+  closed = false;
+  broughtToFront = 0;
   onClick?: (selector: string) => void;
   constructor(private readonly ctx: FakeContext, private readonly name: string) {}
   url(): string { return `https://sut.example/${this.name}`; }
@@ -42,6 +44,12 @@ class FakePage {
   async evaluate(): Promise<string> { return ''; }
   async screenshot(): Promise<Buffer> { return Buffer.alloc(0); }
   async content(): Promise<string> { return '<html></html>'; }
+  isClosed(): boolean { return this.closed; }
+  async close(): Promise<void> {
+    this.closed = true;
+    this.ctx.pages_ = this.ctx.pages_.filter((p) => p !== this);
+  }
+  async bringToFront(): Promise<void> { this.broughtToFront += 1; }
   on(): void {}
   off(): void {}
   context(): FakeContext { return this.ctx; }
@@ -122,5 +130,54 @@ describe('executeCaseInBrowser 多标签页回放', () => {
     expect(results.map((r) => r.status)).toEqual(['passed', 'passed']);
     // Fallback keeps the old single-page behavior: the step runs on the current page instead of hanging.
     expect(main.clicks).toEqual(['#open', '#nowhere']);
+  });
+
+  it('closeTab 关掉被路由到的页面，后续步骤回到存活页面执行', async () => {
+    const ctx = new FakeContext();
+    const main = new FakePage(ctx, 'main');
+    ctx.pages_.push(main);
+    let popup: FakePage | undefined;
+    main.onClick = (sel) => { if (sel === '#open') popup = ctx.openPopup('popup'); };
+
+    const results = await executeCaseInBrowser(
+      'case-close',
+      [
+        { order: 1, tabRef: 'sid-3|tab#0', compiled: CLICK('#open') },
+        { order: 2, tabRef: 'sid-3|tab#1', compiled: CLICK('#in-popup') },
+        { order: 3, tabRef: 'sid-3|tab#1', compiled: [{ kind: 'closeTab', tabRef: 'sid-3|tab#1' }] },
+        { order: 4, tabRef: 'sid-3|tab#0', compiled: CLICK('#back-on-main') },
+        // No routing information (e.g. a step recorded before tabs existed): must land on a live page, not the closed one.
+        { order: 5, compiled: CLICK('#untracked') },
+      ],
+      { reportId: 'ut-close-tab' },
+      {} as Browser,
+      ctx as unknown as BrowserContext,
+    );
+
+    expect(results.map((r) => r.status)).toEqual(['passed', 'passed', 'passed', 'passed', 'passed']);
+    expect(popup!.closed).toBe(true);
+    expect(popup!.clicks).toEqual(['#in-popup']);
+    expect(main.clicks).toEqual(['#open', '#back-on-main', '#untracked']);
+  });
+
+  it('报告按步骤自己的 tabRef 记 tabIndex（不再一律记 0）', async () => {
+    const ctx = new FakeContext();
+    const main = new FakePage(ctx, 'main');
+    ctx.pages_.push(main);
+    main.onClick = (sel) => { if (sel === '#open') ctx.openPopup('popup'); };
+
+    const results = await executeCaseInBrowser(
+      'case-tabindex',
+      [
+        { order: 1, tabRef: 'sid-4|tab#0', compiled: CLICK('#open') },
+        { order: 2, tabRef: 'sid-4|tab#1', compiled: CLICK('#in-popup') },
+        { order: 3, tabRef: 'sid-4|tab#0', compiled: CLICK('#back') },
+      ],
+      { reportId: 'ut-tabindex' },
+      {} as Browser,
+      ctx as unknown as BrowserContext,
+    );
+
+    expect(results.map((r) => r.tabIndex)).toEqual([0, 1, 0]);
   });
 });

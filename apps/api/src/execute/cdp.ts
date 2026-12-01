@@ -76,7 +76,7 @@ export interface ExecStepResult {
   humanMessage?: string;
   /** Locator kind/value actually hit by this step */
   hitLocator?: HitLocator;
-  /** Index of the switchTab target page in tabMap; 0 for non-tab steps */
+  /** Tab group of the step in the report: the N of its recorded tabRef (`…|tab#N`); 0 for steps without one. */
   tabIndex?: number;
   /** Result of a sql step (present only on sql steps, undefined otherwise) */
   sql?: SqlStepResult;
@@ -736,6 +736,26 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
       opts.page = target;
       return;
     }
+    case 'closeTab': {
+      // The recorder emits this when a session tab is closed. Routing has already pointed opts.page at that tab's
+      // page when it still exists; fall back to the tabMap lookup for callers without routing information.
+      const target = (opts.ctx.tabMap?.get(action.tabRef) as Page | undefined) ?? page;
+      await target.close().catch(() => undefined);
+      // The replay pointer must leave a dead page: later steps without routing information (or whose tabRef never
+      // materialized) would otherwise act on a closed target. Prefer the main page (context order), else any live one.
+      let live: Page | undefined;
+      try {
+        live = page.context().pages().find((p) => p !== target && !p.isClosed());
+      } catch {
+        // context unavailable (closed/test stub) → no other page to move to
+      }
+      if (live) {
+        opts.page = live;
+        await live.bringToFront().catch(() => undefined);
+        opts.ctx.liveView?.setPage(live);
+      }
+      return;
+    }
     case 'extract': {
       const loc = await tryFirstMatch(page, root, action.locator, action.intentLocator, opts.hitSink, repairFor(opts, action));
       let text: string;
@@ -1361,17 +1381,19 @@ async function runStepsInContext(
   };
   /** The page owning a step's tabRef; undefined = no routing information (tabRef absent/foreign) → keep the current page. */
   const missedTabRefs = new Set<string>();
+  const isLive = (p: Page | undefined): p is Page =>
+    !!p && (typeof (p as { isClosed?: unknown }).isClosed !== 'function' || !(p as { isClosed: () => boolean }).isClosed());
   const pageForTabRef = async (ref: string | null | undefined): Promise<Page | undefined> => {
     if (!ref || missedTabRefs.has(ref)) return undefined;
     const known = ctx.tabMap?.get(ref);
-    if (known) return known;
+    if (isLive(known)) return known;
     const idx = tabRefIndex(ref);
     if (idx === undefined) return undefined;
     const deadline = Date.now() + 3000;
     while (sessionPages.length <= idx && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
     const target = sessionPages[idx];
-    if (!target) {
-      missedTabRefs.add(ref); // no such page in this run: don't make every later step pay the wait again
+    if (!isLive(target)) {
+      missedTabRefs.add(ref); // no such (live) page in this run: don't make every later step pay the wait again
       return undefined;
     }
     if (!ctx.tabMap) ctx.tabMap = new Map<string, Page>();
@@ -1464,8 +1486,9 @@ async function runStepsInContext(
     // (2026-10-21 prod228 measured one instruction double-AI spinning 12+ calls).
     let aiDegradedErr: string | undefined;
     let aiTriedInCompileFallback = false;
+    // Report grouping: the N of the step's recorded tabRef; switchTab-era fallback = its position in tabMap.
     const tabIndex =
-      ctx.tabMap && step.tabRef ? Array.from(ctx.tabMap.keys()).indexOf(step.tabRef) : 0;
+      tabRefIndex(step.tabRef) ?? (ctx.tabMap && step.tabRef ? Array.from(ctx.tabMap.keys()).indexOf(step.tabRef) : 0);
     const assertionAction = normalizeStepAssertion(step.assertion);
     // Explicit trail for skipped step-level assertions: normalizeStepAssertion only admits element-level assertText; whole-page fuzzy
     // text assertions (exactly the shape the AI's descriptive assertions take) used to be silently skipped — the report couldn't show
