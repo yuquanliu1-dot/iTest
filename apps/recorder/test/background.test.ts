@@ -415,6 +415,58 @@ describe('background — 录制会话与步骤投递', () => {
     expect(opened.map((p) => p.event.tabRef)).toEqual(['sid-1|tab#1', 'sid-1|tab#2']);
   });
 
+  it('关掉会话内的派生标签页录成 closeTab 步骤（回放才能真正关掉它）', async () => {
+    const { state } = await load();
+    const startPromise = send(state, { type: 'start', session: SESSION });
+    await tick();
+    const sock = FakeWebSocket.instances[0]!;
+    sock.accept();
+    await tick();
+    await startPromise;
+
+    for (const fn of state.tabListeners.created) fn({ id: 5555, openerTabId: 4242 });
+    await tick();
+
+    // The user closes the derived tab: recorded as a step so replay can close the same tab
+    state.sentToTabs.length = 0;
+    for (const fn of state.tabListeners.removed) fn(5555);
+    await tick(4);
+
+    const step = sock.payloads().find((p) => p.type === 'step' && p.step.action.kind === 'closeTab');
+    expect(step?.step.tabRef).toBe('sid-1|tab#1');
+    expect(step?.step.action.tabRef).toBe('sid-1|tab#1');
+    expect(step?.step.url).toBe(null);
+
+    // The step counter advances on every session panel
+    expect(state.sentToTabs.some((m) => m.msg.type === 'step-count')).toBe(true);
+  });
+
+  it('暂停时关标签页不产 closeTab 步骤；关掉主标签页只结束会话不产步骤', async () => {
+    const { state } = await load();
+    const startPromise = send(state, { type: 'start', session: SESSION });
+    await tick();
+    const sock = FakeWebSocket.instances[0]!;
+    sock.accept();
+    await tick();
+    await startPromise;
+
+    for (const fn of state.tabListeners.created) fn({ id: 5555, openerTabId: 4242 });
+    await tick();
+
+    await send(state, { type: 'pause' }, { tab: { id: 4242 } });
+    await tick(4);
+    for (const fn of state.tabListeners.removed) fn(5555);
+    await tick(4);
+    expect(sock.payloads().some((p) => p.type === 'step' && p.step.action.kind === 'closeTab')).toBe(false);
+
+    await send(state, { type: 'resume' }, { tab: { id: 4242 } });
+    await tick(4);
+    // Closing the main recording tab is not a step: it just ends recording
+    for (const fn of state.tabListeners.removed) fn(4242);
+    await tick(4);
+    expect(sock.payloads().some((p) => p.type === 'step' && p.step.action.kind === 'closeTab')).toBe(false);
+  });
+
   it('会话外标签页打开的页面不加入会话', async () => {
     const { state } = await load();
     const startPromise = send(state, { type: 'start', session: SESSION });

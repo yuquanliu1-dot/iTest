@@ -452,10 +452,18 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   if (!recordingTabs.has(tabId)) return;
   const idx = recordingTabs.get(tabId);
   recordingTabs.delete(tabId);
+  const tabRef = `${sessionId}|tab#${idx}`;
+  // Closing a session tab is a user action too: record it as a closeTab step (the tab-event alone is never
+  // consumed by any reader, so replay could not reproduce the tab going away). A paused session records nothing.
+  if (sessionId && !paused) {
+    sendOrQueue({ type: 'step', step: { action: { kind: 'closeTab', tabRef }, url: null, tabRef, componentKind: null } });
+    stepCount++;
+    syncStepCount();
+  }
   void persistSession();
   sendOrQueue({
     type: 'tab-event',
-    event: { kind: 'closed', tabRef: `${sessionId}|tab#${idx}` },
+    event: { kind: 'closed', tabRef },
   });
 });
 
