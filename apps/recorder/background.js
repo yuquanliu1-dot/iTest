@@ -381,6 +381,23 @@ const ready = restoreSession()
     if (!sessionId) await unregisterFrameScript();
   });
 
+/** Injects the panel into a session tab's document and syncs the session state (step count / options / pause).
+ *  A page load destroys the previous panel, so this runs again after every load; it is also the catch-up path for a
+ *  derived tab that had already finished loading when it joined the session. */
+function injectPanel(tabId, tabIndex) {
+  chrome.scripting
+    .executeScript({ target: { tabId }, files: ['content/panel.js'] })
+    .then(() => {
+      chrome.tabs.sendMessage(tabId, { type: 'start', mode: sessionMode, tabRef: `${sessionId}|tab#${tabIndex}` });
+      chrome.tabs.sendMessage(tabId, { type: 'step-count', count: stepCount }, () => void chrome.runtime.lastError);
+      // The new document's recorder starts with the default options; re-push the session's options so a navigation
+      // does not silently reset the panel's switches.
+      chrome.tabs.sendMessage(tabId, { type: 'set-options', options: recorderOptions }, () => void chrome.runtime.lastError);
+      if (paused) chrome.tabs.sendMessage(tabId, { type: 'pause' });
+    })
+    .catch(() => {});
+}
+
 // Re-inject the panel after each page load in recording tabs (main tab or adopted derived tabs):
 // navigating the same tab to a new page destroys content scripts along with the document; without re-injection the panel is lost.
 // recorder.js is NOT injected here — it is injected into all frames via the FRAME_SCRIPT_ID registration (incl. iframe/about:blank);
@@ -397,32 +414,38 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo) => {
     if (recordingTabId === null) return;
     const isMain = tabId === recordingTabId;
     if (!isMain && !recordingTabs.has(tabId)) return;
-    const tabIndex = isMain ? 0 : recordingTabs.get(tabId);
-    chrome.scripting
-      .executeScript({ target: { tabId }, files: ['content/panel.js'] })
-      .then(() => {
-        chrome.tabs.sendMessage(tabId, { type: 'start', mode: sessionMode, tabRef: `${sessionId}|tab#${tabIndex}` });
-        chrome.tabs.sendMessage(tabId, { type: 'step-count', count: stepCount }, () => void chrome.runtime.lastError);
-        // The new document's recorder starts with the default options; re-push the session's options so a navigation
-        // does not silently reset the panel's switches.
-        chrome.tabs.sendMessage(tabId, { type: 'set-options', options: recorderOptions }, () => void chrome.runtime.lastError);
-        if (paused) chrome.tabs.sendMessage(tabId, { type: 'pause' });
-      })
-      .catch(() => {});
+    injectPanel(tabId, isMain ? 0 : recordingTabs.get(tabId));
   })();
 });
 
 chrome.tabs.onCreated.addListener((tab) => {
-  if (recordingTabId === null || tab.openerTabId !== recordingTabId) return;
-  const idx = nextTabIndex++;
-  recordingTabs.set(tab.id, idx);
-  void persistSession();
-  // Report the tab-event
-  sendOrQueue({
-    type: 'tab-event',
-    event: { kind: 'opened', tabRef: `${sessionId}|tab#${idx}`, title: tab.title || '', url: tab.url || '' },
-  });
-  // Adopt the new tab (injected by the global onUpdated listener once the page finishes loading)
+  void (async () => {
+    // Waking from SW reclaim: this event is often the thing that wakes it, so recordingTabId is still null here until
+    // restoreSession lands. Without the await the derived tab silently misses adoption — and since the announce reply
+    // then says recording:false, its page stays dormant: no panel, no steps (the "new page opened from the recording
+    // does not record" report).
+    await ready;
+    if (recordingTabId === null || tab.id === undefined) return;
+    if (recordingTabs.has(tab.id) || tab.id === recordingTabId) return;
+    // The opener can be any session tab, not just the main one: a tab opened from a derived tab joins as well
+    // (the chain stays inside the session), and a noopener/link popup is attributed to the tab that was active.
+    const opener = tab.openerTabId;
+    if (opener === undefined || (opener !== recordingTabId && !recordingTabs.has(opener))) return;
+    const idx = nextTabIndex++;
+    recordingTabs.set(tab.id, idx);
+    void persistSession();
+    // Report the tab-event
+    sendOrQueue({
+      type: 'tab-event',
+      event: { kind: 'opened', tabRef: `${sessionId}|tab#${idx}`, title: tab.title || '', url: tab.url || tab.pendingUrl || '' },
+    });
+    // Adopt the new tab. Normally the global onUpdated listener injects the panel once the page finishes loading; when
+    // the page had already finished before adoption (restore-window wake-up), that 'complete' event was seen while the
+    // tab was not in the session yet, so catch up here. Re-query the tab: the event object may be stale by now.
+    chrome.tabs.get(tab.id).then((cur) => {
+      if (cur.status === 'complete') injectPanel(tab.id, idx);
+    }, () => {});
+  })();
 });
 
 chrome.tabs.onRemoved.addListener((tabId) => {

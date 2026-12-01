@@ -55,6 +55,9 @@ interface FakeState {
   createdTabs: any[];
   /** chrome.tabs event listeners, captured so a case can drive real navigation / new-tab / close events. */
   tabListeners: { updated: AnyFn[]; created: AnyFn[]; removed: AnyFn[] };
+  /** executeScript calls (panel injection), plus per-tab statuses the fake chrome.tabs.get reports. */
+  executed: Array<{ tabId: number; files: string[] }>;
+  tabStatus: Record<number, string>;
 }
 
 function createFakeChrome(sessionStore: Record<string, any>) {
@@ -63,6 +66,8 @@ function createFakeChrome(sessionStore: Record<string, any>) {
     sentToTabs: [],
     createdTabs: [],
     tabListeners: { updated: [], created: [], removed: [] },
+    executed: [],
+    tabStatus: {},
   };
   const chrome = {
     runtime: {
@@ -103,6 +108,7 @@ function createFakeChrome(sessionStore: Record<string, any>) {
         cb?.(tab);
       },
       async get(tabId: number) {
+        if (tabId in state.tabStatus) return { id: tabId, windowId: 1, status: state.tabStatus[tabId] };
         if (tabId === 4242) return { id: 4242, windowId: 1 };
         throw new Error('no such tab');
       },
@@ -112,7 +118,10 @@ function createFakeChrome(sessionStore: Record<string, any>) {
       async getRegisteredContentScripts() { return []; },
       async registerContentScripts() {},
       async unregisterContentScripts() {},
-      async executeScript() { return []; },
+      async executeScript(opts: any) {
+        state.executed.push({ tabId: opts?.target?.tabId, files: opts?.files ?? [] });
+        return [];
+      },
     },
     windows: { create() {}, async update() {} },
     i18n: { getMessage: (k: string) => k },
@@ -381,6 +390,88 @@ describe('background — 录制会话与步骤投递', () => {
     await send(state, { type: 'emit-step', dsl: { kind: 'assertVisible', locator: [] }, url: 'http://sut/login' }, { tab: { id: 4242 } });
     await tick(4);
     expect(FakeWebSocket.instances[0]!.payloads().at(-1)!.step.tabRef).toBe('sid-1|tab#0');
+  });
+
+  it('派生标签页里再打开的标签页同样加入会话（opener 可以是会话内任意标签）', async () => {
+    const { state } = await load();
+    const startPromise = send(state, { type: 'start', session: SESSION });
+    await tick();
+    FakeWebSocket.instances[0]!.accept();
+    await tick();
+    await startPromise;
+
+    for (const fn of state.tabListeners.created) fn({ id: 5555, openerTabId: 4242 });
+    await tick();
+    // Opened from the derived tab (tab#1), not from the main tab
+    for (const fn of state.tabListeners.created) fn({ id: 6666, openerTabId: 5555 });
+    await tick();
+
+    const st = await send(state, { type: 'get-state' });
+    expect(st.tabs).toEqual([
+      { tabId: 5555, tabRef: 'sid-1|tab#1' },
+      { tabId: 6666, tabRef: 'sid-1|tab#2' },
+    ]);
+    const opened = FakeWebSocket.instances[0]!.payloads().filter((p) => p.type === 'tab-event');
+    expect(opened.map((p) => p.event.tabRef)).toEqual(['sid-1|tab#1', 'sid-1|tab#2']);
+  });
+
+  it('会话外标签页打开的页面不加入会话', async () => {
+    const { state } = await load();
+    const startPromise = send(state, { type: 'start', session: SESSION });
+    await tick();
+    FakeWebSocket.instances[0]!.accept();
+    await tick();
+    await startPromise;
+
+    for (const fn of state.tabListeners.created) fn({ id: 7777, openerTabId: 9999 });
+    await tick();
+
+    const st = await send(state, { type: 'get-state' });
+    expect(st.tabs).toEqual([]);
+  });
+
+  it('SW 回收唤醒时新建的标签页仍被收养（onCreated 早于会话恢复完成）', async () => {
+    sessionStore.recordingSession = {
+      wsUrl: 'ws://sut/recorder',
+      sessionId: 'sid-9',
+      token: 'tok-9',
+      mode: 'fresh',
+      incognito: false,
+      webTabId: 77,
+      recordingTabId: 4242,
+      recordingTabs: [],
+      nextTabIndex: 1,
+      paused: false,
+      stepCount: 2,
+      pending: [],
+    };
+    const { state } = await load();
+    // The restore's socket is still connecting: `ready` has not completed, so a synchronous decision would see recordingTabId=null
+    expect(FakeWebSocket.instances).toHaveLength(1);
+    for (const fn of state.tabListeners.created) fn({ id: 6666, openerTabId: 4242 });
+    await tick();
+    FakeWebSocket.instances[0]!.accept();
+    await tick(8);
+
+    const st = await send(state, { type: 'get-state' });
+    expect(st.recording).toBe(true);
+    expect(st.tabs).toEqual([{ tabId: 6666, tabRef: 'sid-9|tab#1' }]);
+  });
+
+  it('页面已加载完才被收养的标签页补注入面板', async () => {
+    const { state } = await load();
+    const startPromise = send(state, { type: 'start', session: SESSION });
+    await tick();
+    FakeWebSocket.instances[0]!.accept();
+    await tick();
+    await startPromise;
+
+    state.tabStatus[6666] = 'complete'; // finished loading before adoption (restore window): its onUpdated was already missed
+    for (const fn of state.tabListeners.created) fn({ id: 6666, openerTabId: 4242 });
+    await tick(10);
+
+    expect(state.executed.filter((e) => e.tabId === 6666 && e.files.includes('content/panel.js'))).toHaveLength(1);
+    expect(state.sentToTabs.some((m) => m.tabId === 6666 && m.msg.type === 'start')).toBe(true);
   });
 
   it('录制标签页已关时恢复即判定录制结束并清会话', async () => {
