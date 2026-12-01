@@ -35,6 +35,11 @@ export interface StepRowLike {
 
 const clip = (s: string, n: number): string => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 const str = (v: unknown): string => (typeof v === 'string' ? v : '');
+/** Recorded tabRefs are `<sessionId>|tab#N`; the session id is noise in the UI, the "tab#N" part is the identity. */
+const tabLabel = (tabRef: string): string => {
+  const m = /\|(tab#\d+)$/.exec(tabRef);
+  return m ? m[1]! : tabRef;
+};
 
 /** Kind inference path: compiled[0]?.kind → ''. */
 export function getKind(row: StepRowLike): string {
@@ -142,9 +147,9 @@ function actionSummary(a: KnownAction, t: TFunction): string {
     case 'upload':
       return t('cases:stepSummary.act.upload');
     case 'switchTab':
-      return t('cases:stepSummary.act.switchTab', { tab: clip(str(a.tabRef), 20) });
+      return t('cases:stepSummary.act.switchTab', { tab: clip(tabLabel(str(a.tabRef)), 20) });
     case 'closeTab':
-      return t('cases:stepSummary.act.closeTab', { tab: clip(str(a.tabRef), 20) });
+      return t('cases:stepSummary.act.closeTab', { tab: clip(tabLabel(str(a.tabRef)), 20) });
     case 'extract':
       return t('cases:stepSummary.act.extract', { name: `{{${clip(str(a.varName), 30)}}}` });
     case 'aiTask':
@@ -235,7 +240,7 @@ function describeAction(a: KnownAction, t: TFunction): string[] {
   const matchKey = matchLabelKey(a);
   if (matchKey) push('cases:stepSummary.fieldAssertMatch', t(matchKey));
   push('cases:stepSummary.fieldAssertEquals', str(a.equals));
-  push('cases:stepSummary.fieldTab', str(a.tabRef));
+  push('cases:stepSummary.fieldTab', tabLabel(str(a.tabRef)));
   push('cases:stepSummary.fieldExtractVar', str(a.varName));
   push('cases:stepSummary.fieldInstruction', str(a.instruction));
   push('cases:stepSummary.fieldTable', str(a.table));

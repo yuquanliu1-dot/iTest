@@ -89,6 +89,11 @@ describe('stepSummary', () => {
     expect(stepSummary({ compiled: [{ kind: 'assertJson', locator: loc(), equals: { a: 1 } }] }, t)).toBe('断言 JSON');
   });
 
+  it('录制出的 tabRef 只显示 tab#N 部分（会话 id 是 UI 噪声）', () => {
+    expect(stepSummary({ compiled: [{ kind: 'switchTab', tabRef: '9f2c41aa-0b7e-4d33-8f0a-2cb1e5d4c777|tab#2' }] }, t)).toBe('切换标签页 tab#2');
+    expect(stepSummary({ compiled: [{ kind: 'closeTab', tabRef: '9f2c41aa-0b7e-4d33-8f0a-2cb1e5d4c777|tab#1' }] }, t)).toBe('关闭标签页 tab#1');
+  });
+
   it('extract 显示变量名', () => {
     expect(stepSummary({ compiled: [{ kind: 'extract', locator: loc(), varName: 'orderId', mode: 'completeValue' }] }, t)).toBe('提取 → {{orderId}}');
   });

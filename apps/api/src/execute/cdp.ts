@@ -188,6 +188,8 @@ interface DispatchOpts {
   /** This step's locator repair memory (written to step_locator_cache on AI-fallback success, read at the start of the step loop);
    *  matched by kind and injected at the tail of the tryFirstMatch candidate chain — a zero-LLM fallback. */
   repairLocator?: { current: { locator: Locator; actionKind: string } | null };
+  /** The step's recorded tab never opened in this replay (the routing fell back to the current page). */
+  tabMissing?: boolean;
 }
 
 /** The repair-cache locator available for the current action (null on kind mismatch, not injected). */
@@ -717,6 +719,9 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
     case 'switchTab': {
       let target = opts.ctx.tabMap?.get(action.tabRef);
       if (!target) {
+        // The recorded tab never opened in this replay: switching to some other page would hide the real problem,
+        // so the step fails with the tab-missing reason instead (the classifier files it under TabMissing).
+        if (opts.tabMissing) throw new Error(`tab-missing: ${action.tabRef}`);
         // Fuzzy-match fallback: when tabMap misses, take the last page in the context.
         try {
           const pages = page.context().pages();
@@ -1536,6 +1541,7 @@ async function runStepsInContext(
         ctx.liveView?.setPage(routing.page);
       }
       tabMissing = routing.missing === true;
+      opts.tabMissing = tabMissing;
       if (tabMissing) {
         tabMissingNote = `录制时的标签页 ${tabRefLabel(step.tabRef)} 未打开,本步在当前页执行`;
       }

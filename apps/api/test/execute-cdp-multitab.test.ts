@@ -186,6 +186,57 @@ describe('executeCaseInBrowser 多标签页回放', () => {
     expect(results[0]!.warning).toContain('tab#2');
   });
 
+  it('录制出的 switchTab 步骤切到目标页面，后续步骤留在该页执行', async () => {
+    const ctx = new FakeContext();
+    const main = new FakePage(ctx, 'main');
+    ctx.pages_.push(main);
+    let popup: FakePage | undefined;
+    main.onClick = (sel) => { if (sel === '#open') popup = ctx.openPopup('popup'); };
+
+    const results = await executeCaseInBrowser(
+      'case-switchtab',
+      [
+        { order: 1, tabRef: 'sid-5|tab#0', compiled: CLICK('#open') },
+        // The recorder emits the explicit switch between two steps of different tabs
+        { order: 2, tabRef: 'sid-5|tab#1', compiled: [{ kind: 'switchTab', tabRef: 'sid-5|tab#1' }] },
+        { order: 3, tabRef: 'sid-5|tab#1', compiled: CLICK('#in-popup') },
+      ],
+      { reportId: 'ut-switchtab' },
+      {} as Browser,
+      ctx as unknown as BrowserContext,
+    );
+
+    expect(results.map((r) => r.status)).toEqual(['passed', 'passed', 'passed']);
+    expect(popup!.broughtToFront).toBeGreaterThan(0);
+    expect(popup!.clicks).toEqual(['#in-popup']);
+    expect(main.clicks).toEqual(['#open']);
+    // A switch that landed is not a warning
+    expect(results[1]!.warning).toBeUndefined();
+  });
+
+  it('switchTab 的目标标签页从未打开 → 失败归因为 TabMissing（不再模糊匹配到别的页）', async () => {
+    const ctx = new FakeContext();
+    const main = new FakePage(ctx, 'main');
+    ctx.pages_.push(main);
+    main.onClick = (sel) => { if (sel === '#open') ctx.openPopup('popup'); };
+
+    const results = await executeCaseInBrowser(
+      'case-switchtab-missing',
+      [
+        { order: 1, tabRef: 'sid-6|tab#0', compiled: CLICK('#open') },
+        { order: 2, tabRef: 'sid-6|tab#2', compiled: [{ kind: 'switchTab', tabRef: 'sid-6|tab#2' }] },
+      ],
+      { reportId: 'ut-switchtab-missing' },
+      {} as Browser,
+      ctx as unknown as BrowserContext,
+    );
+
+    expect(results[0]!.status).toBe('passed');
+    expect(results[1]!.status).toBe('failed');
+    expect(results[1]!.failureReason).toBe('TabMissing');
+    expect(results[1]!.warning).toContain('tab#2');
+  });
+
   it('报告按步骤自己的 tabRef 记 tabIndex（不再一律记 0）', async () => {
     const ctx = new FakeContext();
     const main = new FakePage(ctx, 'main');

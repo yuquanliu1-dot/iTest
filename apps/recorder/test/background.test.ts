@@ -467,6 +467,58 @@ describe('background — 录制会话与步骤投递', () => {
     expect(sock.payloads().some((p) => p.type === 'step' && p.step.action.kind === 'closeTab')).toBe(false);
   });
 
+  it('跨标签页的连续步骤之间自动记 switchTab（同标签不重复记，切回原标签也记）', async () => {
+    const { state } = await load();
+    const startPromise = send(state, { type: 'start', session: SESSION });
+    await tick();
+    const sock = FakeWebSocket.instances[0]!;
+    sock.accept();
+    await tick();
+    await startPromise;
+
+    for (const fn of state.tabListeners.created) fn({ id: 5555, openerTabId: 4242 });
+    await tick();
+
+    // tab#0 click → tab#1 click, click (same tab: no extra switch) → tab#0 click
+    await send(state, { type: 'step', dsl: CLICK, tabRef: 'sid-1|tab#0' }, { tab: { id: 4242 } });
+    await send(state, { type: 'step', dsl: CLICK, tabRef: 'sid-1|tab#1' }, { tab: { id: 5555 } });
+    await send(state, { type: 'step', dsl: CLICK, tabRef: 'sid-1|tab#1' }, { tab: { id: 5555 } });
+    await send(state, { type: 'step', dsl: CLICK, tabRef: 'sid-1|tab#0' }, { tab: { id: 4242 } });
+    await tick(8);
+
+    const steps = sock.payloads().filter((p) => p.type === 'step').map((p) => p.step);
+    expect(steps.map((s) => s.action.kind)).toEqual(['click', 'switchTab', 'click', 'click', 'switchTab', 'click']);
+    // The switch step names its target tab on both the row and the action; url stays null (it is not a navigation)
+    expect(steps[1].tabRef).toBe('sid-1|tab#1');
+    expect(steps[1].action.tabRef).toBe('sid-1|tab#1');
+    expect(steps[1].url).toBe(null);
+    expect(steps[4].action.tabRef).toBe('sid-1|tab#0');
+    // The step counter advances for the switch step as well
+    const st = await send(state, { type: 'get-state' });
+    expect(st.stepCount).toBe(6);
+  });
+
+  it('面板内联步骤同样按发起标签页补记 switchTab（派生标签页的断言不落到主标签）', async () => {
+    const { state } = await load();
+    const startPromise = send(state, { type: 'start', session: SESSION });
+    await tick();
+    const sock = FakeWebSocket.instances[0]!;
+    sock.accept();
+    await tick();
+    await startPromise;
+
+    for (const fn of state.tabListeners.created) fn({ id: 5555, openerTabId: 4242 });
+    await tick();
+
+    await send(state, { type: 'step', dsl: CLICK, tabRef: 'sid-1|tab#0' }, { tab: { id: 4242 } });
+    await send(state, { type: 'emit-step', dsl: { kind: 'assertVisible', locator: [] }, url: null }, { tab: { id: 5555 } });
+    await tick(8);
+
+    const steps = sock.payloads().filter((p) => p.type === 'step').map((p) => p.step);
+    expect(steps.map((s) => s.action.kind)).toEqual(['click', 'switchTab', 'assertVisible']);
+    expect(steps[1].action.tabRef).toBe('sid-1|tab#1');
+  });
+
   it('会话外标签页打开的页面不加入会话', async () => {
     const { state } = await load();
     const startPromise = send(state, { type: 'start', session: SESSION });

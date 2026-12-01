@@ -14,6 +14,9 @@ let webTabId = null;
 // tab routing: tabIndex of opener-derived tabs; tab #0 is the main tab
 const recordingTabs = new Map(); // tabId -> tabIndex
 let nextTabIndex = 1;
+// The tab the last recorded step belongs to. The recording starts in tab#0, so two consecutive steps landing in
+// different tabs mean the user moved to another tab — that move is recorded as a switchTab step.
+let lastStepTabRef = null;
 // Recording options (recordHover / fillFlushMs), set from the in-page panel. Held here because a navigation destroys
 // the panel and the recorder together — without the background holding them, the options reset to the defaults on every
 // page load (the panel comes back unchecked / 250ms and the new frame's recorder starts with the defaults).
@@ -94,6 +97,7 @@ function sessionSnapshot() {
     recordingTabId,
     recordingTabs: [...recordingTabs.entries()],
     nextTabIndex,
+    lastStepTabRef,
     paused,
     stepCount,
     options: recorderOptions,
@@ -138,6 +142,9 @@ async function restoreSession() {
   recordingTabs.clear();
   for (const entry of s.recordingTabs ?? []) recordingTabs.set(entry[0], entry[1]);
   nextTabIndex = s.nextTabIndex ?? 1;
+  // The tab of the last recorded step: the session starts in tab#0, so a snapshot without it means the session
+  // never left that tab.
+  lastStepTabRef = s.lastStepTabRef ?? `${sessionId}|tab#0`;
   paused = !!s.paused;
   stepCount = s.stepCount ?? 0;
   recorderOptions = s.options ?? {};
@@ -365,6 +372,19 @@ function syncStepCount() {
   }
 }
 
+/** Records the user's move to another tab as a switchTab step — the counterpart of the closeTab step the recorder
+ *  emits when a session tab is closed. Two consecutive steps landing in different tabs mean a tab switch happened
+ *  between them (the step after the switch carries the new tab's ref), so the switch is recorded right before it:
+ *  the transcript then shows where the tab changed, and the replay switches explicitly instead of relying on the
+ *  per-step tabRef alone. */
+function recordTabSwitch(tabRef) {
+  if (!sessionId || tabRef === lastStepTabRef) return;
+  lastStepTabRef = tabRef;
+  sendOrQueue({ type: 'step', step: { action: { kind: 'switchTab', tabRef }, url: null, tabRef, componentKind: null } });
+  stepCount++;
+  syncStepCount();
+}
+
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // Every branch that depends on session state must await this before running — otherwise messages arriving during the
@@ -587,6 +607,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       paused = false;
       pendingSteps = [];
       recorderOptions = {}; // a new session starts from the default options
+      // The recording starts in tab#0: a step landing there is not a tab switch (set here, not in the tabs.create
+      // callback, so a step arriving before the page is created doesn't record a bogus switchTab).
+      lastStepTabRef = `${sessionId}|tab#0`;
       sessionLive = false;
       webTabId = sender.tab?.id ?? null;
       frameMap.clear();
@@ -637,6 +660,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       const url = msg.step?.url ?? msg.url ?? null;
       const tabRef = msg.step?.tabRef ?? msg.tabRef ?? `${sessionId}|tab#0`;
       const componentKind = msg.step?.componentKind ?? null;
+      // A step in another tab than the previous one means the user switched tabs in between: record the switch first.
+      recordTabSwitch(tabRef);
       sendOrQueue({ type: 'step', step: { action: dsl, url, tabRef, componentKind } });
       stepCount++;
       await persistSession();
@@ -659,7 +684,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // into, and a hardcoded tab#0 would put a derived tab's assertion on the main tab.
       const senderTabId = sender.tab?.id ?? recordingTabId;
       const tabIndex = senderTabId === recordingTabId ? 0 : (recordingTabs.get(senderTabId) ?? 0);
-      sendOrQueue({ type: 'step', step: { action: msg.dsl, url: msg.url ?? null, tabRef: `${sessionId}|tab#${tabIndex}`, componentKind: null } });
+      const tabRef = `${sessionId}|tab#${tabIndex}`;
+      // A step in another tab than the previous one means the user switched tabs in between: record the switch first.
+      recordTabSwitch(tabRef);
+      sendOrQueue({ type: 'step', step: { action: msg.dsl, url: msg.url ?? null, tabRef, componentKind: null } });
       stepCount++;
       await persistSession();
       syncStepCount();
@@ -717,6 +745,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         pendingSteps = [];
         sessionLive = false;
         stepCount = 0;
+        lastStepTabRef = null;
         frameMap.clear();
         chainCache.clear();
         pickState = null;
