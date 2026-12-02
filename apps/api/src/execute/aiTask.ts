@@ -578,6 +578,62 @@ async function settleAfterAction(page: Page): Promise<void> {
   await page.waitForTimeout(150);
 }
 
+/** A page the SUT opened in the browser context during one run. */
+interface OpenedTab {
+  page: Page;
+  /** ms epoch when the context's page event fired (the action-attribution boundary). */
+  at: number;
+}
+
+/** Watches the browser context's page channel for one aiTask run.
+ *  Why: the replay chain routes popups by the recorded tabRef and the exploration chain has a switch_tab tool — an NL step has
+ *  neither, so a click that opens a tab (window.open / target=_blank) leaves the current page byte-identical and reads as
+ *  「点了没反应」; the model retries a live control until the turn budget runs out (prod228 2026-12-01, SOC 大屏「通报总数」).
+ *  This watch only tells the model what happened — it deliberately does not switch pages: an aiTask step stays on its page.
+ *  Guarded: tests drive runAiTask with bare page stubs that have no context(). */
+function createTabWatch(page: Page): {
+  all(): OpenedTab[];
+  openedSince(t0: number): OpenedTab[];
+  waitForNew(t0: number, timeoutMs: number): Promise<void>;
+} {
+  const opened: OpenedTab[] = [];
+  const ctx = (page as { context?: () => unknown }).context?.() as
+    | { on?: (ev: 'page', fn: (p: Page) => void) => void }
+    | undefined;
+  if (typeof ctx?.on === 'function') ctx.on('page', (p) => opened.push({ page: p, at: Date.now() }));
+  const openedSince = (t0: number): OpenedTab[] => opened.filter((t) => t.at >= t0);
+  return {
+    all: () => [...opened],
+    openedSince,
+    // context.on('page') fires asynchronously after the triggering click resolves — callers that are about to declare
+    // 「no change」 give the channel a short grace. Returns as soon as a page shows up.
+    async waitForNew(t0: number, timeoutMs: number): Promise<void> {
+      const deadline = Date.now() + timeoutMs;
+      while (openedSince(t0).length === 0 && Date.now() < deadline) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+    },
+  };
+}
+
+/** URL of an opened tab; a closed/unreadable page degrades to empty (a popup can come and go within one step). */
+function tabUrl(p: Page): string {
+  try {
+    const closed = (p as { isClosed?: () => boolean }).isClosed;
+    if (typeof closed === 'function' && closed.call(p)) return '';
+    return p.url();
+  } catch {
+    return '';
+  }
+}
+
+/** Feedback line for the tabs one action opened (empty when none). */
+function renderOpenedTabs(tabs: OpenedTab[]): string {
+  const urls = tabs.map((t) => tabUrl(t.page)).filter(Boolean).slice(0, 5);
+  const listed = urls.length > 0 ? `（${urls.join('、')}）` : '';
+  return `（本步新开了 ${tabs.length} 个标签页${listed}；它们不在本轮截图和元素清单里。当前页没变化不代表点击无效，不要原样重试同一目标。若目标内容就在这些新标签页里，如实说明本步骤无法切换标签页。）`;
+}
+
 /** Executes a single action; returns the result description for the LLM + the stable selector resolved from coordinate actions.
  *  resolvedSelector is given only when resolution succeeds and the hit is page-unique (unique !== false) — null when non-unique,
  *  the reporting chain keeps the coordinate form and the solidify pipeline rejects the step conservatively.
@@ -1104,6 +1160,8 @@ export async function runAiTask(
   page.on?.('request', () => {
     requestCount += 1;
   });
+  // Popup channel: pages the SUT opens in this context (window.open / target=_blank) — see createTabWatch.
+  const tabWatch = createTabWatch(page);
   for (let turn = 1; turn <= maxTurns; turn++) {
     if (opts?.shouldAbort && (await opts.shouldAbort())) {
       throw new Error('计划运行已终止，AI 步骤中断');
@@ -1147,10 +1205,21 @@ export async function runAiTask(
       logger.warn({ err: e }, 'aiTask dumpElements failed; continuing without element list');
     }
     const vp = page.viewportSize() ?? { width: 1280, height: 800 };
+    // Roll-up of popups opened so far (the per-action line lives in lastResults and is cleared each turn; this keeps the
+    // fact visible — otherwise the model forgets by turn 3 and starts guessing why the current page looks stale).
+    const openedSoFar = tabWatch.all();
+    const openedTabsNote =
+      openedSoFar.length > 0
+        ? `本次步骤期间新开的标签页（不在本轮截图/元素清单里，动作仍只在当前页执行）：${openedSoFar
+            .slice(0, 5)
+            .map((t) => tabUrl(t.page) || '(空白页)')
+            .join('、')}`
+        : '';
     const userMessage = [
       `指令：${instruction}`,
       `当前 URL：${page.url()}`,
       `视口：${vp.width}x${vp.height}`,
+      openedTabsNote,
       imageNote,
       `可交互元素（JSON，box=[x1,y1,x2,y2] 为视口归一化 0-1000 坐标框，与截图对齐；动作坐标按同一坐标系输出）：${JSON.stringify(elements.slice(0, MAX_ELEMENTS))}`,
       subGoals ? renderSubGoals(subGoals) : '',
@@ -1381,6 +1450,8 @@ export async function runAiTask(
       const clickBefore: ChangeSnapshot | null = a.type === 'click'
         ? { url: page.url(), fingerprint: await pageFingerprint(page), requests: requestCount, messages: beforeMsgs }
         : null;
+      // Action window start: only pages opened after this instant are attributed to this action.
+      const actionT0 = Date.now();
       try {
         const outcome = await execAction(page, a, valueSub);
         lastResults.push(outcome.report);
@@ -1397,8 +1468,8 @@ export async function runAiTask(
             // The app's own toast/notice text (aria-live region) fed back as first-hand evidence — an unreadable screenshot is no excuse for a missed report.
             lastResults.push(`页面消息: ${newMsgs.slice(0, 3).map((m) => `"${m.slice(0, 160)}"`).join('、')}`);
           }
-          // Observable-change gate (explorbot hasObservablePageChange semantics): all four signals unchanged = an invalid
-          // click (target occluded/disabled/hit a non-interactive element). Counted into errStreak — 3 in a row on the same dead target triggers the self-check, cutting spinning.
+          // Popup attribution: a tab opened by this action is an effect even though the current page is unchanged —
+          // window.open is exactly the case where reading it as「没反应」is wrong.
           if (clickBefore) {
             const clickAfter: ChangeSnapshot = {
               url: page.url(),
@@ -1406,12 +1477,27 @@ export async function runAiTask(
               requests: requestCount,
               messages: afterMsgs,
             };
-            if (!hasObservableChange(clickBefore, clickAfter, newMsgs)) {
+            let opened = tabWatch.openedSince(actionT0);
+            if (opened.length === 0 && !hasObservableChange(clickBefore, clickAfter, newMsgs)) {
+              // The page event lands asynchronously: before declaring the target dead, give the popup channel a short grace
+              // (paid only when the four signals say「no change」).
+              await tabWatch.waitForNew(actionT0, 250);
+              opened = tabWatch.openedSince(actionT0);
+            }
+            if (opened.length > 0) {
+              lastResults.push(renderOpenedTabs(opened));
+            } else if (!hasObservableChange(clickBefore, clickAfter, newMsgs)) {
+              // Observable-change gate (explorbot hasObservablePageChange semantics): all four signals unchanged = an invalid
+              // click (target occluded/disabled/hit a non-interactive element). Counted into errStreak — 3 in a row on the same dead target triggers the self-check, cutting spinning.
               lastResults.push('[system] 页面无观测变化：点击已执行但 URL/画面/网络请求/消息区域均未变——目标可能被遮挡、禁用或命中了非交互元素。不要原样重试同一目标；换用元素清单坐标或换目标。');
               const selfCheck = noteStreakFailure(errStreak, streakKey);
               if (selfCheck) lastResults.push(selfCheck);
               logger.info({ target: sel ?? `@${(a as { x?: number }).x},${(a as { y?: number }).y}`, instruction: instruction.slice(0, 80) }, 'aiTask click no observable change');
             }
+          } else {
+            // fill/press: Enter in an input can just as well trigger window.open.
+            const opened = tabWatch.openedSince(actionT0);
+            if (opened.length > 0) lastResults.push(renderOpenedTabs(opened));
           }
         }
       } catch (e) {

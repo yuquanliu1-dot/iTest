@@ -653,6 +653,62 @@ describe('runAiTask', () => {
     expect(systems[0]).not.toContain('可用 web 服务');
     expect(systems[0]).not.toContain('ITEST_USERNAME');
   });
+
+  it('click 开出新标签页 → 反馈注明新开页、不判「无观测变化」，下一轮上下文带上已开标签页', async () => {
+    // prod228 2026-12-01: the SOC 大屏「通报总数」card opens its detail in a new tab via window.open; the current page stays
+    // byte-identical, so the old code told the model「页面无观测变化…不要原样重试」— it retried a live control until the budget ran out.
+    const calls: string[] = [];
+    const pageHandlers: Array<(p: unknown) => void> = [];
+    const openedTab = { url: () => 'https://sut.example/detail', isClosed: () => false };
+    const page = {
+      url: () => 'https://sut.example/dash',
+      context: () => ({ on: (ev: string, h: (p: unknown) => void) => { if (ev === 'page') pageHandlers.push(h); } }),
+      viewportSize: () => ({ width: 1280, height: 800 }),
+      screenshot: async () => Buffer.from('jpg'),
+      evaluate: async (fn: unknown) => (String(fn).includes('canvas') ? 0 : []),
+      goto: async () => {},
+      waitForLoadState: async () => {},
+      waitForTimeout: async () => {},
+      keyboard: { press: async () => {}, type: async () => {} },
+      mouse: { click: async () => {} },
+      locator: (selector: string) => ({
+        first: () => ({
+          click: async () => {
+            calls.push(`click:${selector}`);
+            // The context's page event lands asynchronously after the click resolves, like the real channel.
+            if (selector === '#report-count') setTimeout(() => pageHandlers.forEach((h) => h(openedTab)), 5);
+          },
+        }),
+      }),
+    } as unknown as Page;
+    const { llm, requests } = makeMockLlm([
+      { actions: [{ type: 'click', selector: '#report-count' }] },
+      { done: true, summary: '已打开通报详情' },
+    ]);
+
+    const summary = await runAiTask(page, '点开通报总数查看详情', llm);
+
+    expect(summary).toBe('已打开通报详情');
+    expect(calls).toContain('click:#report-count');
+    // Immediate feedback: the popup is named, and the dead-target hint must NOT fire.
+    expect(requests[1]).toContain('本步新开了 1 个标签页');
+    expect(requests[1]).toContain('https://sut.example/detail');
+    expect(requests[1]).not.toContain('页面无观测变化');
+    // Roll-up survives into later turns' context (lastResults is per-turn).
+    expect(requests[1]).toContain('本次步骤期间新开的标签页');
+  });
+
+  it('click 无新标签页且四信号不变 → 仍判「无观测变化」（宽限期不改变结论）', async () => {
+    const { page, calls } = makeStubPage();
+    const { llm, requests } = makeMockLlm([
+      { actions: [{ type: 'click', selector: '#dead' }] },
+      { done: true, summary: 'ok' },
+    ]);
+    await runAiTask(page, '点击无响应按钮', llm);
+    expect(calls).toContain('click:#dead');
+    expect(requests[1]).toContain('页面无观测变化');
+    expect(requests[1]).not.toContain('新开了');
+  });
 });
 
 describe('runAiTask 坐标解析：上浮/下沉/富化/唯一性门（命中树真实路径）', () => {
