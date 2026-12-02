@@ -3,6 +3,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import { URL } from 'url';
 import IORedis, { type Redis } from 'ioredis';
 import { logger } from '../logger.js';
+import { getRecorderSecret } from '../lib/recorder-secret.js';
 
 export interface RecorderTabEvent {
   kind: 'opened' | 'closed';
@@ -37,10 +38,6 @@ const sessions = new Map<string, RecorderSession>();
 /** steps/tabs fallback without Redis (single container/dev/tests): append semantics isomorphic to the Redis version. */
 const localSteps = new Map<string, unknown[]>();
 const localTabs = new Map<string, RecorderTabEvent[]>();
-const secret = process.env.RECORDER_TOKEN_SECRET ?? 'dev-secret-change-me';
-if (secret === 'dev-secret-change-me' && process.env.NODE_ENV === 'production') {
-  logger.warn('RECORDER_TOKEN_SECRET is using the default dev value; set a real secret in production');
-}
 const SESSION_TTL_S = 3600;
 const SESSION_PREFIX = 'itest:rec:';
 const STEPS_PREFIX = 'itest:rec-steps:';
@@ -240,6 +237,16 @@ export function attachRecorderWs(server: Server) {
     if (url.pathname !== '/recorder') return;
     const sessionId = url.searchParams.get('sessionId');
     const token = url.searchParams.get('token');
+    // Resolve the secret per connection: in production a missing/default secret throws (fail closed) and the socket
+    // is destroyed rather than silently accepting the public dev constant.
+    let secret: string;
+    try {
+      secret = getRecorderSecret();
+    } catch (err) {
+      logger.error({ err: (err as Error).message }, 'recorder upgrade rejected: recorder secret misconfigured');
+      socket.destroy();
+      return;
+    }
     if (!sessionId || !token || token !== secret) {
       socket.destroy();
       return;

@@ -128,9 +128,12 @@ stepsRoute.put('/:caseId/steps/reorder', async (req, res) => {
   if (stepIds.length !== rows.length || !stepIds.every((id) => existing.has(id))) {
     throw new HttpError(400, 'invalid_order', 'stepIds must cover exactly the case steps');
   }
-  for (let i = 0; i < stepIds.length; i++) {
-    await db.update(testSteps).set({ order: i + 1 }).where(eq(testSteps.id, stepIds[i]!));
-  }
+  // All order rewrites run in one transaction: a partial failure otherwise leaves duplicate/gapped `order` values.
+  await db.transaction(async (tx) => {
+    for (let i = 0; i < stepIds.length; i++) {
+      await tx.update(testSteps).set({ order: i + 1 }).where(eq(testSteps.id, stepIds[i]!));
+    }
+  });
   const sorted = await db
     .select()
     .from(testSteps)
@@ -150,11 +153,14 @@ stepsRoute.delete('/:caseId/steps/:stepId', async (req, res) => {
   const target = rows.find((r) => r.id === req.params.stepId);
   if (!target) throw new HttpError(404, 'not_found', 'step not found');
   const remaining = rows.filter((r) => r.id !== target.id).map((r) => r.id);
-  await db.delete(testSteps).where(inArray(testSteps.id, [target.id]));
-  // Remaining steps' orders compacted to 1..n
-  for (let i = 0; i < remaining.length; i++) {
-    await db.update(testSteps).set({ order: i + 1 }).where(eq(testSteps.id, remaining[i]!));
-  }
+  // Delete + order compaction in one transaction: a partial failure otherwise leaves a deleted step with un-compacted orders.
+  await db.transaction(async (tx) => {
+    await tx.delete(testSteps).where(inArray(testSteps.id, [target.id]));
+    // Remaining steps' orders compacted to 1..n
+    for (let i = 0; i < remaining.length; i++) {
+      await tx.update(testSteps).set({ order: i + 1 }).where(eq(testSteps.id, remaining[i]!));
+    }
+  });
   await invalidateCasesCacheForCase(req.params.caseId!);
   res.json({ ok: true });
 });

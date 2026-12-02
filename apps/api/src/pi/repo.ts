@@ -503,8 +503,18 @@ async function cloneFirst(target: string, info: ProjectRepo, bounds: ShallowBoun
 }
 
 async function fetchAndReset(target: string, info: ProjectRepo, ref: string, bounds: ShallowBounds = {}): Promise<string> {
-  // 1. dirty check: tracked modifications / untracked files → stash
-  const status = await runGitIn(target, ['status', '--porcelain']).catch(() => '');
+  // 1. dirty check: tracked modifications / untracked files → stash.
+  // If `git status` fails we must NOT treat the tree as clean: doing so skips the stash below, and the
+  // `reset --hard` that follows would then discard the user's uncommitted work. Abort the checkout instead.
+  let status: string;
+  try {
+    status = await runGitIn(target, ['status', '--porcelain']);
+  } catch (e) {
+    throw new RepoUnavailableError(
+      'fetch_failed',
+      `git status failed, aborting checkout to avoid discarding local changes: ${(e as Error).message}`,
+    );
+  }
   let stashRef: string | null = null;
   if (status.trim().length > 0) {
     const stashOut = await runGitIn(target, ['stash', 'push', '--include-untracked', '-m', `itest-auto-${Date.now()}`]);

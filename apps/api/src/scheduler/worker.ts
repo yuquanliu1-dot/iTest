@@ -5,8 +5,8 @@
  *   1. SELECT the plan row; if missing / enabled=false → return (job was deleted in the UI, swallow it).
  *   2. enqueuePlanRun({ callerUser: null, trigger: { source: 'schedule', scheduleId, userId } })
  *      callerUser=null skips project visibility checks (the schedule row exists = validated at creation).
- *   3. UPDATE last_run_at=now() + compute next_run_at once with cron-parser and write it back,
- *      without depending on BullMQ's internal keys, so the UI can show it immediately.
+ *   3. UPDATE next_run_at (next cron slot — a calendar fact, advanced regardless of outcome) and, only when the
+ *      enqueue succeeded, last_run_at=now(). A fire that failed to enqueue must not read as "ran just now" in the UI.
  */
 import { eq } from 'drizzle-orm';
 import cronParser from 'cron-parser';
@@ -34,6 +34,7 @@ export async function processScheduleFire(scheduleId: string): Promise<void> {
   }
   if (!row.enabled) return;
 
+  let enqueued = false;
   try {
     const { runId } = await enqueuePlanRun({
       planId: row.planId,
@@ -44,14 +45,16 @@ export async function processScheduleFire(scheduleId: string): Promise<void> {
       },
       callerUser: null,
     });
+    enqueued = true;
     logger.info({ scheduleId, runId, planId: row.planId }, 'scheduled plan run enqueued');
   } catch (e) {
     logger.error({ err: (e as Error).message, scheduleId }, 'scheduled run enqueue failed');
-    // Don't throw: avoids BullMQ dead-lettering; users can watch schedule.last_run_at advance in the UI
+    // Don't throw: avoids BullMQ dead-lettering. But do not claim the run happened — last_run_at is left untouched;
+    // only next_run_at advances below (the next cron slot is still a calendar fact regardless of this failure).
   }
 
   const nextRunAt = computeNextRunAt(row);
   await db.update(planSchedules)
-    .set({ lastRunAt: new Date(), nextRunAt, updatedAt: new Date() })
+    .set({ ...(enqueued ? { lastRunAt: new Date() } : {}), nextRunAt, updatedAt: new Date() })
     .where(eq(planSchedules.id, scheduleId));
 }

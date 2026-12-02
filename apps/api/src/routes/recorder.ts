@@ -17,6 +17,7 @@ import { invalidateCasesCache } from '../services/cases.service.js';
 import { encrypt } from '../lib/secret-crypto.js';
 import { migrateAction } from '../lib/step-migration.js';
 import { logger } from '../logger.js';
+import { getRecorderSecret } from '../lib/recorder-secret.js';
 
 export const recorderRoute = Router();
 
@@ -105,7 +106,7 @@ recorderRoute.post('/sessions', async (req, res) => {
   void persistSession(session);
   res.json({
     sessionId: session.sessionId,
-    wsToken: process.env.RECORDER_TOKEN_SECRET ?? 'dev-secret-change-me',
+    wsToken: getRecorderSecret(),
     wsUrl: buildRecorderWsUrl(),
     resolvedUrl,
     mode: body.mode,

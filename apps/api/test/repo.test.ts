@@ -97,6 +97,23 @@ describe('checkoutRepo end-to-end (local bare repo)', () => {
     await fs.rm(bare, { recursive: true, force: true });
   }, 30_000);
 
+  it('git status 失败时中止 checkout，不 reset 丢弃本地改动', async () => {
+    const bare = await makeBareRepo();
+    await pool.query(`UPDATE projects SET repo_url=$1, default_branch='main', provider='github' WHERE id=$2`, [bare, projectId]);
+    const { checkoutRepo, RepoUnavailableError } = await import('../src/pi/repo.js');
+    // Simulate an existing checkout whose `git status` fails: a .git directory with a corrupt HEAD.
+    // The old implementation swallowed the failure as an empty status (treated as clean), skipped the stash,
+    // and the following `reset --hard` silently discarded the user's uncommitted work.
+    const target = path.join(reposRoot, 'repos', reqId);
+    await fs.mkdir(path.join(target, '.git'), { recursive: true });
+    await fs.writeFile(path.join(target, '.git', 'HEAD'), 'not-a-valid-ref\n');
+    await fs.writeFile(path.join(target, 'local-work.txt'), 'keep me');
+    await expect(checkoutRepo(reqId)).rejects.toBeInstanceOf(RepoUnavailableError);
+    expect(await fs.readFile(path.join(target, 'local-work.txt'), 'utf8')).toBe('keep me');
+    await fs.rm(target, { recursive: true, force: true });
+    await fs.rm(bare, { recursive: true, force: true });
+  }, 30_000);
+
   it('并发冷 checkout：先锁后检串行化，双请求都成功且目标一致（3 副本同检竞态回归）', async () => {
     const bare = await makeBareRepo();
     await pool.query(`UPDATE projects SET repo_url=$1, default_branch='main', provider='github' WHERE id=$2`, [bare, projectId]);
