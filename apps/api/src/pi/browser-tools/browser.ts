@@ -91,12 +91,14 @@ async function endAction(deps: ToolDeps, w: ActionWindow): Promise<ActionOutcome
  *  `:visible` only means "has a box", not "on screen" — still x≈-1103) and then positional chains, burning turns.
  *  Report where the target actually is and what a reachable alternative looks like. */
 async function offViewportHint(page: ToolDeps['page'], target: string): Promise<string> {
-  const vp = page.viewportSize() ?? { width: 1280, height: 800 };
+  const vp = page.viewportSize();
   const box = await page.locator(target).first().boundingBox().catch(() => null);
-  const where = box
-    ? `目标框 x=${Math.round(box.x)} y=${Math.round(box.y)} w=${Math.round(box.width)} h=${Math.round(box.height)}，视口 ${vp.width}x${vp.height}`
-    : `视口 ${vp.width}x${vp.height}`;
-  return `。诊断：${where}——目标在可视区外，且页面不会把它滚进视野（大屏固定布局或不可滚动）。:visible 只表示「元素有尺寸」，不代表在屏幕内。请改用元素清单/可点击元素清单里视口内的目标（或滚动、切换标签页后重试）；若该入口只在更宽的窗口下可见，如实说明它在当前视口不可达。`;
+  const where = [
+    box ? `目标框 x=${Math.round(box.x)} y=${Math.round(box.y)} w=${Math.round(box.width)} h=${Math.round(box.height)}` : '',
+    vp ? `视口 ${vp.width}x${vp.height}` : '',
+  ].filter(Boolean).join('，');
+  const prefix = where ? `。诊断：${where}——` : '。诊断：';
+  return `${prefix}目标在可视区外，且页面没有把它滚进视野（页面比视口宽/高且不可滚动，或目标位于固定定位层）。:visible 只表示「元素有尺寸」，不代表在屏幕内。请改用元素清单/可点击元素清单里视口内的目标（或滚动、切换标签页后重试）；若该入口只在更宽的窗口下可见，如实说明它在当前视口不可达。`;
 }
 
 /** Brittle-selector unified rejection text (click/fill/screenshot/read_text share the same wording). */
