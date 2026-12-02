@@ -83,6 +83,22 @@ async function endAction(deps: ToolDeps, w: ActionWindow): Promise<ActionOutcome
   return { effect: deps.page.url() !== w.beforeUrl ? 'navigated' : 'none', note: '' };
 }
 
+/** Diagnosis for a click Playwright refused with「Element is outside of the viewport」.
+ *
+ *  Why (prod228 2026-12-02 态势感知 big screen): the layout is wider than the 1280×800 viewport and the page
+ *  never scrolls it into view (fixed big-screen layout), so `.text` elements resolve to x≈-1103 — Playwright
+ *  cannot click them. The raw error told the model nothing; it answered with `.text:visible` (Playwright's
+ *  `:visible` only means "has a box", not "on screen" — still x≈-1103) and then positional chains, burning turns.
+ *  Report where the target actually is and what a reachable alternative looks like. */
+async function offViewportHint(page: ToolDeps['page'], target: string): Promise<string> {
+  const vp = page.viewportSize() ?? { width: 1280, height: 800 };
+  const box = await page.locator(target).first().boundingBox().catch(() => null);
+  const where = box
+    ? `目标框 x=${Math.round(box.x)} y=${Math.round(box.y)} w=${Math.round(box.width)} h=${Math.round(box.height)}，视口 ${vp.width}x${vp.height}`
+    : `视口 ${vp.width}x${vp.height}`;
+  return `。诊断：${where}——目标在可视区外，且页面不会把它滚进视野（大屏固定布局或不可滚动）。:visible 只表示「元素有尺寸」，不代表在屏幕内。请改用元素清单/可点击元素清单里视口内的目标（或滚动、切换标签页后重试）；若该入口只在更宽的窗口下可见，如实说明它在当前视口不可达。`;
+}
+
 /** Brittle-selector unified rejection text (click/fill/screenshot/read_text share the same wording). */
 function brittleReject(tool: string, sel: string, reason: string): string {
   return `${tool} ${sel}: error 脆弱 selector 被拒（${reason}）。改用元素清单里给出的 selector。`;
@@ -283,6 +299,7 @@ export function createClickTool(deps: ToolDeps) {
     description: '点击页面元素。target 用元素清单里的 selector，或最近一次 observe 语义树里的 ref（写成 aria-ref=e12）。不要自造 XPath/位置链，会被拒收。',
     promptGuidelines: [
       '点击前确认目标在最近一次 observe 的元素清单里；点击后必先 observe 确认页面变化再决策',
+      '元素有尺寸（:visible）不等于在屏幕内：反馈提示「目标在可视区外」时换视口内的目标，不要加 :visible 或位置链重试',
       '被平台判为破坏性/不可逆的入口会被拒收——不要重试或改写措辞绕过，改为 report_finding 描述该入口的风险',
     ],
     parameters: Type.Object({ target: Type.String({ description: '目标元素 CSS selector（取自元素清单）' }) }),
@@ -332,9 +349,14 @@ export function createClickTool(deps: ToolDeps) {
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
+        // Off-viewport failures get a locational diagnosis instead of the generic「先 observe」line — observing
+        // will show the same page and the same off-screen target, so that guidance only wastes another turn.
+        const offViewport = /outside of the viewport/i.test(msg);
         return toolErr(
-          `点击失败：${msg.slice(0, 120)}`,
-          `click ${target}: error ${msg.slice(0, 200)}。先 observe 核对当前页面（弹窗/跳转/加载中都会让目标消失）。`,
+          offViewport ? '点击失败：目标在可视区外' : `点击失败：${msg.slice(0, 120)}`,
+          offViewport
+            ? `click ${target}: error ${msg.slice(0, 160)}${await offViewportHint(deps.page, target)}`
+            : `click ${target}: error ${msg.slice(0, 200)}。先 observe 核对当前页面（弹窗/跳转/加载中都会让目标消失）。`,
           label,
           validatedRoleLocator,
         );

@@ -35,6 +35,8 @@ interface FakePageOpts {
   ariaSnapshotResult?: string | Error;
   /** locator().first().click() rejects with this (stale-ref / timeout path). */
   clickError?: Error;
+  /** Return value of locator().first().boundingBox() (off-viewport diagnosis after a click error). */
+  locatorBoundingBox?: { x: number; y: number; width: number; height: number };
   /** Return value of getByRole(role, {name}).count() — the role-locator validation probe. Error instance = getByRole throws. Default 1. */
   roleLocatorCount?: number | Error;
 }
@@ -63,6 +65,7 @@ function makeFakePage(opts: FakePageOpts = {}) {
         calls.typed.push(v);
       },
       inputValue: async () => (opts.inputValueSeq && opts.inputValueSeq.length > 0 ? opts.inputValueSeq.shift() : opts.inputValue ?? ''),
+      boundingBox: async () => opts.locatorBoundingBox ?? null,
       waitFor: async () => undefined,
       selectOption: async () => undefined,
       innerText: async () => '文本',
@@ -202,6 +205,37 @@ describe('pi 探索工具层', () => {
     expect(r2.isError).toBe(true);
     expect(fake.calls.clicks).toHaveLength(0);
     expect(fake.calls.typed).toHaveLength(0);
+  }, 20000);
+
+  it('click 目标在可视区外：错误行给目标框/视口坐标与替代方向，不再给「先 observe」误导', async () => {
+    // prod228 2026-12-02 态势感知 big screen: a fixed layout wider than the 1280×800 viewport leaves `.text`
+    // elements at x≈-1103; the raw Playwright error taught the model nothing, so it retried with `:visible`
+    // (which only means "has a box") and then positional chains, burning turns.
+    const { createClickTool } = await import('../src/pi/browser-tools/browser.js');
+    const fake = makeFakePage({
+      clickError: new Error("locator.click: Element is outside of the viewport\nCall log:\n  - waiting for locator('.text').first()"),
+      locatorBoundingBox: { x: -1103, y: 633, width: 97, height: 28 },
+    });
+    const click = createClickTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+
+    const r = await click.execute('c1', { target: '.text' });
+    expect(r.isError).toBe(true);
+    const text = JSON.stringify(r.content);
+    expect(text).toContain('可视区外');
+    expect(text).toContain('x=-1103');
+    expect(text).toContain('1280x800');
+    expect(text).toContain(':visible 只表示「元素有尺寸」');
+    expect(text).not.toContain('先 observe 核对当前页面');
+  }, 20000);
+
+  it('click 其他失败保持原指引（先 observe）', async () => {
+    const { createClickTool } = await import('../src/pi/browser-tools/browser.js');
+    const fake = makeFakePage({ clickError: new Error('Timeout 5000ms exceeded waiting for locator(".gone")') });
+    const click = createClickTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+
+    const r = await click.execute('c1', { target: '.gone' });
+    expect(r.isError).toBe(true);
+    expect(JSON.stringify(r.content)).toContain('先 observe 核对当前页面');
   }, 20000);
 
   it('fill 凭据占位符：替换后写入真实值；回读不一致只报长度（不回显凭据）', async () => {
