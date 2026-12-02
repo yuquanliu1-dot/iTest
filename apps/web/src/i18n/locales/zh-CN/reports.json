@@ -51,6 +51,8 @@
   "detail": {
     "stepTimeline": "步骤时间线",
     "waitingFirstStep": "执行中，等待第 1 步结果…",
+    "caseLevelAssert": "用例级预期结果（终态判定）",
+    "caseLevelTag": "终态",
     "noStepsResult": "无步骤结果",
     "summaryTitle": "汇总",
     "metadataTitle": "元数据",
@@ -111,7 +113,8 @@
   },
   "summary": {
     "totalSteps": "总步骤",
-    "aiCalls": "AI 调用"
+    "aiCalls": "AI 调用",
+    "caseLevel": "用例级预期结果"
   },
   "aiUsage": "AI {{count}} 次调用 · {{tokens}} tokens · {{seconds}}s{{cacheHitSuffix}}",
   "aiCallsSummary": "{{count}} 次 · {{tokens}} tokens · {{seconds}}s{{cacheHitSuffix}}",

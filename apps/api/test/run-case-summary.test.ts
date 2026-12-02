@@ -49,4 +49,22 @@ describe('buildSummary — 入口未落地归因标记', () => {
     const base: PreflightReport = { urlReachable: true, loggedIn: true, durationMs: 1 };
     expect(buildSummary([failedStep], { ...base, initNav: { targetUrl: 'u', landed: false } })).toContain('InitNavRedirected(→unknown)');
   });
+
+  it('用例级判定（order=-1）不计入步数，失败单独标注', async () => {
+    // prod228 2026-12-02: a 38-step case whose steps all passed was summarized as "39 steps, 38 passed, 1 failed"
+    // — the appended case-level vision verdict was counted as a step, hiding that the final-state expectation failed.
+    const { buildSummary } = await import('../src/execute/runCase.js');
+    const verdict: ExecStepResult = {
+      order: -1, status: 'failed', durationMs: 0, startedAt: new Date().toISOString(),
+      error: 'case-level vision assert failed: ...',
+    };
+    const s = buildSummary([passedStep, passedStep, verdict], undefined);
+    expect(s).toContain('2 steps, 2 passed, 0 failed');
+    expect(s).toContain('case-level expectation failed');
+  });
+
+  it('用例级判定通过（不追加失败步）→ 不出现判定标注', async () => {
+    const { buildSummary } = await import('../src/execute/runCase.js');
+    expect(buildSummary([passedStep], undefined)).toBe('1 steps, 1 passed, 0 failed');
+  });
 });

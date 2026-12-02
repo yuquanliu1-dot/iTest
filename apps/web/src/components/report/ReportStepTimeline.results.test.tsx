@@ -70,6 +70,46 @@ describe('ReportStepTimeline · 请求与返回结果同时展示', () => {
   });
 });
 
+/**
+ * The case-level vision verdict (order=-1, no tabIndex) runs after every step of the case, but the timeline groups
+ * rows by tabIndex — grouping it into tab #0 rendered it right after the first tab's steps and read as "the
+ * assertion ran before the remaining tabs". It must sit in its own block after all tab groups.
+ */
+describe('ReportStepTimeline · 用例级预期结果的展示位置', () => {
+  const steps: StepResult[] = [
+    { order: 1, status: 'passed', durationMs: 10, tabIndex: 0, compiled: [{ kind: 'click' }] },
+    { order: 2, status: 'passed', durationMs: 10, tabIndex: 1, compiled: [{ kind: 'switchTab' }] },
+    {
+      order: -1,
+      status: 'failed',
+      durationMs: 0,
+      error: 'case-level vision assert failed: 终态与预期不符',
+      visionAssert: { passed: false, reason: '终态与预期不符' },
+    },
+  ];
+
+  it('用例级判定排在所有标签页分组之后（不并入 tab #0）', () => {
+    const { container } = render(<ReportStepTimeline stepResults={steps} isRunning={false} />);
+    const groups = Array.from(container.querySelectorAll('div')).filter((d) => /^tab #\d+$/.test(d.textContent ?? ''));
+    expect(groups.map((g) => g.textContent)).toEqual(['tab #0', 'tab #1']);
+    // The verdict's own header block comes after the last tab group.
+    const verdictHeader = Array.from(container.querySelectorAll('div')).find(
+      (d) => d.textContent === '用例级预期结果（终态判定）',
+    );
+    expect(verdictHeader).toBeTruthy();
+    const lastTab = groups[groups.length - 1]!;
+    expect(
+      lastTab.compareDocumentPosition(verdictHeader!) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+  });
+
+  it('用例级判定不显示成「#-1」序号', () => {
+    render(<ReportStepTimeline stepResults={steps} isRunning={false} />);
+    expect(screen.queryByText(/#-1/)).toBeNull();
+    expect(screen.getAllByText(/终态/).length).toBeGreaterThan(0);
+  });
+});
+
 /** runCommand step: the report must show the executed command, the exit code and the captured streams. */
 const commandStep: StepResult = {
   order: 1,

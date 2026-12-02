@@ -139,8 +139,12 @@ export default function ReportDetail() {
     : isRunning ? fullDateTime(data.createdAt) : null;
 
   const stepResults = (data.stepResults as StepResult[]) ?? [];
-  const passed = stepResults.filter((s) => s.status === 'passed').length;
-  const failed = stepResults.filter((s) => s.status === 'failed').length;
+  // The case-level vision verdict is appended with order=-1 and is not a step: counting it into the step totals
+  // made a 38-step case read as "39 steps / 1 failed" — as if a step had failed. It gets its own line.
+  const caseLevel = stepResults.filter((s) => s.order < 0);
+  const realSteps = stepResults.filter((s) => s.order >= 0);
+  const passed = realSteps.filter((s) => s.status === 'passed').length;
+  const failed = realSteps.filter((s) => s.status === 'failed').length;
   // AI call summary: full sum of step aiUsage + visionAssert.aiUsage
   const aiTotal = stepResults.reduce(
     (acc, s) => {
@@ -322,6 +326,16 @@ export default function ReportDetail() {
               <MetaRow label={t('reports:summary.totalSteps')} value={<span style={{ fontSize: 14, fontWeight: 600, color: 'var(--foreground)' }}>{stepResults.length}</span>} />
               <MetaRow label={t('cases:status.passed')} value={<span style={{ fontSize: 14, fontWeight: 600, color: 'var(--success)' }}>{passed}</span>} />
               <MetaRow label={t('cases:status.failed')} value={<span style={{ fontSize: 14, fontWeight: 600, color: 'var(--destructive)' }}>{failed}</span>} />
+              {caseLevel.length > 0 && (
+                <MetaRow
+                  label={t('reports:summary.caseLevel')}
+                  value={
+                    <span style={{ fontSize: 14, fontWeight: 600, color: caseLevel.some((s) => s.status === 'failed') ? 'var(--destructive)' : 'var(--success)' }}>
+                      {caseLevel.some((s) => s.status === 'failed') ? t('cases:status.failed') : t('cases:status.passed')}
+                    </span>
+                  }
+                />
+              )}
               {aiTotal.calls > 0 && (
                 <MetaRow
                   label={t('reports:summary.aiCalls')}

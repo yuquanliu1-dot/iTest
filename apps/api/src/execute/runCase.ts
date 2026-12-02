@@ -646,9 +646,15 @@ async function runCaseOnceInner(
 }
 
 export function buildSummary(steps: ExecStepResult[], preflight: PreflightReport | undefined): string {
-  const passed = steps.filter((r) => r.status === 'passed').length;
-  const base = `${steps.length} steps, ${passed} passed, ${steps.length - passed} failed`;
-  if (!preflight) return base;
+  // The case-level vision verdict is appended with order=-1 and is not a step: counting it as one made the summary
+  // read as "39 steps, 38 passed, 1 failed" for a 38-step case, hiding that every step passed and the final-state
+  // expectation did not. Count the steps, then report the verdict separately.
+  const caseLevel = steps.filter((r) => r.order < 0);
+  const realSteps = steps.filter((r) => r.order >= 0);
+  const passed = realSteps.filter((r) => r.status === 'passed').length;
+  const base = `${realSteps.length} steps, ${passed} passed, ${realSteps.length - passed} failed`;
+  const verdictTag = caseLevel.some((r) => r.status === 'failed') ? ' · case-level expectation failed' : '';
+  if (!preflight) return `${base}${verdictTag}`;
   const tags: string[] = [];
   if (!preflight.urlReachable) tags.push('URLUnreachable');
   if (!preflight.loggedIn) tags.push('NotLoggedIn');
@@ -656,5 +662,6 @@ export function buildSummary(steps: ExecStepResult[], preflight: PreflightReport
   // Entrance-miss attribution (prod228 4a39c9b9: deep link bounced by the SUT's route guard — steps then fail on the wrong page;
   // the tag separates "entrance never reached" from "steps are wrong"). Rendered on the report page via data.summary.
   if (preflight.initNav && !preflight.initNav.landed) tags.push(`InitNavRedirected(→${preflight.initNav.finalUrl ?? 'unknown'})`);
-  return tags.length ? `${base} · preflight: ${tags.join(',')}` : base;
+  const preflightTag = tags.length ? ` · preflight: ${tags.join(',')}` : '';
+  return `${base}${verdictTag}${preflightTag}`;
 }

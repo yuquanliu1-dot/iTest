@@ -123,12 +123,18 @@ export default function ReportStepTimeline({ stepResults, isRunning, onZoomOpenC
     onZoomOpenChange?.(zoomIndex !== null);
   }, [zoomIndex, onZoomOpenChange]);
 
-  const hasTabs = stepResults.some((s) => typeof s.tabIndex === 'number');
+  // The case-level vision verdict is appended with order=-1 and carries no tabIndex: it runs after every step of
+  // the case (the final-state judgment), so it must not fall into tab group #0 — grouping it there made it render
+  // right after the first tab's steps and read as "the assertion ran before the remaining tabs". It gets its own
+  // block after all tab groups.
+  const caseLevelSteps = stepResults.filter((s) => s.order < 0);
+  const stepRows = stepResults.filter((s) => s.order >= 0);
+  const hasTabs = stepRows.some((s) => typeof s.tabIndex === 'number');
   // Group by tabIndex: steps without a tabIndex go into tab group #0 (backward compatible with phase1 reports)
   const grouped: Array<{ tabIndex: number; steps: StepResult[] }> = [];
   if (hasTabs) {
     const map = new Map<number, StepResult[]>();
-    for (const s of stepResults) {
+    for (const s of stepRows) {
       const idx = s.tabIndex ?? 0;
       const arr = map.get(idx) ?? [];
       arr.push(s);
@@ -138,7 +144,7 @@ export default function ReportStepTimeline({ stepResults, isRunning, onZoomOpenC
       grouped.push({ tabIndex: idx, steps: arr });
     }
   } else {
-    grouped.push({ tabIndex: 0, steps: stepResults });
+    grouped.push({ tabIndex: 0, steps: stepRows });
   }
   // The lightbox is indexed by "image" rather than "step": one step may carry both an execution screenshot and a vision-assertion screenshot.
   // Indexed by step, clicking the second thumbnail would land on that step and re-render the first image (the covered one could never be zoomed).
@@ -157,6 +163,8 @@ export default function ReportStepTimeline({ stepResults, isRunning, onZoomOpenC
 
   const renderStepRow = (s: StepResult, key: string | number) => {
     const passed = s.status === 'passed';
+    // The case-level verdict has no step number (it is not a step) — a raw "#-1" reads like "before step 1".
+    const orderLabel = s.order < 0 ? t('reports:detail.caseLevelTag') : `#${s.order}`;
     return (
       <div
         key={key}
@@ -166,7 +174,7 @@ export default function ReportStepTimeline({ stepResults, isRunning, onZoomOpenC
           className="font-mono text-[12px] shrink-0 mt-0.5 w-[44px]"
           style={{ color: passed ? 'var(--success)' : 'var(--destructive)' }}
         >
-          {passed ? '✓' : '✕'} #{s.order}
+          {passed ? '✓' : '✕'} {orderLabel}
         </span>
         <div className="flex-1 min-w-0 flex flex-col gap-1.5">
           {/* Step description: isomorphic with the case detail page's step list — kind label + instruction; falls back to the action summary when there is no instruction; not rendered when a historical report lacks the snapshot */}
@@ -375,6 +383,19 @@ export default function ReportStepTimeline({ stepResults, isRunning, onZoomOpenC
                 ))}
               </div>
             )))}
+          {caseLevelSteps.length > 0 && (
+            <div>
+              <div
+                className="px-5 py-[6px] text-[10px] font-mono"
+                style={{ color: 'var(--muted-foreground)', background: 'var(--muted)' }}
+              >
+                {t('reports:detail.caseLevelAssert')}
+              </div>
+              {caseLevelSteps.map((s, i) => (
+                <div data-stagger-item key={`case-${i}`}>{renderStepRow(s, `case-${i}`)}</div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 

@@ -53,6 +53,8 @@
   "detail": {
     "stepTimeline": "Step timeline",
     "waitingFirstStep": "Executing, waiting for step 1…",
+    "caseLevelAssert": "Case-level expectation (final-state verdict)",
+    "caseLevelTag": "final",
     "noStepsResult": "No step results",
     "summaryTitle": "Summary",
     "metadataTitle": "Metadata",
@@ -113,7 +115,8 @@
   },
   "summary": {
     "totalSteps": "Total steps",
-    "aiCalls": "AI calls"
+    "aiCalls": "AI calls",
+    "caseLevel": "Case-level expectation"
   },
   "aiUsage": "AI {{count}} calls · {{tokens}} tokens · {{seconds}}s{{cacheHitSuffix}}",
   "aiUsage_one": "AI {{count}} call · {{tokens}} tokens · {{seconds}}s{{cacheHitSuffix}}",
