@@ -44,7 +44,7 @@ import { runSendSyslog, type SyslogStepResult } from './sendSyslog.js';
 import { runCaseVisionAssert } from './visionAssert.js';
 import { createConsoleCapture } from './consoleCapture.js';
 import { newAiUsage, type AiUsageStat, type AiUsageAccumulator, type AiUsageAddend } from './aiUsage.js';
-import { annotateAction, clearAnnotation, type LiveViewHandle } from './liveView.js';
+import { annotateAction, clearAnnotation, emitAction, type LiveViewHandle } from './liveView.js';
 import { missingVarHint, type PlanVarScope } from './planVars.js';
 
 const SCREENSHOTS_DIR = join(process.cwd(), 'screenshots');
@@ -163,6 +163,8 @@ interface DispatchOpts {
   ctx: ExecContext;
   /** Current step id (for sensitive-fill decryption) */
   stepId?: string;
+  /** Current step's natural-language instruction (the live-view action-trace label; empty for recorded cases). */
+  stepInstruction?: string;
   /** Owning case id (for aiTask runtime-cache eligibility; absent for callers without case context like executeSteps) */
   caseId?: string;
   /** Records the locator kind/value hit this step (written by tryFirstMatch) */
@@ -421,6 +423,8 @@ async function waitTargetEnabled(
 
 async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<string | undefined> {
   const { page, vars } = opts;
+  // Live-view action-trace label: the step's natural-language instruction (never the action value).
+  const traceLabel = (): string | undefined => opts.stepInstruction?.trim() || undefined;
   // Frame-chain resolution: steps with frameChain execute in the target frame's context; on resolution failure, fail outright rather than mis-target
   // (falling back to the top document without a chain would execute on the wrong target). Page-level semantics (navigate/switchTab/page-level assertions) carry no chain and are always page.
   // The 'in' guard: 13 DOM actions declare frameChain (optional); navigate/switchTab etc. lack the field.
@@ -443,6 +447,7 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
       if (!/^https?:\/\//.test(target)) {
         throw new Error(`invalid-navigate-url: ${target}${value.startsWith('/') ? '(环境未配置 web 服务,无法拼接相对地址)' : ''}`);
       }
+      await emitAction(page, 'navigate', traceLabel());
       await page.goto(target, { waitUntil: 'domcontentloaded', timeout: 30000 });
       // navigate also waits for SPA hydration before later steps probe elements (aligned with init-goto).
       await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined);
@@ -459,6 +464,7 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
           throw new Error(`target-disabled: 目标等待 ${WAIT_TARGET_ENABLED_MS}ms 仍处禁用/加载态，拒绝无效强点`);
         }
         // clickCount: 2/3 = double/triple click (set to 2 when the recorder captures a native dblclick); default 1 matches historical behavior.
+        await emitAction(page, 'click', traceLabel(), () => clickLoc.boundingBox().catch(() => null));
         await clickLoc.click({ timeout: 5000, force: true, clickCount: action.clickCount ?? 1 });
       } catch (e) {
         if (e instanceof Error && /strict mode violation/.test(e.message)) {
@@ -477,6 +483,7 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
       // evaluate sets scrollTop/scrollLeft and the browser clamps to content bounds automatically → replay is deterministic and independent of the starting point.
       // A read-only position write; no stability check/strict fallback needed.
       const scrollLoc = await tryFirstMatch(page, root, action.locator, action.intentLocator, opts.hitSink, repairFor(opts, action));
+      await emitAction(page, 'scroll', traceLabel());
       await scrollLoc.evaluate(
         (el, [top, left]) => { el.scrollTop = top; el.scrollLeft = left; },
         [action.scrollTop, action.scrollLeft] as [number, number],
@@ -504,6 +511,8 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
       if (!(await waitTargetEnabled(page, fillLoc))) {
         throw new Error(`target-disabled: 输入框等待 ${WAIT_TARGET_ENABLED_MS}ms 仍处禁用/加载态，无法填入`);
       }
+      // Sensitive fill: no label at all — the step's instruction may embed a plaintext secret, and the value never enters the payload.
+      await emitAction(page, 'fill', action.sensitive ? undefined : traceLabel(), () => fillLoc.boundingBox().catch(() => null));
       try {
         // React controlled forms: fill() only changes the DOM value; onChange doesn't necessarily fire.
         // fill('') first, then pressSequentially to simulate real typing, ensuring the component recomputes state (disabled status, error messages, etc.).
@@ -558,6 +567,7 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
       if (!(await waitTargetEnabled(page, pressLoc))) {
         throw new Error(`target-disabled: 目标等待 ${WAIT_TARGET_ENABLED_MS}ms 仍处禁用/加载态，无法按键`);
       }
+      await emitAction(page, 'press', traceLabel(), () => pressLoc.boundingBox().catch(() => null));
       try {
         await pressLoc.press(action.key, { timeout: 5000 });
       } catch (e) {
@@ -691,6 +701,7 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
     }
     case 'check': {
       const loc = await tryFirstMatch(page, root, action.locator, action.intentLocator, opts.hitSink, repairFor(opts, action));
+      await emitAction(page, 'check', traceLabel(), () => loc.boundingBox().catch(() => null));
       const current = await loc.isChecked({ timeout: 5000 });
       if (current !== action.checked) {
         if (action.checked) await loc.check({ timeout: 5000 });
@@ -705,6 +716,7 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
       if (!(await waitTargetEnabled(page, selectLoc))) {
         throw new Error(`target-disabled: 下拉框等待 ${WAIT_TARGET_ENABLED_MS}ms 仍处禁用/加载态，无法选择`);
       }
+      await emitAction(page, 'select', traceLabel(), () => selectLoc.boundingBox().catch(() => null));
       await selectLoc.selectOption(value, { timeout: 5000 });
       return;
     }
@@ -1514,6 +1526,8 @@ async function runStepsInContext(
       break;
     }
     opts.stepId = step.id;
+    // Live-view action-trace label: the step's own natural-language instruction (empty for recorded cases).
+    opts.stepInstruction = step.instruction ?? undefined;
     opts.hitSink = { current: null };
     opts.sqlSink = { current: null };
     opts.logSink = { current: null };

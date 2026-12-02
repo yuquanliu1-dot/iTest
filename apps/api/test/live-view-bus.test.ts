@@ -13,6 +13,7 @@ import {
   heartbeatClear,
   publishFrame,
   publishEnd,
+  publishAction,
   appendRecording,
   expireRecording,
   clearRecording,
@@ -27,6 +28,7 @@ import {
   VIEWERS_TTL_MS,
   EV_FRAME,
   EV_END,
+  EV_ACTION,
   MAX_REC_FRAMES,
   REC_TTL_MS,
 } from '../src/execute/liveViewBus.js';
@@ -54,6 +56,15 @@ describe('信封编解码', () => {
     expect(empty.payload.length).toBe(0);
   });
 
+  it('action round-trip：type/ts/JSON payload 保真（EV_ACTION 不是未知类型）', () => {
+    const ts = 1729750000456.789;
+    const payload = Buffer.from('{"kind":"click","label":"按钮「登录」"}', 'utf8');
+    const ev = decodeEvent(encodeEvent(EV_ACTION, ts, payload))!;
+    expect(ev.type).toBe(EV_ACTION);
+    expect(ev.ts).toBe(ts);
+    expect(ev.payload.equals(payload)).toBe(true);
+  });
+
   it('非法输入 → null：截断 / 未知 type / 空 buffer', () => {
     expect(decodeEvent(Buffer.alloc(8))).toBeNull();
     expect(decodeEvent(Buffer.alloc(0))).toBeNull();
@@ -79,6 +90,7 @@ describe('REDIS_URL 缺失 → 全部 no-op', () => {
       heartbeatClear('k');
       publishFrame('k', Date.now(), JPEG);
       publishEnd('k');
+      publishAction('k', Date.now(), Buffer.from('{}'));
       appendRecording('k', Date.now(), JPEG);
       expireRecording('k');
       clearRecording('k');
@@ -219,6 +231,19 @@ describe('源侧发布（mock ioredis）', () => {
     expect(pub.callsOf('del')[0]!.args).toEqual(['itest:live-rec:case:2']);
   });
 
+  it('publishAction：EV_ACTION 信封发到同一频道，payload 原样', async () => {
+    const bus = await freshBusWithFakeRedis();
+    const payload = Buffer.from('{"kind":"fill","label":"输入框「用户名」"}', 'utf8');
+    bus.publishAction('case:3', 123.5, payload);
+    const pub = FakeRedis.all[0]!;
+    const msg = pub.callsOf('publish')[0]!;
+    expect(msg.args[0]).toBe('itest:live:case:3');
+    const ev = decodeEvent(msg.args[1] as Buffer)!;
+    expect(ev.type).toBe(EV_ACTION);
+    expect(ev.ts).toBe(123.5);
+    expect(ev.payload.equals(payload)).toBe(true);
+  });
+
   it('观看者回写：INCR+PEXPIRE 走 pipeline、DECR/Touch 键与 TTL 正确、GET 钳负/报错→0', async () => {
     const bus = await freshBusWithFakeRedis();
     bus.viewersIncr('k');
@@ -324,6 +349,28 @@ describe('镜像侧读取与订阅（mock ioredis）', () => {
     expect(got).toHaveLength(1); // after unsubscribe the local callback no longer fires
   });
 
+  it('subscribeMirror：EV_ACTION 走 onAction（空 payload 丢弃）；无 onAction 不抛', async () => {
+    const bus = await freshBusWithFakeRedis();
+    const actions: Array<{ ts: number; body: string }> = [];
+    bus.subscribeMirror('k', {
+      onFrame: () => {},
+      onEnd: () => {},
+      onAction: (ts, payload) => actions.push({ ts, body: payload.toString() }),
+    });
+    const sub = FakeRedis.all[0]!;
+    const chan = Buffer.from('itest:live:k');
+    sub.emit('messageBuffer', chan, encodeEvent(EV_ACTION, 11, Buffer.from('{"kind":"click"}')));
+    expect(actions).toEqual([{ ts: 11, body: '{"kind":"click"}' }]);
+    sub.emit('messageBuffer', chan, encodeEvent(EV_FRAME, 12, JPEG)); // frames don't leak into onAction
+    sub.emit('messageBuffer', chan, encodeEvent(EV_ACTION, 13)); // empty payload → dropped
+    expect(actions).toHaveLength(1);
+    // A subscriber without onAction ignores action events silently
+    bus.subscribeMirror('k-noact', { onFrame: () => {}, onEnd: () => {} });
+    expect(() =>
+      sub.emit('messageBuffer', Buffer.from('itest:live:k-noact'), encodeEvent(EV_ACTION, 14, Buffer.from('{}'))),
+    ).not.toThrow();
+  });
+
   it('同 key 多镜像共享一条订阅；末个离开才 UNSUBSCRIBE', async () => {
     const bus = await freshBusWithFakeRedis();
     const aFrames: number[] = [];
@@ -406,6 +453,7 @@ async function freshLiveViewWithBus() {
     heartbeatClear: vi.fn(),
     publishFrame: vi.fn(),
     publishEnd: vi.fn(),
+    publishAction: vi.fn(),
     appendRecording: vi.fn(),
     expireRecording: vi.fn(),
     clearRecording: vi.fn(),
@@ -424,6 +472,7 @@ async function freshLiveViewWithBus() {
     REC_TTL_MS: 30 * 60_000,
     EV_FRAME: 0x01,
     EV_END: 0x02,
+    EV_ACTION: 0x03,
     encodeEvent: vi.fn(),
     decodeEvent: vi.fn(),
     ...bus,
@@ -463,6 +512,47 @@ describe('liveView × bus 集成', () => {
     expect(bus.expireRecording).toHaveBeenCalledWith('planrun:it');
   });
 
+  it('emitAction：有观看者 → 本地写 action part 且经 publishAction 过桥；无人观看 → 零成本', async () => {
+    const { mod, bus } = await freshLiveViewWithBus();
+    const page = { screenshot: async () => JPEG, viewportSize: () => ({ width: 1000, height: 500 }) };
+    const live = mod.registerLiveView('trace:1');
+    live.setPage(page as never);
+    // No subscriber yet → lazy box never resolved, nothing published
+    let boxCalls = 0;
+    await mod.emitAction(page as never, 'click', 'x', () => {
+      boxCalls++;
+      return Promise.resolve(null);
+    });
+    expect(boxCalls).toBe(0);
+    expect(bus.publishAction).not.toHaveBeenCalled();
+
+    const conn = fakeConn();
+    await mod.handleLiveView(conn.req, conn.res, 'trace:1');
+    await mod.emitAction(page as never, 'click', '按钮「登录」', () =>
+      Promise.resolve({ x: 100, y: 50, width: 200, height: 100 }),
+    );
+    expect(bus.publishAction).toHaveBeenCalledTimes(1);
+    const [key, ts, payload] = bus.publishAction.mock.calls[0]! as [string, number, Buffer];
+    expect(key).toBe('trace:1');
+    expect(ts).toEqual(expect.any(Number));
+    expect(JSON.parse(payload.toString())).toEqual({
+      kind: 'click',
+      label: '按钮「登录」',
+      ts,
+      vw: 1000,
+      vh: 500,
+      x: 0.1,
+      y: 0.1,
+      w: 0.2,
+      h: 0.2,
+    });
+    // Same payload went down the local connection as the JSON part type
+    const body = conn.body();
+    expect(body.includes(Buffer.from('Content-Type: application/json'))).toBe(true);
+    expect(body.includes(payload)).toBe(true);
+    live.close();
+  });
+
   it('无 REDIS_URL（redisReady=false）：本地无源 → 同步 404，不触碰桥', async () => {
     const { mod, bus } = await freshLiveViewWithBus();
     bus.redisReady.mockReturnValue(false);
@@ -485,7 +575,11 @@ describe('liveView × bus 集成', () => {
     const { mod, bus } = await freshLiveViewWithBus();
     bus.remoteSourceAlive.mockResolvedValue(true);
     const unsubscribe = vi.fn();
-    let handlers: { onFrame: (ts: number, jpeg: Buffer) => void; onEnd: () => void } | null = null;
+    let handlers: {
+      onFrame: (ts: number, jpeg: Buffer) => void;
+      onEnd: () => void;
+      onAction: (ts: number, payload: Buffer) => void;
+    } | null = null;
     bus.subscribeMirror.mockImplementation((_key: string, h: typeof handlers) => {
       handlers = h;
       return unsubscribe;
@@ -499,6 +593,10 @@ describe('liveView × bus 集成', () => {
 
     handlers!.onFrame(1, JPEG);
     expect(conn.hasJpeg()).toBe(true);
+    // Action-trace events forwarded verbatim as the JSON part type on the same stream
+    handlers!.onAction(2, Buffer.from('{"kind":"click","ts":2}'));
+    expect(conn.body().includes(Buffer.from('Content-Type: application/json'))).toBe(true);
+    expect(conn.body().includes(Buffer.from('{"kind":"click","ts":2}'))).toBe(true);
     handlers!.onEnd();
     expect(conn.res.writableEnded).toBe(true);
     conn.close();

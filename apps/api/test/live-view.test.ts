@@ -4,6 +4,7 @@ import {
   handleLiveView,
   annotateAction,
   clearAnnotation,
+  emitAction,
 } from '../src/execute/liveView.js';
 
 /** Fake playwright Page: scripted screenshot behavior (returns buffer on success / throws / hangs).
@@ -371,6 +372,122 @@ describe('动作高亮（blackboard 层）', () => {
     expect(calls()).toHaveLength(0);
     await annotateAction(page as never, () => Promise.resolve(null));
     expect(calls()).toHaveLength(0);
+    live.close();
+  });
+});
+
+// ── Action trace (emitAction → a JSON part on the same multipart stream) ──────
+
+/** Fake Page with an explicit viewport (emitAction normalizes box coordinates against it). */
+function viewportPage(width = 1000, height = 500) {
+  return {
+    screenshot: async () => JPEG,
+    viewportSize: () => ({ width, height }),
+  };
+}
+
+const ACTION_HEAD = /^--frame\r\nContent-Type: application\/json\r\nContent-Length: (\d+)$/;
+
+/** Extracts action parts written to a fake connection (header parsed, JSON body decoded). */
+function actionParts(conn: ReturnType<typeof fakeConn>): Array<{ head: string; ev: Record<string, unknown> }> {
+  const body = Buffer.concat(conn.body());
+  const out: Array<{ head: string; ev: Record<string, unknown> }> = [];
+  let i = 0;
+  const marker = Buffer.from('--frame\r\nContent-Type: application/json');
+  while ((i = body.indexOf(marker, i)) !== -1) {
+    const headEnd = body.indexOf('\r\n\r\n', i);
+    const head = body.subarray(i, headEnd).toString();
+    const m = ACTION_HEAD.exec(head)!;
+    const start = headEnd + 4;
+    out.push({ head, ev: JSON.parse(body.subarray(start, start + Number(m[1])).toString()) });
+    i = start + Number(m[1]);
+  }
+  return out;
+}
+
+describe('动作轨迹（emitAction）', () => {
+  it('有观看者 → 写出 action part：multipart 头 + JSON + 归一化坐标', async () => {
+    const page = viewportPage();
+    const live = registerLiveView();
+    live.setPage(page as never);
+    const conn = fakeConn();
+    handleLiveView(conn.req, conn.res, live.key);
+    await emitAction(page as never, 'click', '按钮「登录」', () =>
+      Promise.resolve({ x: 100, y: 50, width: 200, height: 100 }),
+    );
+    const parts = actionParts(conn);
+    expect(parts).toHaveLength(1);
+    expect(parts[0]!.head).toMatch(ACTION_HEAD);
+    // The exact field set is the security contract: never a typed value, never a spread.
+    expect(parts[0]!.ev).toEqual({
+      kind: 'click',
+      label: '按钮「登录」',
+      ts: expect.any(Number),
+      vw: 1000,
+      vh: 500,
+      x: 0.1,
+      y: 0.1,
+      w: 0.2,
+      h: 0.2,
+    });
+    live.close();
+  });
+
+  it('无人观看 → 不写字节且惰性 box 求值函数不被调用', async () => {
+    const page = viewportPage();
+    const live = registerLiveView();
+    live.setPage(page as never); // registered on pageMap, but no subscriber
+    let boxCalls = 0;
+    await emitAction(page as never, 'click', 'x', () => {
+      boxCalls++;
+      return Promise.resolve(null);
+    });
+    expect(boxCalls).toBe(0);
+    // A page that was never registered emits nothing either.
+    let orphanBox = 0;
+    await emitAction(viewportPage() as never, 'click', 'x', () => {
+      orphanBox++;
+      return Promise.resolve(null);
+    });
+    expect(orphanBox).toBe(0);
+    live.close();
+  });
+
+  it('观看者断开后不再写、box 也不再求值', async () => {
+    const page = viewportPage();
+    const live = registerLiveView();
+    live.setPage(page as never);
+    const conn = fakeConn();
+    handleLiveView(conn.req, conn.res, live.key);
+    conn.close();
+    let boxCalls = 0;
+    await emitAction(page as never, 'click', 'x', () => {
+      boxCalls++;
+      return Promise.resolve(null);
+    });
+    expect(boxCalls).toBe(0);
+    expect(actionParts(conn)).toHaveLength(0);
+    live.close();
+  });
+
+  it('目标框整体在视口外 → 只保留 kind/label，丢弃坐标', async () => {
+    const page = viewportPage();
+    const live = registerLiveView();
+    live.setPage(page as never);
+    const conn = fakeConn();
+    handleLiveView(conn.req, conn.res, live.key);
+    await emitAction(page as never, 'click', '按钮「外部」', () =>
+      Promise.resolve({ x: -600, y: 10, width: 100, height: 50 }),
+    );
+    const ev = actionParts(conn)[0]!.ev;
+    expect(ev).toEqual({
+      kind: 'click',
+      label: '按钮「外部」',
+      ts: expect.any(Number),
+      vw: 1000,
+      vh: 500,
+    });
+    expect('x' in ev).toBe(false);
     live.close();
   });
 });

@@ -23,6 +23,7 @@ import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from '@earendil-works/pi-ai';
 import { isOpenDropdownFilter } from '../../execute/dropdownFilter.js';
 import { brittleSelectorReason, destructiveActionReason, scopeViolationReason } from '../../execute/gates.js';
+import { emitAction } from '../../execute/liveView.js';
 import { toolErr, toolOk, type ActionEffect } from './result.js';
 import type { ToolDeps } from './observe.js';
 
@@ -30,6 +31,12 @@ import type { ToolDeps } from './observe.js';
 async function settleAfterAction(page: ToolDeps['page']): Promise<void> {
   await page.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => undefined);
   await page.waitForTimeout(150);
+}
+
+/** Target box for the live-view action trace (lazy: resolved only when someone is watching the stream). */
+function traceBoxOf(page: ToolDeps['page'], target: string) {
+  return (): Promise<{ x: number; y: number; width: number; height: number } | null> =>
+    page.locator(target).first().boundingBox().catch(() => null);
 }
 
 /** Outcome of one action: its mechanical effect + the note about tabs it opened. */
@@ -244,6 +251,16 @@ async function ariaRefMeta(page: ToolDeps['page'], target: string): Promise<{ la
   }
 }
 
+/** Human-readable descriptor of a target for the live-view action trace: the target only — never a typed value. */
+async function traceLabelOf(page: ToolDeps['page'], target: string): Promise<string | undefined> {
+  try {
+    const info = await page.locator(target).first().evaluate(readElementInfo());
+    return labelFromElementInfo(info);
+  } catch {
+    return undefined;
+  }
+}
+
 export function createNavigateTool(deps: ToolDeps) {
   return defineTool({
     name: 'navigate',
@@ -272,6 +289,8 @@ export function createNavigateTool(deps: ToolDeps) {
       }
       try {
         const { effect, note } = await runAction(deps, async () => {
+          // Live-view action trace: the viewer's overlay shows where the automation is going.
+          await emitAction(deps.page, 'navigate', url.slice(0, 80));
           await deps.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
           // Aligned with legacy init-goto: wait for SPA hydrate; a 5s fallback so long-lived-connection pages do not block.
           await deps.page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined);
@@ -318,9 +337,12 @@ export function createClickTool(deps: ToolDeps) {
       let targetText = '';
       let label: string | undefined;
       let validatedRoleLocator: string | undefined;
+      // Live-view action-trace label: the target's human-readable descriptor (any target, not just aria-ref).
+      let traceLabel: string | undefined;
       try {
         const info = await deps.page.locator(target).first().evaluate(readElementInfo());
         targetText = [info?.gateText ?? info?.text, info?.placeholder, info?.value, target].filter(Boolean).join(' ');
+        traceLabel = labelFromElementInfo(info);
         if (/^aria-ref=/.test(target)) {
           label = labelFromElementInfo(info);
           validatedRoleLocator = await validatedRoleLocatorOf(deps.page, target, info);
@@ -339,6 +361,8 @@ export function createClickTool(deps: ToolDeps) {
       }
       try {
         const { effect, note } = await runAction(deps, async () => {
+          // Live-view action trace: the viewer's overlay draws the cursor / ripple on the clicked target.
+          await emitAction(deps.page, 'click', traceLabel, traceBoxOf(deps.page, target));
           await deps.page.locator(target).first().click({ timeout: 5000, force: true });
           await settleAfterAction(deps.page);
         });
@@ -401,9 +425,12 @@ export function createFillTool(deps: ToolDeps) {
       const meta = await ariaRefMeta(deps.page, target);
       const label = meta.label;
       const validatedRoleLocator = meta.validatedRoleLocator;
+      // Live-view action-trace label: the target's descriptor only — the typed value (raw or substituted) never enters the payload.
+      const traceLabel = await traceLabelOf(deps.page, target);
       try {
         const loc = deps.page.locator(target).first();
         const win = beginAction(deps);
+        await emitAction(deps.page, 'fill', traceLabel, traceBoxOf(deps.page, target));
         await loc.fill('', { timeout: 5000 });
         await loc.pressSequentially(realValue, { delay: 20 });
         // Read back BEFORE blur: this is the authoritative "did typing land" signal. Components that clear on focus
@@ -477,6 +504,8 @@ export function createPressTool(deps: ToolDeps) {
       const key = params.key.trim().slice(0, 30);
       try {
         const { effect, note } = await runAction(deps, async () => {
+          // Live-view action trace: a page-level key press has no target box, only the key name.
+          await emitAction(deps.page, 'press', key);
           await deps.page.keyboard.press(key as never);
           await settleAfterAction(deps.page);
         });
@@ -519,6 +548,8 @@ export function createSelectTool(deps: ToolDeps) {
       try {
         const info = await loc.evaluate(readElementInfo());
         const label: string | undefined = /^aria-ref=/.test(target) ? labelFromElementInfo(info) : undefined;
+        // Live-view action-trace label: the target's descriptor (the chosen option stays in the picture, not in the payload).
+        const traceLabel = labelFromElementInfo(info);
         if (info.tag !== 'select') {
           return toolErr(
             `目标不是原生 <select>（是 ${info.tag}）`,
@@ -529,6 +560,7 @@ export function createSelectTool(deps: ToolDeps) {
         // Try selecting by value first; on failure fall back to visible text (what the model gives is usually UI copy).
         const win = beginAction(deps);
         try {
+          await emitAction(deps.page, 'select', traceLabel, traceBoxOf(deps.page, target));
           await loc.selectOption(value, { timeout: 3000 });
         } catch {
           await loc.selectOption({ label: value }, { timeout: 3000 });
@@ -567,6 +599,8 @@ export function createScrollTool(deps: ToolDeps) {
       const amount = Math.min(150, Math.max(50, Math.round(params.amount ?? 120)));
       const dy = params.direction === 'up' ? -amount : amount;
       try {
+        // Live-view action trace: a scroll has no target point — the direction and distance are what the viewer needs.
+        await emitAction(deps.page, 'scroll', `${params.direction === 'up' ? '向上' : '向下'} ${amount}px`);
         await deps.page.mouse.wheel(0, dy);
         await deps.page.waitForTimeout(200);
         return toolOk(
@@ -591,6 +625,8 @@ export function createBackTool(deps: ToolDeps) {
     execute: async () => {
       try {
         const { effect, note } = await runAction(deps, async () => {
+          // Live-view action trace: back has no target and no label — the kind alone tells the viewer what happened.
+          await emitAction(deps.page, 'back', undefined);
           await deps.page.goBack({ timeout: 10_000 }).catch(() => undefined);
           await settleAfterAction(deps.page);
         });

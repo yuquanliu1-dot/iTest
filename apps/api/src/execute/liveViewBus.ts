@@ -6,7 +6,7 @@
  * - Other replicas: handleLive* falls back to a "mirror" keyed on the heartbeat/recording keys when there's no local source (subscribeMirror receives frames and forwards).
  * Without REDIS_URL (local dev / vitest) everything is no-op, behavior identical to the single-process version.
  *
- * Envelope (one frame per message, binary): [type:1B][ts:8B float64BE][jpeg bytes]; 0x01=frame, 0x02=end.
+ * Envelope (one frame per message, binary): [type:1B][ts:8B float64BE][jpeg bytes]; 0x01=frame, 0x02=end, 0x03=action.
  * Unlike planRunBus: the mirror subscription is established only when there's no local source; the local path never loops through Redis, so no origin dedup is needed.
  */
 import IORedis, { type Redis } from 'ioredis';
@@ -20,6 +20,8 @@ const HEARTBEAT_TTL_MS = 10_000;
 
 export const EV_FRAME = 0x01;
 export const EV_END = 0x02;
+/** Action-trace event (JSON payload): the "what just happened" signal mirrored to viewers on other replicas. */
+export const EV_ACTION = 0x03;
 
 const CH_PREFIX = 'itest:live:';
 const ACTIVE_PREFIX = 'itest:live-active:';
@@ -42,14 +44,14 @@ export function encodeEvent(type: number, ts: number, payload?: Buffer): Buffer 
 export function decodeEvent(buf: Buffer): LiveEvent | null {
   if (!buf || buf.length < 9) return null;
   const type = buf.readUInt8(0);
-  if (type !== EV_FRAME && type !== EV_END) return null;
+  if (type !== EV_FRAME && type !== EV_END && type !== EV_ACTION) return null;
   return { type, ts: buf.readDoubleBE(1), payload: buf.subarray(9) };
 }
 
 let _pub: Redis | null = null;
 let _sub: Redis | null = null;
 /** key → set of mirror-connection callbacks on this replica (shares one SUBSCRIBE connection; the channel is unsubscribed only when the last one leaves). */
-const _handlers = new Map<string, Set<{ onFrame: (ts: number, jpeg: Buffer) => void; onEnd: () => void }>>();
+const _handlers = new Map<string, Set<MirrorHandlers>>();
 const _subscribed = new Set<string>();
 
 /** Whether the bridge is enabled (without REDIS_URL, liveView's fallbacks all take the synchronous no-op path). */
@@ -84,6 +86,12 @@ function getSub(): Redis | null {
         for (const h of set) h.onEnd();
         return;
       }
+      if (ev.type === EV_ACTION) {
+        if (ev.payload.length > 0) {
+          for (const h of set) h.onAction?.(ev.ts, ev.payload);
+        }
+        return;
+      }
       if (ev.payload.length > 0) {
         for (const h of set) h.onFrame(ev.ts, ev.payload);
       }
@@ -108,6 +116,11 @@ export function publishFrame(key: string, ts: number, jpeg: Buffer): void {
 
 export function publishEnd(key: string): void {
   void getPub()?.publish(`${CH_PREFIX}${key}`, encodeEvent(EV_END, Date.now())).catch(() => undefined);
+}
+
+/** Action-trace event (JSON payload): mirrored to viewers on other replicas, like frames. */
+export function publishAction(key: string, ts: number, payload: Buffer): void {
+  void getPub()?.publish(`${CH_PREFIX}${key}`, encodeEvent(EV_ACTION, ts, payload)).catch(() => undefined);
 }
 
 /** Recording append (bounded + rolling TTL: self-cleans 30min after the last frame). */
@@ -233,6 +246,8 @@ export async function readRemoteRecording(key: string): Promise<RecordedFrame[]>
 export interface MirrorHandlers {
   onFrame: (ts: number, jpeg: Buffer) => void;
   onEnd: () => void;
+  /** Action-trace event forwarded verbatim (JSON payload); optional (older callers ignore them). */
+  onAction?: (ts: number, payload: Buffer) => void;
 }
 
 /** Mirror subscription: replicas without a local source receive frames via Redis and forward them to local HTTP subscribers. Returns an unsubscribe function (idempotent). */
@@ -243,7 +258,7 @@ export function subscribeMirror(key: string, h: MirrorHandlers): () => void {
     set = new Set();
     _handlers.set(key, set);
   }
-  const entry = { onFrame: h.onFrame, onEnd: h.onEnd };
+  const entry = { onFrame: h.onFrame, onEnd: h.onEnd, onAction: h.onAction };
   set.add(entry);
   if (first) {
     const sub = getSub();

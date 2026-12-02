@@ -305,6 +305,16 @@ select:focus-visible {
 .thinking-dot:nth-child(2) { animation-delay: 0.15s; }
 .thinking-dot:nth-child(3) { animation-delay: 0.3s; }
 
+/* ── Live action trace (LiveActionOverlay): click ripple + target pulse ─────────────── */
+@keyframes live-ripple {
+  from { transform: scale(0.35); opacity: 0.85; }
+  to { transform: scale(1.7); opacity: 0; }
+}
+@keyframes live-target-pulse {
+  0%, 100% { opacity: 0.95; }
+  50% { opacity: 0.45; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after {
     animation-duration: 0.01ms !important;

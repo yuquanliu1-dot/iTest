@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, act } from '@testing-library/react';
-import LiveViewImg, { takeMjpegFrame } from './LiveViewImg';
+import LiveViewImg, { takeMjpegFrame, takeMjpegPart } from './LiveViewImg';
+import { parseLiveAction } from './LiveActionOverlay';
 import '../i18n';
 
 /** The <img> in the zoom dialog (distinguished from the thumbnail <img>: that one lives inside the dialog). */
@@ -25,6 +26,19 @@ function mjpegPart(bodyLen = 3): Uint8Array<ArrayBuffer> {
   all.set(head, 0);
   all.set(new Uint8Array(bodyLen), head.length);
   all.set(new TextEncoder().encode('\r\n'), head.length + bodyLen);
+  return all;
+}
+
+/** One complete action-trace part (application/json on the same multipart stream). */
+function actionPartOf(ev: Record<string, unknown>): Uint8Array<ArrayBuffer> {
+  const body = new TextEncoder().encode(JSON.stringify(ev));
+  const head = new TextEncoder().encode(
+    `--frame\r\nContent-Type: application/json\r\nContent-Length: ${body.length}\r\n\r\n`,
+  );
+  const all = new Uint8Array(head.length + body.length + 2);
+  all.set(head, 0);
+  all.set(body, head.length);
+  all.set(new TextEncoder().encode('\r\n'), head.length + body.length);
   return all;
 }
 
@@ -98,6 +112,67 @@ describe('takeMjpegFrame parser', () => {
   });
 });
 
+describe('takeMjpegPart（帧 + 动作事件 part）', () => {
+  function partOf(r: ReturnType<typeof takeMjpegPart>): { kind: 'frame' | 'action'; body: Uint8Array; consumed: number } {
+    if (!r || r === 'reset') throw new Error('expected a complete part');
+    return r;
+  }
+
+  it('distinguishes frame and action parts by Content-Type', () => {
+    const frame = mjpegPart(3);
+    const fr = partOf(takeMjpegPart(frame, frame.length));
+    expect(fr.kind).toBe('frame');
+    expect(fr.body.length).toBe(3);
+    expect(fr.consumed).toBe(frame.length);
+
+    const action = actionPartOf({ kind: 'click', ts: 7 });
+    const ar = partOf(takeMjpegPart(action, action.length));
+    expect(ar.kind).toBe('action');
+    expect(JSON.parse(new TextDecoder().decode(ar.body))).toEqual({ kind: 'click', ts: 7 });
+    expect(ar.consumed).toBe(action.length);
+  });
+
+  it('null while an action part is incomplete; consumption stays exact when parts are back-to-back', () => {
+    const a = actionPartOf({ kind: 'fill', ts: 1 });
+    expect(takeMjpegPart(a.subarray(0, a.length - 2), a.length - 2)).toBeNull(); // trailing \r\n missing
+    const two = concat(mjpegPart(3), a);
+    const first = partOf(takeMjpegPart(two, two.length));
+    expect(first.kind).toBe('frame');
+    const rest = two.subarray(first.consumed);
+    expect(partOf(takeMjpegPart(rest, rest.length)).kind).toBe('action');
+  });
+
+  it("'reset' when an action part has no Content-Length (unframable)", () => {
+    const bad = new TextEncoder().encode('--frame\r\nContent-Type: application/json\r\n\r\n{}\r\n');
+    expect(takeMjpegPart(bad, bad.length)).toBe('reset');
+  });
+
+  it('takeMjpegFrame returns null for an action part (stream reader must use takeMjpegPart)', () => {
+    const a = actionPartOf({ kind: 'click', ts: 1 });
+    expect(takeMjpegFrame(a, a.length)).toBeNull();
+  });
+});
+
+describe('parseLiveAction', () => {
+  const bytes = (s: string): Uint8Array => new TextEncoder().encode(s);
+
+  it('keeps known fields and drops unknown ones', () => {
+    const ev = parseLiveAction(
+      bytes('{"kind":"click","x":0.5,"y":0.25,"label":"按钮「保存」","ts":10,"vw":1000,"vh":500,"value":"secret"}'),
+    );
+    expect(ev).toEqual({ kind: 'click', x: 0.5, y: 0.25, label: '按钮「保存」', ts: 10, vw: 1000, vh: 500 });
+  });
+
+  it('malformed input / unknown kind / missing ts → null (must never break the frame stream)', () => {
+    expect(parseLiveAction(bytes('not json'))).toBeNull();
+    expect(parseLiveAction(bytes('null'))).toBeNull();
+    expect(parseLiveAction(bytes('{"kind":"explode","ts":1}'))).toBeNull();
+    expect(parseLiveAction(bytes('{"kind":"click"}'))).toBeNull();
+    expect(parseLiveAction(bytes('{"kind":"click","ts":null}'))).toBeNull();
+    expect(parseLiveAction(bytes('{}'))).toBeNull();
+  });
+});
+
 describe('LiveViewImg fetch reader', () => {
   let fetchMock: ReturnType<typeof vi.fn>;
   let createdUrls: string[];
@@ -154,6 +229,38 @@ describe('LiveViewImg fetch reader', () => {
     await act(async () => {});
     expect(thumbImage()?.getAttribute('src')).toBe('blob:frame-2'); // latest frame wins
     expect(revokedUrls).toEqual(['blob:frame-1']);
+  });
+
+  it('action part draws its label over the frame and never becomes a frame', async () => {
+    fetchMock.mockResolvedValue({
+      ok: true,
+      body: streamFrom([mjpegPart(), actionPartOf({ kind: 'click', label: '按钮「登录」', ts: 1 })]),
+    });
+    render(<LiveViewImg url="/api/explorations/s1/live" mode="live" />);
+    await act(async () => {});
+    expect(thumbImage()?.getAttribute('src')).toBe('blob:frame-1'); // the frame is untouched
+    expect(createdUrls).toEqual(['blob:frame-1']); // the action part created no blob URL
+    expect(screen.getByText('点击 按钮「登录」')).toBeTruthy();
+  });
+
+  it('overlay maps normalized coordinates through the object-contain letterbox', async () => {
+    // Rendered box 400×200; event viewport 1000×1000 → scale = min(0.4, 0.2) = 0.2 → content 200×200, ox = 100, oy = 0
+    vi.spyOn(Element.prototype, 'clientWidth', 'get').mockReturnValue(400);
+    vi.spyOn(Element.prototype, 'clientHeight', 'get').mockReturnValue(200);
+    fetchMock.mockResolvedValue({
+      ok: true,
+      body: streamFrom([
+        mjpegPart(),
+        actionPartOf({ kind: 'click', label: '保存', ts: 5, x: 0.5, y: 0.5, w: 0.1, h: 0.1, vw: 1000, vh: 1000 }),
+      ]),
+    });
+    render(<LiveViewImg url="/api/explorations/s1/live" mode="live" />);
+    await act(async () => {});
+    // point = (ox + x*cw, oy + y*ch) = (100 + 100, 0 + 100)
+    const cursor = Array.from(document.querySelectorAll('svg')).find((s) => s.style.left !== '');
+    expect(cursor).toBeDefined();
+    expect(cursor!.style.left).toBe('200px');
+    expect(cursor!.style.top).toBe('100px');
   });
 
   it('onFrameVisibleChange: true on mount, false when the stream breaks', async () => {

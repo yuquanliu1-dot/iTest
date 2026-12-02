@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { PointerEvent as ReactPointerEvent } from 'react';
 import Icon from './Icon';
+import LiveActionOverlay, { parseLiveAction, type LiveActionEvent } from './LiveActionOverlay';
 import { Dialog, DialogContent } from './ui/Modal';
 
 /** Frame form: live = real-time stream, replay = recording replay, frozen = ended and frozen. Only the badge text/dot color differ. */
@@ -36,17 +37,18 @@ function ModeBadge({ mode }: { mode: LiveViewMode }) {
 const MAX_BUFFERED_BYTES = 8 * 1024 * 1024;
 
 /**
- * One complete MJPEG frame from the front of buf[0..len).
- * Returns { frame, consumed } when a full part (header + Content-Length bytes + trailing \r\n) has arrived,
- * null while incomplete, 'reset' when the stream is unframable (missing Content-Length / runaway buffer) —
- * the caller then drops the accumulation instead of growing it unbounded.
+ * One complete MJPEG part from the front of buf[0..len).
+ * Returns { kind, body, consumed } when a full part (header + Content-Length bytes + trailing \r\n)
+ * has arrived, null while incomplete, 'reset' when the stream is unframable (missing Content-Length /
+ * runaway buffer) — the caller then drops the accumulation instead of growing it unbounded.
  * Every part this API writes carries Content-Length (liveView.ts resSubscriber + replay), so length-based
- * framing is exact; the frame bytes are copied out because the caller reuses the buffer.
+ * framing is exact; the body bytes are copied out because the caller reuses the buffer.
+ * Two part kinds share the stream: image/jpeg frames and application/json action-trace events.
  */
-export function takeMjpegFrame(
+export function takeMjpegPart(
   buf: Uint8Array<ArrayBuffer>,
   len: number,
-): { frame: Uint8Array<ArrayBuffer>; consumed: number } | null | 'reset' {
+): { kind: 'frame' | 'action'; body: Uint8Array<ArrayBuffer>; consumed: number } | null | 'reset' {
   let headEnd = -1;
   outer: for (let i = 0; i + 4 <= len; i++) {
     if (buf[i] === 13 && buf[i + 1] === 10 && buf[i + 2] === 13 && buf[i + 3] === 10) {
@@ -60,8 +62,23 @@ export function takeMjpegFrame(
   if (!m) return 'reset';
   const start = headEnd + 4;
   const end = start + Number(m[1]);
-  if (len < end + 2) return null; // frame bytes + trailing \r\n not fully arrived
-  return { frame: buf.slice(start, end), consumed: end + 2 };
+  if (len < end + 2) return null; // body + trailing \r\n not fully arrived
+  const kind = /Content-Type:\s*application\/json/i.test(head) ? 'action' : 'frame';
+  return { kind, body: buf.slice(start, end), consumed: end + 2 };
+}
+
+/**
+ * Frame-only view of takeMjpegPart (kept for callers/tests that predate action-trace parts).
+ * An action part returns null here — the stream reader must use takeMjpegPart to consume it.
+ */
+export function takeMjpegFrame(
+  buf: Uint8Array<ArrayBuffer>,
+  len: number,
+): { frame: Uint8Array<ArrayBuffer>; consumed: number } | null | 'reset' {
+  const part = takeMjpegPart(buf, len);
+  if (part === null || part === 'reset') return part;
+  if (part.kind === 'action') return null;
+  return { frame: part.body, consumed: part.consumed };
 }
 
 /** Browser live view (playground): the MJPEG multipart stream is read with fetch + AbortController and each
@@ -102,7 +119,10 @@ export default function LiveViewImg({
   /** objectURL of the latest decoded frame; null until the first frame lands (thumbnail blank, dialog "unavailable"). */
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const frameUrlRef = useRef<string | null>(null);
+  /** Latest action-trace event from the same multipart stream (the overlay draws it above the frame). */
+  const [action, setAction] = useState<LiveActionEvent | null>(null);
   const imgRef = useRef<HTMLImageElement>(null);
+  const zoomImgRef = useRef<HTMLImageElement>(null);
   // Adaptive = the page needs the frame's true height to align with the session-process card; fixed-height mode (default 220, draggable) is for other usages.
   const adaptive = onFrameHeightChange != null;
   const [innerHeight, setInnerHeight] = useState(DEFAULT_H);
@@ -147,6 +167,7 @@ export default function LiveViewImg({
   const src = attempt === 0 ? url : `${url}${url.includes('?') ? '&' : '?'}r=${attempt}`;
   useEffect(() => {
     if (broken) return;
+    setAction(null); // a new source (session switch / retry) starts with a clean trace
     const ctrl = new AbortController();
     let cancelled = false;
     void (async () => {
@@ -168,7 +189,7 @@ export default function LiveViewImg({
           buf.set(value, len);
           len += value.length;
           for (;;) {
-            const part = takeMjpegFrame(buf, len);
+            const part = takeMjpegPart(buf, len);
             if (part === null) break;
             if (part === 'reset') {
               len = 0;
@@ -176,7 +197,13 @@ export default function LiveViewImg({
             }
             buf.copyWithin(0, part.consumed, len);
             len -= part.consumed;
-            const next = URL.createObjectURL(new Blob([part.frame], { type: 'image/jpeg' }));
+            // Action-trace part: feeds the overlay only — it must not touch the frame (no blob URL, no <img> swap).
+            if (part.kind === 'action') {
+              const ev = parseLiveAction(part.body);
+              if (ev) setAction(ev);
+              continue;
+            }
+            const next = URL.createObjectURL(new Blob([part.body], { type: 'image/jpeg' }));
             const prev = frameUrlRef.current;
             frameUrlRef.current = next;
             setFrameUrl(next);
@@ -238,6 +265,7 @@ export default function LiveViewImg({
           className={adaptive ? 'block w-full' : 'block w-full object-contain'}
           style={adaptive ? { width: '100%' } : { maxHeight: height }}
         />
+        <LiveActionOverlay event={action} imgRef={imgRef} />
         <ModeBadge mode={mode} />
         <span
           className="absolute right-1.5 top-1.5 flex items-center rounded-full px-1.5 py-px"
@@ -286,6 +314,7 @@ export default function LiveViewImg({
           <div className="relative">
             {frameUrl ? (
               <img
+                ref={zoomImgRef}
                 src={frameUrl}
                 alt={t(BADGE[mode].text)}
                 className="block rounded-[6px] object-contain"
@@ -299,6 +328,7 @@ export default function LiveViewImg({
                 {t('cases:liveViewUnavailable')}
               </div>
             )}
+            {frameUrl && <LiveActionOverlay event={action} imgRef={zoomImgRef} />}
             <ModeBadge mode={mode} />
           </div>
         </DialogContent>

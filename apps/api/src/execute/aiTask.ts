@@ -5,7 +5,7 @@ import { aiLangFrom, type AiLang } from '../agent/langDirective.js';
 import { VAR_NAME_RE, type StepAction } from '@itest/shared';
 import type { AiUsageAddend } from './aiUsage.js';
 import { logger } from '../logger.js';
-import { annotateAction, clearAnnotation } from './liveView.js';
+import { annotateAction, clearAnnotation, emitAction } from './liveView.js';
 import { waitForPageSettled, pageFingerprint } from './pageSettle.js';
 import { captureLiveRegionMessages, diffNewMessages, hasObservableChange, type ChangeSnapshot } from './liveRegion.js';
 import { isOpenDropdownFilter } from './dropdownFilter.js';
@@ -1432,16 +1432,34 @@ export async function runAiTask(
       const coordPt = typeof (a as { x?: number }).x === 'number' && typeof (a as { y?: number }).y === 'number'
         ? toViewportPt(a as { x?: number; y?: number }, page)
         : null;
-      // Action highlight (blackboard): coordinate actions take the box from the resolved element (a small point box when unavailable); selector actions
+      // Action highlight (blackboard) + live-view action trace: both need the target's box, resolved once and shared.
+      // Coordinate actions take the box from the resolved element (a small point box when unavailable); selector actions
       // take the box via locator — injected only when someone is watching (the playground live stream); zero DOM/CDP interference otherwise (lazy evaluation).
       // Clearing guarantees the next turn's screenshot / step screenshot isn't polluted.
-      if (coordPt) {
-        const pt = coordPt;
-        const intent = a.type === 'fill' ? 'fill' : 'click';
-        await annotateAction(page, async () =>
-          (await resolveAtPoint(page, pt.px, pt.py, intent))?.box ?? { x: pt.px - 10, y: pt.py - 10, width: 20, height: 20 });
-      } else if (sel) {
-        await annotateAction(page, () => page.locator(sel).first().boundingBox().catch(() => null));
+      let boxPromise: Promise<{ x: number; y: number; width: number; height: number } | null> | null = null;
+      const targetBox = (): Promise<{ x: number; y: number; width: number; height: number } | null> => {
+        if (!boxPromise) {
+          if (coordPt) {
+            const pt = coordPt;
+            const intent = a.type === 'fill' ? 'fill' : 'click';
+            boxPromise = resolveAtPoint(page, pt.px, pt.py, intent)
+              .then((r) => r?.box ?? { x: pt.px - 10, y: pt.py - 10, width: 20, height: 20 })
+              .catch(() => null);
+          } else if (sel) {
+            boxPromise = page.locator(sel).first().boundingBox().catch(() => null);
+          } else {
+            boxPromise = Promise.resolve(null);
+          }
+        }
+        return boxPromise;
+      };
+      if (coordPt || sel) await annotateAction(page, targetBox);
+      // Live-view action trace (the viewer's overlay): the kind is the operation, the label is the step's own instruction.
+      // A credential-referencing fill carries no label at all (the instruction may embed a plaintext secret); the value never enters the payload.
+      const traceKind = a.type === 'click' || a.type === 'fill' || a.type === 'press' || a.type === 'navigate' ? a.type : null;
+      if (traceKind) {
+        const label = a.type === 'fill' && referencesCredential(instruction) ? undefined : instruction.slice(0, 80);
+        await emitAction(page, traceKind, label, a.type === 'navigate' ? null : targetBox);
       }
       // Observable-change sampling: capture a live-region baseline before click/fill/press (first-hand toast/notice evidence);
       // click additionally saves a change-gate snapshot (URL/visual fingerprint/request count).

@@ -16,6 +16,11 @@
  * Action highlight (blackboard layer): annotateAction injects a fixed-position outlined box into the SUT page (pointer-events:none,
  * no text — so it can't pollute innerText assertions or AI vision screenshots); clearAnnotation is called by the executor in each action's
  * finally — step screenshots / vision assertions / aiTask turn screenshots all happen after the clear and are never polluted.
+ *
+ * Action trace (the viewer's overlay): emitAction pushes a JSON event (kind + normalized target box + human-readable label)
+ * as a second part type on the same multipart stream, and the viewer draws a cursor / click ripple / label on top of the frames.
+ * Out-of-band by design: the SUT DOM stays untouched, so nothing here can pollute an assertion or an AI vision screenshot.
+ * Live only — the recording keeps frames alone, so replaying a finished run shows the same pictures without the trace.
  */
 import { randomUUID } from 'node:crypto';
 import type { CDPSession, Page } from 'playwright-core';
@@ -28,6 +33,7 @@ import {
   heartbeatClear,
   publishFrame,
   publishEnd,
+  publishAction,
   appendRecording,
   expireRecording,
   clearRecording,
@@ -50,6 +56,8 @@ const POLL_INTERVAL_UNVIEWED_MS = 2000;
 const KEEPALIVE_MS = 1200;
 /** Per-frame screenshot soft timeout: on timeout/exception the frame is skipped and the stream continues (screenshots can hang mid-navigation; never block the stream). */
 const FRAME_TIMEOUT_MS = 2500;
+/** Action-trace box budget: the bounding box is a CDP round trip; a stale locator must never stall the execution over an overlay side effect. */
+const BOX_TIMEOUT_MS = 800;
 /** Fan-out minimum gap (~5fps): drops frames to throttle when screencast floods during animations. */
 const MIN_FRAME_GAP_MS = 200;
 const SCREENCAST_QUALITY = 55;
@@ -79,6 +87,9 @@ interface LiveResponse {
 
 interface Subscriber {
   writePart(buf: Buffer): void;
+  /** Write an action-trace part (JSON payload) into the same multipart stream — the viewer draws the
+   *  "the automation clicked here" overlay on top of the frames. */
+  writeActionPart(payload: Buffer): void;
   end(): void;
 }
 
@@ -258,7 +269,11 @@ function tick(entry: LiveEntry): void {
     entry.inFlight = true;
     void (async () => {
       try {
-        const buf = await withTimeout(entry.page!.screenshot({ type: 'jpeg', quality: SCREENCAST_QUALITY }));
+        const buf = await withTimeout(
+          entry.page!.screenshot({ type: 'jpeg', quality: SCREENCAST_QUALITY }),
+          FRAME_TIMEOUT_MS,
+          'frame timeout',
+        );
         if (entry.dead || !entry.page) return;
         fanout(entry, buf);
       } catch {
@@ -332,10 +347,10 @@ async function tryStartScreencast(entry: LiveEntry): Promise<void> {
   entry.cdp = session;
 }
 
-function withTimeout<T>(p: Promise<T>): Promise<T> {
+function withTimeout<T>(p: Promise<T>, ms: number, label: string): Promise<T> {
   return Promise.race([
     p,
-    new Promise<never>((_, rej) => setTimeout(() => rej(new Error('frame timeout')), FRAME_TIMEOUT_MS)),
+    new Promise<never>((_, rej) => setTimeout(() => rej(new Error(label)), ms)),
   ]);
 }
 
@@ -359,6 +374,14 @@ function resSubscriber(res: LiveResponse, onBytes?: (n: number) => void): Subscr
       res.write(buf);
       res.write('\r\n');
       onBytes?.(buf.length);
+    },
+    // Action-trace part: a second content type on the same multipart stream. The frame parts stay
+    // byte-identical; the client tells them apart by Content-Type.
+    writeActionPart: (payload) => {
+      if (res.writableEnded) return;
+      res.write(`--${BOUNDARY}\r\nContent-Type: application/json\r\nContent-Length: ${payload.length}\r\n\r\n`);
+      res.write(payload);
+      res.write('\r\n');
     },
     end: () => { if (!res.writableEnded) res.end(); },
   };
@@ -410,6 +433,7 @@ export async function handleLiveView(req: { on: (event: 'close', fn: () => void)
     unsubscribe = subscribeMirror(key, {
       onFrame: (_ts, jpeg) => sub.writePart(jpeg),
       onEnd: finish,
+      onAction: (_ts, payload) => sub.writeActionPart(payload),
     });
     req.on('close', finish);
     return;
@@ -583,4 +607,82 @@ export async function clearAnnotation(page: Page): Promise<void> {
   await page.evaluate((id) => {
     document.getElementById(id)?.remove();
   }, MARKER_ID).catch(() => undefined);
+}
+
+// ── Action trace (the "what just happened" signal) ───────────────────────────
+
+/** What the automation did (the viewer's overlay draws a cursor / ripple / label for each). */
+export type LiveActionKind =
+  | 'click' | 'fill' | 'press' | 'select' | 'check' | 'scroll' | 'navigate' | 'back';
+
+/**
+ * One action-trace event.
+ *
+ * Coordinates are normalized 0..1 against the page viewport (so they survive the screencast's
+ * downscaling) and are absent when the target was not resolvable — an iframe-relative box or an
+ * off-screen element would point at the wrong place, so the label is kept and the coordinates are dropped.
+ *
+ * The label is human-readable ("按钮「保存」"). It never carries a typed value: the fill event carries
+ * the target only, and a sensitive step carries no label at all (its instruction may embed a plaintext secret).
+ */
+export interface LiveActionEvent {
+  kind: LiveActionKind;
+  x?: number;
+  y?: number;
+  w?: number;
+  h?: number;
+  label?: string;
+  ts: number;
+  /** The viewport the normalized coordinates are relative to. */
+  vw: number;
+  vh: number;
+}
+
+/** Viewport fallback (headless contexts always set one; this only covers a page without an explicit viewport). */
+const DEFAULT_VIEWPORT = { width: 1280, height: 800 };
+
+/**
+ * Emit an action-trace event to this page's viewers (local subscribers + the Redis bridge).
+ *
+ * The box is resolved lazily and only when someone is watching — same zero-cost contract as
+ * annotateAction: unattended executions (CI / scheduled runs) pay nothing for the trace.
+ *
+ * The event is written as a second part type on the same multipart stream (Content-Type: application/json),
+ * so its order relative to the frames is exact and no extra connection is needed.
+ */
+export async function emitAction(
+  page: Page,
+  kind: LiveActionKind,
+  label: string | undefined,
+  box?: (() => Promise<{ x: number; y: number; width: number; height: number } | null>) | null,
+): Promise<void> {
+  try {
+    const entry = pageMap.get(page);
+    if (!entry || entry.dead || viewers(entry) === 0) return; // nobody watching → zero cost
+    const vp = page.viewportSize() ?? DEFAULT_VIEWPORT;
+    // Bounded box resolution: a stale locator must not stall the execution over an overlay side effect.
+    const rect = box ? await withTimeout(box().catch(() => null), BOX_TIMEOUT_MS, 'box timeout').catch(() => null) : null;
+    if (entry.dead) return;
+    // Explicit field list (never spread the caller's object): the payload must not be able to carry a value.
+    const ev: LiveActionEvent = { kind, ts: Date.now(), vw: vp.width, vh: vp.height };
+    if (label) ev.label = label;
+    if (rect) {
+      // A box that lies entirely outside the viewport (iframe-relative coordinates, off-screen element)
+      // would point at the wrong place → keep the label, drop the coordinates.
+      const overlaps = rect.x + rect.width > 0 && rect.y + rect.height > 0 && rect.x < vp.width && rect.y < vp.height;
+      if (overlaps) {
+        const x = Math.min(Math.max(rect.x / vp.width, 0), 1);
+        const y = Math.min(Math.max(rect.y / vp.height, 0), 1);
+        ev.x = x;
+        ev.y = y;
+        ev.w = Math.min(Math.max(rect.width / vp.width, 0), 1 - x);
+        ev.h = Math.min(Math.max(rect.height / vp.height, 0), 1 - y);
+      }
+    }
+    const payload = Buffer.from(JSON.stringify(ev), 'utf8');
+    for (const s of entry.subscribers) s.writeActionPart(payload);
+    publishAction(entry.key, ev.ts, payload);
+  } catch {
+    // The trace is a side effect on the viewer's overlay: it must never break the execution.
+  }
 }
