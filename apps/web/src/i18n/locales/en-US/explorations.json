@@ -74,6 +74,10 @@
   "startedAt": "Started",
   "finishedAt": "Finished",
   "summary": "Session summary",
+  "stopReason": {
+    "budgetExceeded": "The turn budget ran out — the platform stopped the session, the findings so far are all kept.",
+    "idleTimeout": "The model stopped responding — the platform aborted the session, the findings so far are all kept."
+  },
   "errorText": "Error",
   "createdBy": "Created by",
   "usage": "Model usage",

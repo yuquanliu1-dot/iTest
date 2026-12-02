@@ -20,8 +20,13 @@ vi.mock('playwright-core', () => {
     keyboard: { press: vi.fn().mockResolvedValue(undefined) },
     url: vi.fn(() => 'http://env.example/login'),
     viewportSize: vi.fn(() => ({ width: 1280, height: 800 })),
-    // evaluate for dumpElements: returns the element list
-    evaluate: vi.fn().mockResolvedValue([{ selector: '#user', tag: 'input', placeholder: '账号' }]),
+    // evaluate for dumpElements: returns the element dump object; other in-page probes take the default (null)
+    evaluate: vi.fn(async (fn: unknown) => {
+      if (String(fn).includes('getComputedStyle')) {
+        return { items: [{ selector: '#user', tag: 'input', placeholder: '账号' }], total: 1, scanCapped: false };
+      }
+      return undefined;
+    }),
     context: vi.fn(() => ({ pages: () => [] })),
   };
   return { chromium: { launch: vi.fn() }, __page: page };

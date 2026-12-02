@@ -74,6 +74,10 @@
   "startedAt": "开始",
   "finishedAt": "结束",
   "summary": "会话总结",
+  "stopReason": {
+    "budgetExceeded": "轮次预算耗尽，由平台中止会话（已发现的缺陷全部保留）。",
+    "idleTimeout": "模型长时间无响应，由平台中止会话（已发现的缺陷全部保留）。"
+  },
   "errorText": "错误",
   "createdBy": "创建人",
   "usage": "模型用量",

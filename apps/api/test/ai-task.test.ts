@@ -17,6 +17,8 @@ function makeStubPage(opts: { clearOnBlur?: string[] } = {}) {
       const src = String(fn);
       if (src.includes('elementFromPoint')) return null;
       if (src.includes('canvas')) return 0;
+      // dumpElements' in-page probe answers with a dump object.
+      if (src.includes('getComputedStyle')) return { items: [], total: 0, scanCapped: false };
       return [];
     },
     goto: async (u: string) => { calls.push(`goto:${u}`); },
@@ -67,6 +69,8 @@ function makeCoordStubPage() {
         return { selector: '#hit', tag: 'input', value: state.typed, box: { x: 100, y: 40, width: 120, height: 30 } };
       }
       if (src.includes('canvas')) return 0;
+      // dumpElements' in-page probe answers with a dump object.
+      if (src.includes('getComputedStyle')) return { items: [], total: 0, scanCapped: false };
       return [];
     },
     goto: async () => {},
@@ -156,6 +160,8 @@ function makeTreeStubPage(
         }
       }
       if (src.includes('canvas')) return 0;
+      // dumpElements' in-page probe answers with a dump object.
+      if (src.includes('getComputedStyle')) return { items: [], total: 0, scanCapped: false };
       return [];
     },
     goto: async () => {},
@@ -197,7 +203,7 @@ function makeElementListStubPage(elements: StubElement[]) {
     screenshot: async () => Buffer.from('jpg'),
     evaluate: async (fn: unknown) => {
       const src = String(fn);
-      if (src.includes('getComputedStyle')) return elements;
+      if (src.includes('getComputedStyle')) return { items: elements, total: elements.length, scanCapped: false };
       if (src.includes('elementFromPoint')) return null;
       if (src.includes('canvas')) return 0;
       return [];
@@ -495,7 +501,7 @@ describe('runAiTask', () => {
       url: () => 'https://sut.example/login',
       viewportSize: () => ({ width: 1280, height: 800 }),
       screenshot: async () => Buffer.from('png'),
-      evaluate: async () => [],
+      evaluate: async (fn: unknown) => (String(fn).includes('getComputedStyle') ? { items: [], total: 0, scanCapped: false } : []),
       goto: async () => {},
       waitForLoadState: async () => {},
       keyboard: { press: async () => {} },
@@ -532,7 +538,7 @@ describe('runAiTask', () => {
       url: () => 'https://sut.example/login',
       viewportSize: () => ({ width: 1280, height: 800 }),
       screenshot: async () => Buffer.from('png'),
-      evaluate: async () => [],
+      evaluate: async (fn: unknown) => (String(fn).includes('getComputedStyle') ? { items: [], total: 0, scanCapped: false } : []),
       goto: async () => {},
       waitForLoadState: async () => {},
       keyboard: { press: async () => {} },
@@ -665,7 +671,12 @@ describe('runAiTask', () => {
       context: () => ({ on: (ev: string, h: (p: unknown) => void) => { if (ev === 'page') pageHandlers.push(h); } }),
       viewportSize: () => ({ width: 1280, height: 800 }),
       screenshot: async () => Buffer.from('jpg'),
-      evaluate: async (fn: unknown) => (String(fn).includes('canvas') ? 0 : []),
+      evaluate: async (fn: unknown) => {
+        const src = String(fn);
+        if (src.includes('canvas')) return 0;
+        if (src.includes('getComputedStyle')) return { items: [], total: 0, scanCapped: false };
+        return [];
+      },
       goto: async () => {},
       waitForLoadState: async () => {},
       waitForTimeout: async () => {},

@@ -69,9 +69,27 @@ export const SYNTH_SELECTOR_SRC = `function (el) {
   return { selector: selector, unique: false };
 }`;
 
+/** Hard cap on the delivered list (token cost); the page may hold more — see ElementDump.total. */
+export const ELEMENT_MAX = 60;
+
+/** Cap on the raw interactive-element scan. Beyond it even `total` is a floor, not the page truth. */
+export const ELEMENT_SCAN_MAX = 200;
+
+/** Element list + honest truncation bookkeeping. The delivered list used to be the only output, so "60 elements"
+ *  was reported as the page's real count and nothing told the model a 200-element page was cut. */
+export interface ElementDump {
+  items: ElementInfo[];
+  /** How many interactive elements passed the viewport/visibility filter (the real page count, not the list length). */
+  total: number;
+  /** True when `items` was cut at ELEMENT_MAX: the model is not seeing all of `total`. */
+  capped: boolean;
+  /** True when the raw scan hit ELEMENT_SCAN_MAX: `total` itself is a floor. */
+  scanCapped: boolean;
+}
+
 /** Extracts the in-viewport interactive element list (selector + normalized coordinate boxes aligned with the screenshot).
  *  Under the coordinate protocol the list's locating role is demoted to "alignment anchor + selector fallback"; box is the primary information. */
-export async function dumpElements(page: Page): Promise<ElementInfo[]> {
+export async function dumpElements(page: Page): Promise<ElementDump> {
   const raw = (await page.evaluate((src: string) => {
     const synth = eval('(' + src + ')') as (el: HTMLElement) => { selector: string; unique: boolean };
     const out: Array<Record<string, unknown>> = [];
@@ -80,7 +98,9 @@ export async function dumpElements(page: Page): Promise<ElementInfo[]> {
     const els = document.querySelectorAll(
       'button, input, textarea, select, a[href], [role="button"], [role="link"], [role="textbox"], [role="combobox"], [tabindex]:not([tabindex="-1"])',
     );
-    for (const el of Array.from(els).slice(0, 200)) {
+    const scanned = Array.from(els).slice(0, 200);
+    let total = 0;
+    for (const el of scanned) {
       const he = el as HTMLElement;
       const r = he.getBoundingClientRect();
       if (r.width < 2 || r.height < 2) continue;
@@ -88,6 +108,10 @@ export async function dumpElements(page: Page): Promise<ElementInfo[]> {
       if (r.bottom <= 0 || r.top >= vh || r.right <= 0 || r.left >= vw) continue;
       const style = window.getComputedStyle(he);
       if (style.visibility === 'hidden' || style.display === 'none') continue;
+      // Count every qualifying element (cheap: geometry + style were needed for the filter anyway); synth only the
+      // ones that actually make the delivered list.
+      total += 1;
+      if (out.length >= 60) continue;
       const s = synth(he);
       let text = (he.textContent ?? '').trim().slice(0, 40);
       // Row-leading radio/checkbox inputs have no text of their own (under Element-UI cascader checkStrictly the radio is the only
@@ -130,9 +154,14 @@ export async function dumpElements(page: Page): Promise<ElementInfo[]> {
       }
       if ((he as HTMLButtonElement).disabled) item.disabled = true;
       out.push(item);
-      if (out.length >= 60) break;
     }
-    return out;
-  }, SYNTH_SELECTOR_SRC)) as Array<Record<string, unknown>>;
-  return raw as unknown as ElementInfo[];
+    return { items: out, total, scanCapped: els.length > scanned.length };
+  }, SYNTH_SELECTOR_SRC)) as { items: Array<Record<string, unknown>>; total: number; scanCapped: boolean };
+  const items = raw.items as unknown as ElementInfo[];
+  return {
+    items,
+    total: raw.total,
+    capped: raw.total > items.length,
+    scanCapped: raw.scanCapped,
+  };
 }

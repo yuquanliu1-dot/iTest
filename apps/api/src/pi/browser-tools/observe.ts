@@ -13,7 +13,7 @@
 import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from '@earendil-works/pi-ai';
 import type { Page } from 'playwright-core';
-import { dumpElements, type ElementInfo } from '../../execute/elementDump.js';
+import { dumpElements, type ElementDump } from '../../execute/elementDump.js';
 import { waitForPageSettled } from '../../execute/pageSettle.js';
 import { captureLiveRegionMessages } from '../../execute/liveRegion.js';
 import { brittleSelectorReason } from '../../execute/gates.js';
@@ -50,9 +50,13 @@ export interface ToolDeps {
   actions?: () => ActionLedgerEntry[];
 }
 
-/** Element list → model text (same semantics as legacy aiTask's userMessage: box aligned with the screenshot). */
-function renderElements(elements: ElementInfo[]): string {
-  return `可交互元素（box=[x1,y1,x2,y2] 为视口归一化 0-1000 坐标框，与截图对齐）：${JSON.stringify(elements)}`;
+/** Element list → model text (same semantics as legacy aiTask's userMessage: box aligned with the screenshot).
+ *  Truncation is stated explicitly: a capped list must never read as the page's whole truth. */
+function renderElements(dump: ElementDump): string {
+  const note = dump.capped
+    ? `页面共 ${dump.total} 个可交互元素${dump.scanCapped ? '（扫描上限 200，实际只多不少）' : ''}，清单只列前 ${dump.items.length} 个`
+    : '';
+  return `可交互元素（${note ? `${note}；` : `共 ${dump.total} 个；`}box=[x1,y1,x2,y2] 为视口归一化 0-1000 坐标框，与截图对齐）：${JSON.stringify(dump.items)}`;
 }
 
 /** A11y semantic tree cap: bounded worst-case token cost for the observe round (the tree is supplementary context). */
@@ -105,9 +109,9 @@ export function createObserveTool(deps: ToolDeps) {
         // settle is best-effort: on timeout continue with the current frame
       }
       const vp = deps.page.viewportSize() ?? { width: 1280, height: 800 };
-      let elements: ElementInfo[] = [];
+      let elementDump: ElementDump = { items: [], total: 0, capped: false, scanCapped: false };
       try {
-        elements = await dumpElements(deps.page);
+        elementDump = await dumpElements(deps.page);
       } catch (e) {
         logger.warn({ err: e }, 'exploration observe dumpElements failed');
       }
@@ -131,7 +135,7 @@ export function createObserveTool(deps: ToolDeps) {
       // Error signals go first — "the page errored" outranks "what the page looks like".
       const signals = deps.errorSignals?.() ?? { text: '', count: 0 };
       const blocks = [signals.text, deps.coverageSummary?.() ?? ''].filter(Boolean);
-      const sections = [...blocks, `当前 URL：${deps.page.url()}`, `视口：${vp.width}x${vp.height}`, renderElements(elements)];
+      const sections = [...blocks, `当前 URL：${deps.page.url()}`, `视口：${vp.width}x${vp.height}`, renderElements(elementDump)];
       if (pointerText) sections.push(pointerText);
       if (a11yTree) {
         sections.push(renderA11yTree(a11yTree));
@@ -146,7 +150,7 @@ export function createObserveTool(deps: ToolDeps) {
       const summary = [
         `URL ${deps.page.url()}`,
         `视口 ${vp.width}x${vp.height}`,
-        `可交互元素 ${elements.length} 个`,
+        `可交互元素 ${elementDump.total}${elementDump.scanCapped ? '+' : ''} 个${elementDump.capped ? `（清单列前 ${elementDump.items.length} 个）` : ''}`,
         tabCount > 1 ? `标签页 ${tabCount} 个` : '',
         signals.count > 0 ? `新错误信号 ${signals.count} 条` : '无新错误信号',
       ]

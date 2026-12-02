@@ -107,6 +107,17 @@ function readPointerInfo() {
   };
 }
 
+/** One observe's custom clickables + honest truncation bookkeeping: a capped list must not read as "that's all". */
+export interface PointerCollection {
+  items: PointerEntry[];
+  /** Resolvable non-native visible candidates before the POINTER_MAX cap (the real supplement size). */
+  total: number;
+  /** True when `items` was cut at POINTER_MAX. */
+  capped: boolean;
+  /** True when the snapshot carried more pointer refs than POINTER_SCAN_MAX: `total` is then a floor, not the page truth. */
+  scanCapped: boolean;
+}
+
 /**
  * Resolve the snapshot's pointer refs into entries the model can act on.
  *
@@ -117,9 +128,10 @@ function readPointerInfo() {
  * The cap is applied *after* resolution and ranking, not to the raw snapshot order: whatever a page puts first
  * (layout wrappers, decoration) must not consume the whole budget before the named, actionable elements are seen.
  */
-export async function collectPointerElements(page: Page, snapshot: string): Promise<PointerEntry[]> {
-  const refs = extractPointerRefs(snapshot).slice(0, POINTER_SCAN_MAX);
-  if (refs.length === 0) return [];
+export async function collectPointerElements(page: Page, snapshot: string): Promise<PointerCollection> {
+  const allRefs = extractPointerRefs(snapshot);
+  const refs = allRefs.slice(0, POINTER_SCAN_MAX);
+  if (refs.length === 0) return { items: [], total: 0, capped: false, scanCapped: false };
   const resolved = await Promise.all(
     refs.map(async (ref): Promise<PointerEntry | null> => {
       try {
@@ -139,16 +151,26 @@ export async function collectPointerElements(page: Page, snapshot: string): Prom
   const candidates = resolved.filter((e): e is PointerEntry => e !== null);
   const named = candidates.filter((e) => e.text);
   const anonymous = candidates.filter((e) => !e.text);
-  return [...named, ...anonymous].slice(0, POINTER_MAX);
+  const items = [...named, ...anonymous].slice(0, POINTER_MAX);
+  return {
+    items,
+    total: candidates.length,
+    capped: candidates.length > items.length,
+    scanCapped: allRefs.length > refs.length,
+  };
 }
 
 /** Pointer entries → model text (the supplement to the element list). */
-export function renderPointerElements(entries: PointerEntry[]): string {
-  if (entries.length === 0) return '';
-  const lines = entries.map((e) => {
+export function renderPointerElements(collection: PointerCollection): string {
+  if (collection.items.length === 0) return '';
+  const count = collection.scanCapped
+    ? `共 ${collection.total} 个以上`
+    : `共 ${collection.total} 个`;
+  const cap = collection.capped ? `，清单只列前 ${collection.items.length} 个` : '';
+  const lines = collection.items.map((e) => {
     const box = e.box ? ` box=[${e.box.join(',')}]` : '';
     const text = e.text ? ` 「${e.text}」` : '';
     return `- ${e.ref} ${e.tag}${text}${box}`;
   });
-  return `可点击但非原生控件（元素清单里没有的卡片/数字/图标等，用 ref 直接作 target）：\n${lines.join('\n')}`;
+  return `可点击但非原生控件（${count}${cap}；元素清单里没有的卡片/数字/图标等，用 ref 直接作 target）：\n${lines.join('\n')}`;
 }

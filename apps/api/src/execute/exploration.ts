@@ -421,8 +421,9 @@ async function runLegacyExplorationSession(input: { sessionId: string }): Promis
       // Persist the trail before setting the final state: the detail page stops polling the moment it sees a final state (the frontend polls only while running);
       // in the wrong order, "the tail after the last finding" would never be fetched — only a manual refresh would show it.
       await flushTrailPersist();
+      const finalStatus = userCancelled ? 'cancelled' : 'completed';
       await finishSession(sessionId, {
-        status: userCancelled ? 'cancelled' : 'completed',
+        status: finalStatus,
         summary: withFindingCounts(
           userCancelled
             ? summary
@@ -434,6 +435,8 @@ async function runLegacyExplorationSession(input: { sessionId: string }): Promis
         ),
         turnsUsed: turnCount,
         usage: usage.stat,
+        // Orthogonal to status: a budget stop is still completed (findings kept) but must not read as the model's own conclusion.
+        stopReason: finalStatus === 'completed' ? (budgetExceeded ? 'budget_exceeded' : 'done') : null,
       }).catch(() => undefined);
       // A3 independent review (fire-and-forget: the review doesn't change the final state, and its failure doesn't affect the session).
       void judgeExplorationSession(sessionId).catch(() => undefined);
@@ -451,14 +454,16 @@ async function runLegacyExplorationSession(input: { sessionId: string }): Promis
     // so the summary can only be filled in here — otherwise the session ends as "completed with no summary", hiding why it stopped.
     // Same as above: persist the trail before setting the final state; the step sequence in the DB must be complete at that moment.
     await flushTrailPersist();
+    const failedStatus = userCancelled ? 'cancelled' : budgetExceeded ? 'completed' : 'failed';
     await finishSession(sessionId, {
-      status: userCancelled ? 'cancelled' : budgetExceeded ? 'completed' : 'failed',
+      status: failedStatus,
       error: userCancelled || budgetExceeded ? null : msg,
       summary: budgetExceeded
         ? withFindingCounts(`探索结束（预算耗尽，${turnCount} 轮后停止）`, modelReported, savedCount)
         : null,
       turnsUsed: turnCount,
       usage: usage.stat,
+      stopReason: failedStatus === 'completed' ? 'budget_exceeded' : null,
     }).catch(() => undefined);
     void judgeExplorationSession(sessionId).catch(() => undefined);
   } finally {

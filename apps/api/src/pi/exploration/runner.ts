@@ -190,6 +190,18 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
     const body = summaryText ? `模型未提交正式总结（以下为末条发言）：${summaryText}` : '探索结束';
     return `${body}${stopNote}${countsNote}${coverageNote}`.trim();
   };
+  /**
+   * Why the session stopped, orthogonal to status: a budget/hang stop keeps status=completed (findings are all kept)
+   * but must be distinguishable from a run the model itself concluded. null when status already carries the reason
+   * (cancelled/failed) or nothing definite happened.
+   */
+  const stopReasonFor = (status: string): 'done' | 'budget_exceeded' | 'idle_timeout' | null => {
+    if (status !== 'completed') return null;
+    if (finishSummary) return 'done';
+    if (idleTimedOut) return 'idle_timeout';
+    if (budgetExceeded) return 'budget_exceeded';
+    return 'done';
+  };
 
   try {
     // Session liveness evidence: refreshed on a timer (covers the whole session run, including long thinking rounds —
@@ -547,11 +559,13 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
       await flushTrailPersist();
       // Warm login-state give-back (fire-and-forget; failure does not affect the final state; same semantics as legacy)
       if (loginKey) void context.storageState().then((s) => saveLoginState(loginKey, s)).catch(() => {});
+      const finalStatus = userCancelled ? 'cancelled' : 'completed';
       await finishSession(sessionId, {
-        status: userCancelled ? 'cancelled' : 'completed',
+        status: finalStatus,
         summary: terminalSummary(),
         turnsUsed: turnCount,
         usage: usage.stat,
+        stopReason: stopReasonFor(finalStatus),
       }).catch(() => undefined);
       // A3 independent review (fire-and-forget: review never changes the final state; its failure does not affect the session).
       void judgeExplorationSession(sessionId).catch(() => undefined);
@@ -565,14 +579,16 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
     const msg = e instanceof Error ? e.message : String(e);
     logger.warn({ err: e, sessionId, userCancelled, budgetExceeded, idleTimedOut }, 'exploration pi session failed');
     await flushTrailPersist();
+    const failedStatus = finishSummary ? 'completed' : userCancelled ? 'cancelled' : budgetExceeded || idleTimedOut ? 'completed' : 'failed';
     await finishSession(sessionId, {
       // A session whose finish submitted a summary still lands a completed final state even if the wrap-up chain throws (the model clearly said it was done).
       // A hang-abort follows the budget-exhausted rule: not a failure, but a platform-initiated stop (the reason goes in the summary).
-      status: finishSummary ? 'completed' : userCancelled ? 'cancelled' : budgetExceeded || idleTimedOut ? 'completed' : 'failed',
+      status: failedStatus,
       error: finishSummary || userCancelled || budgetExceeded || idleTimedOut ? null : msg,
       summary: terminalSummary(),
       turnsUsed: turnCount,
       usage: usage.stat,
+      stopReason: stopReasonFor(failedStatus),
     }).catch(() => undefined);
     void judgeExplorationSession(sessionId).catch(() => undefined);
   } finally {

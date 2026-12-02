@@ -77,8 +77,14 @@ function makeFakePage(opts: FakePageOpts = {}) {
     viewportSize: () => ({ width: 1280, height: 800 }),
     waitForLoadState: async () => undefined,
     waitForTimeout: async () => undefined,
-    evaluate: async () => {
+    evaluate: async (fn: unknown) => {
       calls.evaluated += 1;
+      // dumpElements' in-page probe answers with a dump object (items/total/scanCapped); other probes take the raw stub value.
+      if (String(fn).includes('getComputedStyle')) {
+        const res = opts.evaluateResult;
+        if (Array.isArray(res)) return { items: res, total: res.length, scanCapped: false };
+        return res;
+      }
       return opts.evaluateResult;
     },
     ariaSnapshot: async () => {

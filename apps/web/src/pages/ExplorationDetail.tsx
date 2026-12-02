@@ -434,6 +434,21 @@ export default function ExplorationDetail() {
             {session.error}
           </div>
         )}
+        {/* Stop reason: a budget/hang stop keeps status=completed (all findings kept), so the badge alone would read as
+            "the model concluded" — this banner states that the platform, not the model, ended the run. */}
+        {(session.stopReason === 'budget_exceeded' || session.stopReason === 'idle_timeout') && (
+          <div
+            className="shrink-0 text-[12px] px-3 py-2 rounded-[var(--radius-sm)] flex items-center gap-1"
+            style={{ background: 'var(--warning-soft)', color: 'var(--warning)' }}
+          >
+            <Icon name="warning" size={12} className="shrink-0" />
+            <span>
+              {session.stopReason === 'budget_exceeded'
+                ? t('explorations:stopReason.budgetExceeded')
+                : t('explorations:stopReason.idleTimeout')}
+            </span>
+          </div>
+        )}
         {/* Summary is model-written markdown: render through the shared md-body renderer (a plain-text dump turns structured output into an unreadable wall). */}
         {session.summary && (
           <div className="shrink-0 bg-card border rounded-[var(--radius-md)] p-4">

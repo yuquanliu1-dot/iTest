@@ -97,7 +97,15 @@ export async function claimSession(sessionId: string): Promise<boolean> {
 
 export async function finishSession(
   sessionId: string,
-  patch: { status: string; summary?: string | null; error?: string | null; turnsUsed: number; usage: unknown },
+  patch: {
+    status: string;
+    summary?: string | null;
+    error?: string | null;
+    turnsUsed: number;
+    usage: unknown;
+    /** Why the session stopped, orthogonal to status (done | budget_exceeded | idle_timeout). Absent = don't write. */
+    stopReason?: string | null;
+  },
 ): Promise<void> {
   await db
     .update(explorationSessions)
@@ -105,6 +113,7 @@ export async function finishSession(
       status: patch.status,
       ...(patch.summary !== undefined ? { summary: patch.summary } : {}),
       ...(patch.error !== undefined ? { error: patch.error } : {}),
+      ...(patch.stopReason !== undefined ? { stopReason: patch.stopReason } : {}),
       turnsUsed: patch.turnsUsed,
       usage: patch.usage as object,
       finishedAt: new Date(),

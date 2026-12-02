@@ -33,7 +33,8 @@ function makePage(infoByRef: Record<string, PointerInfo>) {
     viewportSize: () => ({ width: 1280, height: 800 }),
     waitForLoadState: async () => undefined,
     waitForTimeout: async () => undefined,
-    evaluate: async () => [],
+    // dumpElements' in-page probe answers with a dump object (pointer reads go through locator.evaluate).
+    evaluate: async () => ({ items: [], total: 0, scanCapped: false }),
     ariaSnapshot: async () => '',
     screenshot: async () => {
       throw new Error('本用例不截图');
@@ -92,10 +93,13 @@ describe('pi 探索自定义可点元素', () => {
       '- generic [ref=e9] [cursor=pointer]: "已失效"',
     ].join('\n');
 
-    const entries = await collectPointerElements(page, snapshot);
-    expect(entries).toHaveLength(1);
-    expect(entries[0]).toMatchObject({ ref: 'e4', tag: 'div', text: '0' });
-    expect(entries[0]!.box).toEqual([100, 200, 300, 400]);
+    const collection = await collectPointerElements(page, snapshot);
+    expect(collection.items).toHaveLength(1);
+    expect(collection.items[0]).toMatchObject({ ref: 'e4', tag: 'div', text: '0' });
+    expect(collection.items[0]!.box).toEqual([100, 200, 300, 400]);
+    // 3 refs resolved but only 1 survived (native/invisible dropped) — the collection reports what was really there.
+    expect(collection.total).toBe(1);
+    expect(collection.capped).toBe(false);
   }, 20000);
 
   it('排序先于截断：开头的匿名装饰节点不占满名额，带名元素优先进入清单', async () => {
@@ -112,22 +116,42 @@ describe('pi 探索自定义可点元素', () => {
     infoByRef.e12 = { tag: 'div', native: false, label: '通报总数', visible: true, box: [50, 60, 70, 80] };
     lines.push('- generic [ref=e11] [cursor=pointer]:', '- generic [ref=e12] [cursor=pointer]:');
 
-    const entries = await collectPointerElements(makePage(infoByRef), lines.join('\n'));
-    expect(entries).toHaveLength(8);
-    expect(entries.slice(0, 2).map((e) => e.ref)).toEqual(['e11', 'e12']);
-    expect(entries[0]!.text).toBe('远程控制->恶意域名');
+    const collection = await collectPointerElements(makePage(infoByRef), lines.join('\n'));
+    expect(collection.items).toHaveLength(8);
+    expect(collection.items.slice(0, 2).map((e) => e.ref)).toEqual(['e11', 'e12']);
+    expect(collection.items[0]!.text).toBe('远程控制->恶意域名');
     // The remaining slots still go to the anonymous candidates (usable via box against the screenshot).
-    expect(entries.slice(2).every((e) => e.text === undefined)).toBe(true);
+    expect(collection.items.slice(2).every((e) => e.text === undefined)).toBe(true);
+    // 12 candidates existed; the list shows 8 — the count must not read as "that's all".
+    expect(collection.total).toBe(12);
+    expect(collection.capped).toBe(true);
   }, 20000);
 
   it('renderPointerElements：ref + 标签 + 文本 + 坐标框（空清单 → 空串）', async () => {
     const { renderPointerElements } = await import('../src/pi/browser-tools/pointerElements.js');
-    expect(renderPointerElements([])).toBe('');
-    const text = renderPointerElements([{ ref: 'e4', tag: 'div', text: '0', box: [10, 20, 30, 40] }]);
+    expect(renderPointerElements({ items: [], total: 0, capped: false, scanCapped: false })).toBe('');
+    const text = renderPointerElements({
+      items: [{ ref: 'e4', tag: 'div', text: '0', box: [10, 20, 30, 40] }],
+      total: 1,
+      capped: false,
+      scanCapped: false,
+    });
     expect(text).toContain('可点击但非原生控件');
     expect(text).toContain('e4');
     expect(text).toContain('0');
     expect(text).toContain('box=[10,20,30,40]');
+  }, 20000);
+
+  it('截断时如实报总数：清单列前 M 个，共 N 个', async () => {
+    const { renderPointerElements } = await import('../src/pi/browser-tools/pointerElements.js');
+    const text = renderPointerElements({
+      items: [{ ref: 'e1', tag: 'div', box: [0, 0, 1, 1] }],
+      total: 12,
+      capped: true,
+      scanCapped: false,
+    });
+    expect(text).toContain('共 12 个');
+    expect(text).toContain('清单只列前 1 个');
   }, 20000);
 
   it('observe 反馈：自定义可点元素单列一段（模型拿 ref 直接作 target）', async () => {

@@ -10,7 +10,7 @@ import { waitForPageSettled, pageFingerprint } from './pageSettle.js';
 import { captureLiveRegionMessages, diffNewMessages, hasObservableChange, type ChangeSnapshot } from './liveRegion.js';
 import { isOpenDropdownFilter } from './dropdownFilter.js';
 import { assertReadOnlySql } from './sqlGuard.js';
-import { dumpElements, SYNTH_SELECTOR_SRC, type ElementInfo } from './elementDump.js';
+import { dumpElements, SYNTH_SELECTOR_SRC, type ElementDump, type ElementInfo } from './elementDump.js';
 import {
   brittleSelectorReason,
   destructiveActionReason,
@@ -1198,12 +1198,13 @@ export async function runAiTask(
         if (!buffer) imageNote = '（本轮页面截图超时，无附图；请依赖下方元素清单操作）\n';
       }
     }
-    let elements: ElementInfo[] = [];
+    let elementDump: ElementDump = { items: [], total: 0, capped: false, scanCapped: false };
     try {
-      elements = await dumpElements(page);
+      elementDump = await dumpElements(page);
     } catch (e) {
       logger.warn({ err: e }, 'aiTask dumpElements failed; continuing without element list');
     }
+    const elements = elementDump.items;
     const vp = page.viewportSize() ?? { width: 1280, height: 800 };
     // Roll-up of popups opened so far (the per-action line lives in lastResults and is cleared each turn; this keeps the
     // fact visible — otherwise the model forgets by turn 3 and starts guessing why the current page looks stale).
@@ -1221,7 +1222,7 @@ export async function runAiTask(
       `视口：${vp.width}x${vp.height}`,
       openedTabsNote,
       imageNote,
-      `可交互元素（JSON，box=[x1,y1,x2,y2] 为视口归一化 0-1000 坐标框，与截图对齐；动作坐标按同一坐标系输出）：${JSON.stringify(elements.slice(0, MAX_ELEMENTS))}`,
+      `可交互元素（${elementDump.capped ? `页面共 ${elementDump.total} 个${elementDump.scanCapped ? '（扫描上限 200，实际只多不少）' : ''}，清单只列前 ${elements.length} 个；` : `共 ${elementDump.total} 个；`}JSON，box=[x1,y1,x2,y2] 为视口归一化 0-1000 坐标框，与截图对齐；动作坐标按同一坐标系输出）：${JSON.stringify(elements.slice(0, MAX_ELEMENTS))}`,
       subGoals ? renderSubGoals(subGoals) : '',
       opts?.degradeContext ? opts.degradeContext : '',
       lastResults.length > 0 ? `上轮动作结果：\n${lastResults.join('\n')}` : '（首轮，无历史动作）',

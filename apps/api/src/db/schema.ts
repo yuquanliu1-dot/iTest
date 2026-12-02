@@ -1211,6 +1211,13 @@ export const explorationSessions = pgTable('exploration_sessions', {
   summary: text('summary'),
   error: text('error'),
   turnsUsed: integer('turns_used').notNull().default(0),
+  /**
+   * Why the session stopped, orthogonal to status: done = the model ended it; budget_exceeded = the turn/wall-clock
+   * budget ran out; idle_timeout = the model stopped responding. A budget stop is still status=completed (findings are
+   * kept), so without this column the detail page showed the same green completed badge as a run the model concluded.
+   * Null = legacy rows persisted before this column, or cancelled/failed (status already says why).
+   */
+  stopReason: varchar('stop_reason', { length: 20 }),
   /** Cumulative LLM usage (calls/promptTokens/completionTokens/durationMs/model), accumulated by onUsage. */
   usage: jsonb('usage'),
   /**

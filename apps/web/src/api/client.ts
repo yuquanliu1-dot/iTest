@@ -1288,6 +1288,10 @@ export interface ExplorationSession {
   summary: string | null;
   error: string | null;
   turnsUsed: number;
+  /** Why the session stopped, orthogonal to status: done | budget_exceeded | idle_timeout.
+   *  A budget/hang stop keeps status=completed (findings kept) — this is what tells them apart from a run the model concluded.
+   *  null = legacy row, or the status already carries the reason (cancelled/failed). */
+  stopReason?: 'done' | 'budget_exceeded' | 'idle_timeout' | null;
   usage: { calls?: number; promptTokens?: number; completionTokens?: number; durationMs?: number; model?: string } | null;
   startedAt: string | null;
   finishedAt: string | null;

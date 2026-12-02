@@ -323,10 +323,13 @@ describe('探索 runner pi 链路', () => {
 
     // ③ In-DB terminal state: trail content with ok backfill, turns count only message_end (once), usage maps pi usage fields.
     const row = await pool.query(
-      `SELECT status, summary, turns_used, usage, actions_trail FROM exploration_sessions WHERE id=$1`,
+      `SELECT status, summary, turns_used, usage, actions_trail, stop_reason FROM exploration_sessions WHERE id=$1`,
       [sessionId],
     );
     expect(row.rows[0]!.status).toBe('completed');
+    // A run the model ended on its own: the stop reason records that, so the detail page can tell it apart
+    // from a budget/hang stop (both are "completed").
+    expect(row.rows[0]!.stop_reason).toBe('done');
     // Summary = model text + coverage digest (how much was covered / what's still missing — depth evidence beyond turn count).
     // No finish submission → the last assistant text must carry the "no formal summary submitted" marker (leftover debris must not masquerade as a conclusion).
     expect(String(row.rows[0]!.summary)).toContain('模型未提交正式总结');
@@ -411,9 +414,11 @@ describe('探索 runner pi 链路', () => {
 
     await runExplorationSession({ sessionId });
 
-    const row = await pool.query(`SELECT status, error FROM exploration_sessions WHERE id=$1`, [sessionId]);
+    const row = await pool.query(`SELECT status, error, stop_reason FROM exploration_sessions WHERE id=$1`, [sessionId]);
     expect(row.rows[0]!.status).toBe('failed');
     expect(String(row.rows[0]!.error)).toContain('不支持原生工具调用');
+    // A failure already says why it stopped — the orthogonal stop reason stays empty.
+    expect(row.rows[0]!.stop_reason).toBeNull();
     expect(launchCalls.length).toBe(launchesBefore);
     expect(sessionArgs.length).toBe(sessionArgsBefore);
   }, 30000);
@@ -450,15 +455,19 @@ describe('探索 runner pi 链路', () => {
 
     await runExplorationSession({ sessionId });
 
-    const row = await pool.query(`SELECT status, summary, turns_used, usage FROM exploration_sessions WHERE id=$1`, [
-      sessionId,
-    ]);
+    const row = await pool.query(
+      `SELECT status, summary, turns_used, usage, stop_reason FROM exploration_sessions WHERE id=$1`,
+      [sessionId],
+    );
     expect(abortCalls.n).toBeGreaterThanOrEqual(1);
     expect(row.rows[0]!.status).toBe('completed');
     expect(String(row.rows[0]!.summary)).toContain('预算耗尽');
     expect(String(row.rows[0]!.summary)).toContain('2 轮');
     expect(Number(row.rows[0]!.turns_used)).toBe(2);
     expect((row.rows[0]!.usage as Record<string, unknown>).calls).toBe(2);
+    // The stop reason is orthogonal to status: a budget stop is still "completed" (findings kept) but must not
+    // read as the model's own conclusion.
+    expect(row.rows[0]!.stop_reason).toBe('budget_exceeded');
   }, 30000);
 
   it('模型不调工具提前停止（未 finish）→ nudge 补一轮；补轮里 finish → 总结取 finish 提交', async () => {
@@ -525,11 +534,12 @@ describe('探索 runner pi 链路', () => {
     await runExplorationSession({ sessionId, idleTimeoutMs: 100 });
 
     expect(abortCalls.n).toBeGreaterThanOrEqual(1);
-    const row = await pool.query(`SELECT status, error, summary FROM exploration_sessions WHERE id=$1`, [sessionId]);
+    const row = await pool.query(`SELECT status, error, summary, stop_reason FROM exploration_sessions WHERE id=$1`, [sessionId]);
     // A hang is the platform stopping it on purpose, not a failure: terminal completed + reason noted (humans can see why it stopped).
     expect(row.rows[0]!.status).toBe('completed');
     expect(row.rows[0]!.error).toBeNull();
     expect(String(row.rows[0]!.summary)).toContain('模型调用长时间无响应');
+    expect(row.rows[0]!.stop_reason).toBe('idle_timeout');
   }, 30000);
 
   it('终态总结带覆盖摘要——盖住了多少、还差什么（轮次之外的深度证据）', async () => {
