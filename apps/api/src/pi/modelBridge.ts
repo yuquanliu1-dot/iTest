@@ -1,7 +1,8 @@
 import { inArray } from 'drizzle-orm';
 import { db } from '../db/client.js';
 import { settings } from '../db/schema.js';
-import { CHANNEL_KEYS, parseChannels } from '../agent/llmSettings.js';
+import { CHANNEL_KEYS, parseChannels, resolveDefaultChannel } from '../agent/llmSettings.js';
+import { HttpError } from '../middleware/errorHandler.js';
 
 export type LlmProvider = 'openai' | 'anthropic' | 'google';
 
@@ -27,7 +28,12 @@ export async function readLlmConfig(): Promise<LlmConfig | null> {
   const channels = parseChannels(map.get(CHANNEL_KEYS.channels));
   if (channels.length === 0) return null;
   const defaultId = String(map.get(CHANNEL_KEYS.defaultChannel) ?? '');
-  const c = channels.find((ch) => ch.id === defaultId) ?? channels[0]!;
+  const c = resolveDefaultChannel(channels, defaultId);
+  // The configured default channel points at nothing: running on another channel would silently use a model
+  // the user never picked, so the misconfiguration is reported instead of papered over.
+  if (!c) {
+    throw new HttpError(502, 'llm_default_channel_invalid', `默认渠道 id「${defaultId}」不存在，请在设置中重选默认渠道`);
+  }
   if (!c.apiKey || !c.model) return null;
   return {
     provider: c.provider,

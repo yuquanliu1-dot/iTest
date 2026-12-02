@@ -36,7 +36,7 @@ export interface MobileRecorderProps {
 /** Mobile recording UI (placeholder implementation):
  *  - Top toolbar: mobile device dropdown + start/finish/close buttons
  *  - Center: iframe embedding viewerUrl (placeholder text; viewerUrl is currently provided by the backend API)
- *  - Right: accessibility tree list (placeholder mock data; the real snapshot is pushed by the backend over WS)
+ *  - Right: accessibility tree list — populated only by a real device snapshot; no placeholder nodes are shown
  *  - Tapping a node → pushes a step to onRecordedSteps; the caller writes it into case.steps
  *
  * The backend REST/WS protocol will be wired through the environment mobile-object flow once that commit lands;
@@ -47,7 +47,9 @@ export default function MobileRecorder({ caseId, defaultTargetRef, environmentId
   const [targetRef, setTargetRef] = useState<string | undefined>(defaultTargetRef);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [viewerUrl, setViewerUrl] = useState<string | null>(null);
-  const [tree, setTree] = useState<AccessibilityNode[]>([]);
+  /** The device accessibility snapshot: null = no snapshot has arrived yet, [] = the device reported an empty tree.
+   *  The two are different facts and must not collapse into one: "no nodes" claims the device answered with nothing. */
+  const [snapshot, setSnapshot] = useState<AccessibilityNode[] | null>(null);
   const [recordedSteps, setRecordedSteps] = useState<StepClip[]>([]);
 
   const { data: environments } = useQuery({
@@ -83,11 +85,9 @@ export default function MobileRecorder({ caseId, defaultTargetRef, environmentId
       const data = await r.json() as { sessionId: string; viewerUrl: string; wsToken: string };
       setSessionId(data.sessionId);
       setViewerUrl(data.viewerUrl);
-      // Placeholder mock tree — the real snapshot is pushed by the backend over WS
-      setTree([
-        { accessibilityId: 'login_button', label: '登录', role: 'Button', bounds: { x: 100, y: 200, width: 200, height: 48 } },
-        { accessibilityId: 'username_field', label: '用户名', role: 'TextField', bounds: { x: 50, y: 100, width: 300, height: 40 } },
-      ]);
+      // The device snapshot is pushed by the backend over WS; until it lands the tree stays empty.
+      // Placeholder nodes are never rendered: a step built from an invented accessibilityId would point at nothing on the device.
+      setSnapshot(null);
     } catch (e) {
       toast(e instanceof Error ? localizeApiError(e) : String(e), 'error');
     }
@@ -108,6 +108,8 @@ export default function MobileRecorder({ caseId, defaultTargetRef, environmentId
 
   const tapNode = (n: AccessibilityNode) => {
     if (!sessionId) { toast(t('mobile:startSessionFirst'), 'error'); return; }
+    // A step may only come from a node the device actually reported: no snapshot → nothing is tappable.
+    if (!snapshot) { toast(t('mobile:snapshotPending'), 'error'); return; }
     if (!n.accessibilityId && !n.label) return;
     const compiled = [{
       kind: 'tap',
@@ -199,10 +201,16 @@ export default function MobileRecorder({ caseId, defaultTargetRef, environmentId
           <div className="text-[11px] mb-2 font-medium uppercase tracking-[0.03em]" style={{ color: 'var(--muted-foreground)' }}>
             Accessibility Tree
           </div>
-          {tree.length === 0 ? (
+          {snapshot === null ? (
+            // No device snapshot yet: after a session started the device has been asked and has not answered —
+            // saying "no nodes" there would claim the device reported an empty tree.
+            <div style={{ color: 'var(--muted-foreground)' }}>
+              {sessionId ? t('mobile:snapshotPending') : t('mobile:noNodes')}
+            </div>
+          ) : snapshot.length === 0 ? (
             <div style={{ color: 'var(--muted-foreground)' }}>{t('mobile:noNodes')}</div>
           ) : (
-            tree.map((n, i) => (
+            snapshot.map((n, i) => (
               <button
                 key={i}
                 type="button"

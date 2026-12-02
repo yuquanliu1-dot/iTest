@@ -16,7 +16,7 @@ import type { Page } from 'playwright-core';
 import { inArray } from 'drizzle-orm';
 import { db } from '../../db/client.js';
 import { settings } from '../../db/schema.js';
-import { CHANNEL_KEYS, parseChannels } from '../../agent/llmSettings.js';
+import { CHANNEL_KEYS, parseChannels, resolveDefaultChannel } from '../../agent/llmSettings.js';
 import { ENV_BY_PROVIDER, synthesizeModel } from '../modelBridge.js';
 import { logger } from '../../logger.js';
 
@@ -41,7 +41,12 @@ export async function resolveExplorationModel(): Promise<ExplorationModel> {
   const visionId = String(map.get(CHANNEL_KEYS.visionChannel) ?? '');
   const defaultId = String(map.get(CHANNEL_KEYS.defaultChannel) ?? '');
   const vision = channels.find((c) => c.id === visionId && c.apiKey && c.model);
-  const channel = vision ?? channels.find((c) => c.id === defaultId) ?? channels[0]!;
+  // A vision channel (configured and usable) wins; otherwise the default channel must resolve — a default id
+  // pointing at nothing is reported instead of silently running the exploration on another channel.
+  const channel = vision ?? resolveDefaultChannel(channels, defaultId);
+  if (!channel) {
+    throw new Error(`默认渠道 id「${defaultId}」不存在，请在设置中重选默认渠道`);
+  }
   if (!channel.apiKey || !channel.model) {
     throw new Error(`LLM 渠道「${channel.name || channel.id}」缺少 API Key 或模型，请在设置中补全`);
   }

@@ -10,6 +10,7 @@
   "noStepsRecorded": "尚未记录任何步骤",
   "previewHint": "启动 daemon 后内嵌预览",
   "noNodes": "无节点",
+  "snapshotPending": "快照未到达，等待设备推送无障碍树",
   "recordedCount": "本会话已记录 {{count}} 步",
   "writeToCase": "写入用例",
   "recorderExt": {

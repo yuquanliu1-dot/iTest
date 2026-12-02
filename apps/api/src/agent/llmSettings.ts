@@ -64,6 +64,16 @@ export function parseChannels(v: unknown): LlmChannel[] {
   return out;
 }
 
+/** Resolve the channel the settings point at as the default — the single rule every resolver shares.
+ *  A default id that matches no channel is a misconfiguration: substituting another channel would silently run
+ *  the AI on a model the user did not pick, so this returns undefined and the caller fails loudly.
+ *  An empty defaultId (no default ever chosen; the startup migration points it at the first channel) falls back
+ *  to the first channel — there is no configured choice to betray. */
+export function resolveDefaultChannel(channels: LlmChannel[], defaultId: string): LlmChannel | undefined {
+  if (!defaultId) return channels[0];
+  return channels.find((c) => c.id === defaultId);
+}
+
 /** API key masking: for >8 chars keep the first and last 4, otherwise mask everything. */
 export function maskApiKey(key: string): string {
   if (!key) return '';
@@ -117,7 +127,10 @@ export async function resolveLlmClient(): Promise<ResolvedLLM> {
     throw new Error('尚未配置 LLM 渠道，请在设置中新增渠道');
   }
   const defaultId = String(map.get(CHANNEL_KEYS.defaultChannel) ?? '');
-  const channel = channels.find((c) => c.id === defaultId) ?? channels[0]!;
+  const channel = resolveDefaultChannel(channels, defaultId);
+  if (!channel) {
+    throw new Error(`默认渠道 id「${defaultId}」不存在，请在设置中重选默认渠道`);
+  }
   const effectiveDefaultId = channel.id;
   if (!channel.apiKey) {
     throw new Error(`LLM 渠道「${channel.name || channel.id}」缺少 API Key，请在设置中补全`);

@@ -99,10 +99,13 @@ export async function migrateLegacyLlmChannels(): Promise<LlmMigrationResult> {
       }
     }
 
-    // The default channel must point to a channel that actually exists: fall back to the first one when stale
+    // The default channel must point to a channel that actually exists: fall back to the first one when stale.
+    // The substitution is logged: silently repointing the user's default channel would hide a misconfiguration
+    // (the runtime resolvers refuse to substitute on their own — see resolveDefaultChannel).
     const defaultId = String(map.get(CHANNEL_KEYS.defaultChannel) ?? '');
     if (channels.length > 0 && !channels.some((c) => c.id === defaultId)) {
       const fallbackId = channels[0]!.id;
+      logger.warn({ defaultId, fallbackId }, '默认渠道 id 不存在，已改指第一个可用渠道（请到设置页重选默认渠道）');
       await tx
         .insert(settings)
         .values({ key: CHANNEL_KEYS.defaultChannel, value: fallbackId })

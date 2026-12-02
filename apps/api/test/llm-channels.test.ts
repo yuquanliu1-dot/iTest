@@ -123,14 +123,15 @@ describe('resolveLlmClient 渠道解析', () => {
     expect(config.apiKey).toBe('sk-aaa');
   });
 
-  it('llm_default_channel 指向不存在的渠道 → 容错取 channels[0]', async () => {
+  it('llm_default_channel 指向不存在的渠道 → 报错（不静默改用 channels[0]）', async () => {
+    // Silently running on channels[0] would use a model the user never picked; the startup migration
+    // repairs a stale id (logged), the runtime resolver refuses to guess.
     await insertSettings([
       ['llm_channels', CHANNELS],
       ['llm_default_channel', 'ch-gone'],
     ]);
     const { resolveLlmClient } = await import('../src/agent/llmSettings.js');
-    const { config } = await resolveLlmClient();
-    expect(config.apiKey).toBe('sk-aaa');
+    await expect(resolveLlmClient()).rejects.toThrow(/默认渠道 id/);
   });
 
   it('旧版 5 键不再被读取（已由启动迁移折成渠道）→ 抛「尚未配置渠道」', async () => {

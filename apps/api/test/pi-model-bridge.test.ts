@@ -122,6 +122,47 @@ describe('readLlmConfig 多渠道结构', () => {
   });
 });
 
+/** The default channel id points at nothing (channel deleted by hand, malformed entry dropped by parseChannels).
+ *  Substituting another channel would silently run the AI on a model the user never picked → the resolvers must fail loudly. */
+describe('默认渠道 id 失效（stale default id）', () => {
+  async function insertChannels(channels: unknown[], defaultId: string) {
+    await pool.query(`INSERT INTO settings(key, value) VALUES ($1, $2), ($3, $4)`, [
+      'llm_channels', JSON.stringify(channels), 'llm_default_channel', JSON.stringify(defaultId),
+    ]);
+  }
+
+  const oneChannel = [{ id: 'a', name: 'A', provider: 'anthropic', apiKey: 'sk-a', model: 'Auto' }];
+
+  it('readLlmConfig → 报错（HttpError 502 llm_default_channel_invalid），不静默改用第一个渠道', async () => {
+    await insertChannels(oneChannel, 'gone');
+    const { readLlmConfig } = await import('../src/pi/modelBridge.js');
+    await expect(readLlmConfig()).rejects.toThrow(/默认渠道 id/);
+    const { HttpError } = await import('../src/middleware/errorHandler.js');
+    await expect(readLlmConfig()).rejects.toBeInstanceOf(HttpError);
+    await expect(readLlmConfig()).rejects.toMatchObject({ status: 502, code: 'llm_default_channel_invalid' });
+  });
+
+  it('resolveLlmClient → 报错，不静默改用第一个渠道', async () => {
+    await insertChannels(oneChannel, 'gone');
+    const { resolveLlmClient } = await import('../src/agent/llmSettings.js');
+    await expect(resolveLlmClient()).rejects.toThrow(/默认渠道 id/);
+  });
+
+  it('resolveExplorationModel → 报错（无视觉渠道时默认渠道必须可解析）', async () => {
+    await insertChannels(oneChannel, 'gone');
+    const { resolveExplorationModel } = await import('../src/pi/exploration/model.js');
+    await expect(resolveExplorationModel()).rejects.toThrow(/默认渠道 id/);
+  });
+
+  it('默认渠道 id 为空（从未选过默认）→ 回落第一个渠道（无既定选择可背叛）', async () => {
+    await insertChannels(oneChannel, '');
+    const { readLlmConfig } = await import('../src/pi/modelBridge.js');
+    expect(await readLlmConfig()).toMatchObject({ provider: 'anthropic', model: 'Auto' });
+    const { resolveLlmClient } = await import('../src/agent/llmSettings.js');
+    expect((await resolveLlmClient()).config.model).toBe('Auto');
+  });
+});
+
 describe('resolveLlmClient', () => {
   it('reads channel maxTokens into config.maxTokens', async () => {
     await seedLlmChannel(pool, { provider: 'anthropic', apiKey: 'sk-test', model: 'Auto', maxTokens: 16384 });

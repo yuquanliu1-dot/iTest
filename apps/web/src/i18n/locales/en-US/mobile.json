@@ -12,6 +12,7 @@
   "noStepsRecorded": "No steps recorded yet",
   "previewHint": "Embedded preview after starting the daemon",
   "noNodes": "No nodes",
+  "snapshotPending": "Snapshot not arrived yet — waiting for the device to push its accessibility tree",
   "recordedCount": "{{count}} steps recorded this session",
   "recordedCount_one": "{{count}} step recorded this session",
   "recordedCount_other": "{{count}} steps recorded this session",
