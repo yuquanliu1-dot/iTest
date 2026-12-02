@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { LOCATOR_ACTION_KINDS } from '@itest/shared';
 import { migrateAction, sanitizeAssertion } from '../src/lib/step-migration.js';
 
 describe('migrateAction — assertText', () => {
@@ -30,18 +31,36 @@ describe('migrateAction — assertText', () => {
 });
 
 describe('migrateAction — locator-bearing kinds', () => {
-  it('adds intentLocator=undefined to legacy click', () => {
+  it('adds an own intentLocator key to legacy click', () => {
     const legacy = { kind: 'click', locator: [{ strategy: 'css', value: '#btn' }] };
-    const out = migrateAction(legacy) as { intentLocator?: unknown };
+    const out = migrateAction(legacy) as Record<string, unknown>;
+    expect(Object.prototype.hasOwnProperty.call(out, 'intentLocator')).toBe(true);
     expect(out.intentLocator).toBeUndefined();
   });
 
-  it('does not touch known kinds lacking intentLocator (fill/hover/waitFor/check/select/extract)', () => {
-    const kinds = ['fill', 'hover', 'waitFor', 'check', 'select', 'extract'];
-    for (const k of kinds) {
-      const legacy = { kind: k, locator: [{ strategy: 'css', value: '#x' }], ...(k === 'fill' || k === 'select' ? { value: 'x' } : {}) };
-      const out = migrateAction(legacy) as { intentLocator?: unknown };
-      expect(out.intentLocator).toBeUndefined();
+  it('covers every kind the shared union carries a locator on (parity with the DSL)', () => {
+    // The set is derived from the union itself; a kind gaining a locator now enters this loop without a test edit.
+    // These were the five the old hand-maintained list missed.
+    for (const k of ['scroll', 'assertVisible', 'upload', 'assertJson', 'tap']) {
+      expect(LOCATOR_ACTION_KINDS.has(k)).toBe(true);
+    }
+    for (const kind of LOCATOR_ACTION_KINDS) {
+      const out = migrateAction({ kind, locator: [{ strategy: 'css', value: '#x' }] }) as Record<string, unknown>;
+      expect(Object.prototype.hasOwnProperty.call(out, 'intentLocator'), kind).toBe(true);
+    }
+  });
+
+  it('leaves kinds without a locator untouched', () => {
+    for (const action of [
+      { kind: 'navigate', url: 'https://a.com' },
+      { kind: 'switchTab', tabRef: 't1' },
+      { kind: 'screenshot', name: 's' },
+      { kind: 'aiTask', instruction: 'do it' },
+      { kind: 'sql', sql: 'select 1' },
+    ]) {
+      expect(LOCATOR_ACTION_KINDS.has(action.kind)).toBe(false);
+      expect(migrateAction({ ...action })).toEqual(action);
+      expect(Object.prototype.hasOwnProperty.call(migrateAction({ ...action }), 'intentLocator')).toBe(false);
     }
   });
 });

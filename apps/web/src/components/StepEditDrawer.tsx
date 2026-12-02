@@ -164,7 +164,11 @@ function DrawerForm({ clip, kind, delayMs, onDelayMs, availableVars, datasetVars
 
   // assertText / assertJson
   const [equalsText, setEqualsText] = useState(
-    kind === 'assertJson' ? JSON.stringify(action.equals ?? null, null, 2) : String(action.equals ?? ''),
+    // An unset expected value renders as an empty box, not as the literal "null": a type switch leaves `equals`
+    // unset (see switchAction), and showing "null" there would look like a real expectation the user never wrote.
+    kind === 'assertJson'
+      ? (action.equals === undefined ? '' : JSON.stringify(action.equals, null, 2))
+      : String(action.equals ?? ''),
   );
   const [assertTarget, setAssertTarget] = useState<'specifiedElement' | 'page' | 'errorMessage' | 'url'>(
     (action.target as 'specifiedElement') ?? 'specifiedElement',

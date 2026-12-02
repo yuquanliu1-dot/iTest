@@ -86,6 +86,12 @@ export async function domSelect(page: DomRoot, locators: Locator[], value: strin
     const el = document.querySelector(selector) as HTMLSelectElement | null;
     if (!el) return { ok: false, error: 'not found' };
     el.value = value;
+    // A select only accepts a value that exists among its options: assigning an unknown value is silently
+    // ignored and the select keeps its previous value. Without this check the fallback reported success while
+    // nothing had been selected — a fake pass. Verify the effect instead of trusting the assignment.
+    if (el.value !== value) {
+      return { ok: false, error: `value-not-applied: 下拉框未接受值 "${value}"(选项不匹配?)` };
+    }
     el.dispatchEvent(new Event('change', { bubbles: true }));
     return { ok: true } as const;
   }, { selector: sel, value });

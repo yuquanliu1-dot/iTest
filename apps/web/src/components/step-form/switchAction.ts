@@ -28,6 +28,10 @@ const WITH_FRAME_CHAIN: ReadonlySet<string> = new Set([
 ]);
 
 /** Type switch: keeps compatible fields like locator/intentLocator/frameChain/instruction/source; sensitive values and incompatible fields are dropped.
+ *  Fields the source cannot supply are left UNSET rather than fabricated as blank strings: the target kind's form
+ *  renders them empty and the save gate (validateStepEdit) refuses to persist the step until the user fills them.
+ *  A fabricated `assertText.equals:''` becomes a trivially-true assertion under match=contains, and a fabricated
+ *  `fill.value:''` silently clears the field — both are fake steps that look complete.
  *  2026-10-07: the name column is retired; switchAction no longer reads or writes name. */
 export function switchAction(clip: StepClip, to: StepKind): StepClip {
   const src = (clip.action ?? {}) as Record<string, unknown>;
@@ -60,10 +64,10 @@ export function switchAction(clip: StepClip, to: StepKind): StepClip {
       action = { kind: 'waitFor', locator: locator!, ...base() };
       break;
     case 'fill':
-      action = { kind: 'fill', locator: locator!, value: srcValue, ...base() };
+      action = { kind: 'fill', locator: locator!, ...(srcValue ? { value: srcValue } : {}), ...base() };
       break;
     case 'select':
-      action = { kind: 'select', locator: locator!, value: srcValue, ...base() };
+      action = { kind: 'select', locator: locator!, ...(srcValue ? { value: srcValue } : {}), ...base() };
       break;
     case 'check':
       action = { kind: 'check', locator: locator!, checked: true, ...base() };
@@ -72,10 +76,10 @@ export function switchAction(clip: StepClip, to: StepKind): StepClip {
       action = { kind: 'scroll', locator: locator!, scrollTop: 0, scrollLeft: 0, ...base() };
       break;
     case 'assertText':
-      action = { kind: 'assertText', locator: locator!, target: 'specifiedElement', match: 'equals', equals: '', ...base() };
+      action = { kind: 'assertText', locator: locator!, target: 'specifiedElement', match: 'equals', ...base() };
       break;
     case 'assertJson':
-      action = { kind: 'assertJson', locator: locator!, equals: null, ...base() };
+      action = { kind: 'assertJson', locator: locator!, ...base() };
       break;
     case 'upload':
       action = { kind: 'upload', locator: locator!, fileId: '', ...base() };

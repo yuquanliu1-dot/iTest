@@ -66,4 +66,26 @@ describe('validateStepEdit', () => {
     const r = validateStepEdit({ action: { kind: 'fill', locator: click.locator, value: 'newpwd', sensitive: true } });
     expect(r.ok).toBe(true);
   });
+
+  // The shared schema accepts empty values for these two fields, so a type switch that left them unset (or a user
+  // who saved without filling them) would otherwise persist a fake step. The save gate carries the rule.
+  it('assertText 期望值为空/纯空白 → 拒绝（空断言在 contains 下恒真）', () => {
+    const r1 = validateStepEdit({ action: { kind: 'assertText', locator: click.locator, equals: '' } });
+    expect(r1.errors['action.equals']).toBe('stepAssertExpectedEmpty');
+    const r2 = validateStepEdit({ action: { kind: 'assertText', locator: click.locator, equals: '   ' } });
+    expect(r2.errors['action.equals']).toBe('stepAssertExpectedEmpty');
+    expect(validateStepEdit({ action: { kind: 'assertText', locator: click.locator, equals: '登录成功' } }).ok).toBe(true);
+  });
+
+  it('fill 填写值为空 → 拒绝（否则回放只会清空输入框）', () => {
+    const r = validateStepEdit({ action: { kind: 'fill', locator: click.locator, value: '' } });
+    expect(r.errors['action.value']).toBe('stepFillValueEmpty');
+    // A composite whose fragments are all empty also resolves to writing nothing.
+    const r2 = validateStepEdit({
+      action: { kind: 'fill', locator: click.locator, value: { mode: 'composite', fragments: [{ mode: 'fixed', value: '' }] } },
+    });
+    expect(r2.errors['action.value']).toBe('stepFillValueEmpty');
+    // A generator carries a real value and must keep passing.
+    expect(validateStepEdit({ action: { kind: 'fill', locator: click.locator, value: { mode: 'timestamp' } } }).ok).toBe(true);
+  });
 });

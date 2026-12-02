@@ -1,5 +1,5 @@
 // apps/web/src/lib/stepValidation.ts
-import { StepAction } from '@itest/shared';
+import { StepAction, estimateMaxLen, type FillValue } from '@itest/shared';
 
 export interface StepEditInput {
   action: unknown;
@@ -26,6 +26,7 @@ function messageFor(path: string, raw: string): string {
   if (path === 'action.tabRef') return 'stepTabRefEmpty';
   if (path === 'action.instruction') return 'stepInstructionEmpty';
   if (path === 'action.value') return 'stepValueInvalid';
+  if (path === 'action.equals') return 'stepAssertExpectedEmpty';
   if (path === 'action.value.fragments') return 'stepCompositeInvalid';
   if (path === 'action.timeoutMs') return 'stepTimeoutPositive';
   if (path.startsWith('action.headers.')) return 'stepHeadersInvalid';
@@ -48,7 +49,26 @@ export function validateStepEdit(input: StepEditInput): StepValidationResult {
       const path = issue.path.length ? 'action.' + issue.path.join('.') : 'action';
       if (errors[path] == null) errors[path] = messageFor(path, issue.message);
     }
+  } else {
+    // Required values the shared schema deliberately accepts as empty must still be rejected here: the type-switch
+    // boundary leaves a value the source step cannot supply unset (see switchAction), and these two fields are the
+    // ones where a blank would be persisted as a real, executable step — an empty expected text is a trivially-true
+    // assertion under match=contains, and an empty fill value silently clears the field.
+    const a = parsed.data;
+    if (a.kind === 'assertText' && a.equals.trim() === '') {
+      errors['action.equals'] = 'stepAssertExpectedEmpty';
+    }
+    if (a.kind === 'fill' && isEmptyFillValue(a.value)) {
+      errors['action.value'] = 'stepFillValueEmpty';
+    }
   }
 
   return { ok: Object.keys(errors).length === 0, errors };
+}
+
+/** An empty fill resolves to writing nothing: a plain blank string, or a composite whose fragments are all empty.
+ *  Generators always yield a non-empty value (randomNumber yields at least "0"). */
+function isEmptyFillValue(v: FillValue): boolean {
+  if (typeof v === 'string') return v.trim() === '';
+  return v.mode === 'composite' && estimateMaxLen(v) === 0;
 }

@@ -458,3 +458,13 @@ export const StepAction: z.ZodType<StepAction> = z.discriminatedUnion('kind', [
   AppRestartAction,
   HomeAction,
 ]) as z.ZodType<StepAction>;
+
+/** The kinds the DSL carries a locator on, derived from the union's own option list (the same array that builds
+ *  StepAction). Derived rather than hand-maintained: a hand-written copy in step-migration once omitted
+ *  scroll/assertVisible/upload/assertJson/tap, so those kinds skipped the intentLocator normalization every other
+ *  locator-bearing kind got. Add a locator-bearing schema to the union and this set follows automatically. */
+export const LOCATOR_ACTION_KINDS: ReadonlySet<string> = new Set(
+  (StepAction as unknown as { options: ReadonlyArray<{ shape: Record<string, unknown> }> }).options
+    .filter((o) => 'locator' in o.shape)
+    .map((o) => (o.shape.kind as z.ZodLiteral<string>).value),
+);

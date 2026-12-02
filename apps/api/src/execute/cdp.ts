@@ -192,6 +192,46 @@ interface DispatchOpts {
   repairLocator?: { current: { locator: Locator; actionKind: string } | null };
   /** The step's recorded tab never opened in this replay (the routing fell back to the current page). */
   tabMissing?: boolean;
+  /** The session's tab resolver (injected by runStepsInContext): resolves a recorded tabRef to its live page.
+   *  Absent outside a browser session → the tabMap lookup is the only source. */
+  tabResolver?: (ref: string) => Promise<{ page?: Page; missing?: boolean; closed?: boolean }>;
+}
+
+/** Where a recorded tabRef points in the current replay.
+ *  - resolved: the tab's page is live.
+ *  - missing: the recorded tab never materialized (it never opened in this replay).
+ *  - closed: the tab existed but is already closed (the recorded intent "that tab is gone" is satisfied).
+ *  - unrouted: no routing information for this ref (no session tab index) → the step stays on the current page. */
+export type TabTarget =
+  | { status: 'resolved'; page: Page }
+  | { status: 'missing' }
+  | { status: 'closed' }
+  | { status: 'unrouted' };
+
+/** A page is usable when it exists and isn't closed (test stubs may not implement isClosed). */
+function isLivePage(p: Page | undefined): p is Page {
+  return !!p && (typeof (p as { isClosed?: unknown }).isClosed !== 'function' || !(p as { isClosed: () => boolean }).isClosed());
+}
+
+/** Resolves a step's recorded tabRef to the live page that owns it — the single source of truth for tab routing.
+ *
+ *  The session's pageForTabRef (creation-order index, the short popup wait, the "already looked" memo) is injected
+ *  via opts.tabResolver; without a session the tabMap is the only source. The outcomes are kept apart on purpose:
+ *  "the recorded tab never opened" is a real deviation from the recording (the step must not silently run somewhere
+ *  else), "the tab is already closed" means the recorded intent is satisfied, and "no routing information" (a legacy
+ *  ref without a session tab index) keeps the step where it is. */
+async function resolveTabTarget(opts: DispatchOpts, tabRef: string | null | undefined): Promise<TabTarget> {
+  if (!tabRef) return { status: 'unrouted' };
+  if (opts.tabResolver) {
+    const r = await opts.tabResolver(tabRef);
+    if (r.page) return { status: 'resolved', page: r.page };
+    if (r.closed) return { status: 'closed' };
+    if (r.missing) return { status: 'missing' };
+    return { status: 'unrouted' };
+  }
+  const known = opts.ctx.tabMap?.get(tabRef);
+  if (!known) return { status: 'unrouted' };
+  return isLivePage(known) ? { status: 'resolved', page: known } : { status: 'closed' };
 }
 
 /** The repair-cache locator available for the current action (null on kind mismatch, not injected). */
@@ -255,6 +295,10 @@ async function ensureStable(action: StepAction, opts: DispatchOpts, root: Page |
     ) {
       const r = await tryDomFallback(action, opts, root);
       if (r.ok) return 'dom-fallback';
+      // The fallback's own reason is the actionable one (e.g. "the select has no such option"); the instability it
+      // was working around is secondary. Append it to the message — the error's name/reason stay untouched so the
+      // classifier keeps filing the failure under the instability reason.
+      if (r.error) (e as Error).message = `${(e as Error).message} (dom-fallback: ${r.error})`;
     }
     throw e;
   }
@@ -729,40 +773,54 @@ async function dispatchInner(action: StepAction, opts: DispatchOpts): Promise<st
       return;
     }
     case 'switchTab': {
-      let target = opts.ctx.tabMap?.get(action.tabRef);
-      if (!target) {
-        // The recorded tab never opened in this replay: switching to some other page would hide the real problem,
-        // so the step fails with the tab-missing reason instead (the classifier files it under TabMissing).
-        if (opts.tabMissing) throw new Error(`tab-missing: ${action.tabRef}`);
-        // Fuzzy-match fallback: when tabMap misses, take the last page in the context.
-        try {
-          const pages = page.context().pages();
-          if (pages.length > 0) target = pages[pages.length - 1]!;
-        } catch {
-          // context unavailable (closed/test stub) → keep the tab-missing semantics
-        }
-        if (!target) throw new Error(`tab-missing: ${action.tabRef}`);
-        opts.ctx.tabMap?.set(action.tabRef, target);
-        await target.bringToFront();
+      const target = await resolveTabTarget(opts, action.tabRef);
+      if (target.status === 'resolved') {
+        await target.page.bringToFront();
         // Subsequent steps (incl. screenshots) all land on the switched-to page.
-        opts.page = target;
-        return 'tab-fuzzy-match';
+        opts.page = target.page;
+        return;
       }
-      await target.bringToFront();
-      // Subsequent steps (incl. screenshots) all land on the switched-to page.
-      opts.page = target;
-      return;
+      // The recorded tab isn't available in this replay (never opened, or already closed): switching to some other
+      // page would hide the real problem, so the step fails with the tab-missing reason instead (the classifier
+      // files it under TabMissing).
+      if (target.status === 'missing' || target.status === 'closed' || opts.tabMissing) {
+        throw new Error(`tab-missing: ${action.tabRef}`);
+      }
+      // Unrouted: this session has no routing information for the recorded ref (a legacy ref without a session tab
+      // index). Legacy behavior: continue on the last page of the context. The inferred page is deliberately NOT
+      // written into tabMap — an unverified guess must not be laundered into confirmed routing, or every later step
+      // would "resolve" to a page nobody ever checked.
+      let fallback: Page | undefined;
+      try {
+        const pages = page.context().pages();
+        if (pages.length > 0) fallback = pages[pages.length - 1]!;
+      } catch {
+        // context unavailable (closed/test stub) → keep the tab-missing semantics
+      }
+      if (!fallback) throw new Error(`tab-missing: ${action.tabRef}`);
+      await fallback.bringToFront();
+      opts.page = fallback;
+      return `tab-unverified: 标签页 ${action.tabRef} 在本次会话没有路由信息,已切到最后一个页面继续执行(路由未经验证)`;
     }
     case 'closeTab': {
-      // The recorder emits this when a session tab is closed. Routing has already pointed opts.page at that tab's
-      // page when it still exists; fall back to the tabMap lookup for callers without routing information.
-      const target = (opts.ctx.tabMap?.get(action.tabRef) as Page | undefined) ?? page;
-      await target.close().catch(() => undefined);
+      // The recorder emits this when a session tab is closed. The target must be that tab's page: the old fallback
+      // closed the *current* page when the recorded tab was unknown, which closed the main tab and left the replay
+      // running against a dead page.
+      const target = await resolveTabTarget(opts, action.tabRef);
+      if (target.status === 'missing') throw new Error(`tab-missing: ${action.tabRef}`);
+      if (target.status === 'closed') {
+        // The tab is already gone — the recorded intent ("that tab is closed") is satisfied, nothing to replay.
+        return `标签页 ${action.tabRef} 已关闭,无需重放关闭动作`;
+      }
+      // resolved → the recorded tab's page; unrouted → the current page (legacy: without routing information the
+      // tab being closed is the one this step runs on).
+      const closing = target.status === 'resolved' ? target.page : page;
+      await closing.close().catch(() => undefined);
       // The replay pointer must leave a dead page: later steps without routing information (or whose tabRef never
       // materialized) would otherwise act on a closed target. Prefer the main page (context order), else any live one.
       let live: Page | undefined;
       try {
-        live = page.context().pages().find((p) => p !== target && !p.isClosed());
+        live = page.context().pages().find((p) => p !== closing && !p.isClosed());
       } catch {
         // context unavailable (closed/test stub) → no other page to move to
       }
@@ -1423,9 +1481,8 @@ async function runStepsInContext(
    *  - { missing: true } → the tabRef names a session tab that never materialized in this replay (the recorded tab didn't open).
    *  - {} → no routing information (tabRef absent or foreign) → keep the current page. */
   const missedTabRefs = new Set<string>();
-  const isLive = (p: Page | undefined): p is Page =>
-    !!p && (typeof (p as { isClosed?: unknown }).isClosed !== 'function' || !(p as { isClosed: () => boolean }).isClosed());
-  const pageForTabRef = async (ref: string | null | undefined): Promise<{ page?: Page; missing?: boolean }> => {
+  const isLive = isLivePage;
+  const pageForTabRef = async (ref: string | null | undefined): Promise<{ page?: Page; missing?: boolean; closed?: boolean }> => {
     if (!ref) return {};
     if (missedTabRefs.has(ref)) return { missing: true };
     const known = ctx.tabMap?.get(ref);
@@ -1435,9 +1492,15 @@ async function runStepsInContext(
     const deadline = Date.now() + 3000;
     while (sessionPages.length <= idx && Date.now() < deadline) await new Promise((r) => setTimeout(r, 50));
     const target = sessionPages[idx];
-    if (!isLive(target)) {
-      missedTabRefs.add(ref); // no such (live) page in this run: don't make every later step pay the wait again
+    if (!target) {
+      missedTabRefs.add(ref); // no such page in this run: don't make every later step pay the wait again
       return { missing: true };
+    }
+    if (!isLive(target)) {
+      // The tab existed but is already closed (the SUT closed it, or an earlier step closed it): distinct from
+      // "never opened" — the recorded intent (that tab is gone) is already satisfied. Not memoed: the answer is
+      // cheap to re-derive (the page is already in the list) and it must not turn into "never opened".
+      return { closed: true };
     }
     if (!ctx.tabMap) ctx.tabMap = new Map<string, Page>();
     ctx.tabMap.set(ref, target);
@@ -1496,7 +1559,7 @@ async function runStepsInContext(
   } catch (e) {
     logger.warn({ err: e, caseId }, 'preflight failed; continuing');
   }
-  const opts: DispatchOpts = { page, vars, ctx, caseId };
+  const opts: DispatchOpts = { page, vars, ctx, caseId, tabResolver: pageForTabRef };
   // Process evidence collection: after each passed step, capture a page-text snapshot (same moment as the step screenshot) so the case-level vision verdict
   // can identify transient notices (toasts) already gone from the final screenshot. Not captured on the failure path — the vision verdict doesn't run after a failure.
   const pageTextSnaps: string[] = [];
@@ -1571,10 +1634,13 @@ async function runStepsInContext(
         opts.page = routing.page;
         ctx.liveView?.setPage(routing.page);
       }
-      tabMissing = routing.missing === true;
+      // A closed tab is as unavailable as a tab that never opened: the step can't run on it either way.
+      tabMissing = routing.missing === true || routing.closed === true;
       opts.tabMissing = tabMissing;
       if (tabMissing) {
-        tabMissingNote = `录制时的标签页 ${tabRefLabel(step.tabRef)} 未打开,本步在当前页执行`;
+        tabMissingNote = routing.closed
+          ? `录制时的标签页 ${tabRefLabel(step.tabRef)} 已关闭,本步在当前页执行`
+          : `录制时的标签页 ${tabRefLabel(step.tabRef)} 未打开,本步在当前页执行`;
       }
       if (step.delayMs) await opts.page.waitForTimeout(step.delayMs);
       // The dispatcher's sole replay path: dispatch atomic actions per the compiled array.

@@ -374,6 +374,8 @@
   "stepTabRefEmpty": "Tab reference cannot be empty",
   "stepInstructionEmpty": "Instruction cannot be empty",
   "stepValueInvalid": "Fill value is invalid",
+  "stepFillValueEmpty": "Fill value cannot be empty",
+  "stepAssertExpectedEmpty": "Assertion expected value cannot be empty",
   "stepCompositeInvalid": "Invalid composite value (at least 1 fragment, total length ≤ 1024)",
   "stepTimeoutPositive": "Timeout must be a positive integer (milliseconds)",
   "stepHeadersInvalid": "Request header keys cannot be empty and count ≤ 20",

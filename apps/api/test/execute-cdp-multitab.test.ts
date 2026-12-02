@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Browser, BrowserContext, Page } from 'playwright-core';
-import { executeCaseInBrowser } from '../src/execute/cdp.js';
+import { executeCaseInBrowser, type ExecContext } from '../src/execute/cdp.js';
 
 /**
  * Multi-tab replay: recorded steps carry the session tabRef (`<sessionId>|tab#N`). The executor must route each step
@@ -235,6 +235,80 @@ describe('executeCaseInBrowser 多标签页回放', () => {
     expect(results[1]!.status).toBe('failed');
     expect(results[1]!.failureReason).toBe('TabMissing');
     expect(results[1]!.warning).toContain('tab#2');
+  });
+
+  it('closeTab 的目标标签页从未打开 → 失败归因为 TabMissing,主页面不被误关', async () => {
+    // The old fallback closed the *current* page when the recorded tab was unknown: the main tab died and the
+    // replay kept running against a dead page. A tab that never opened must fail loudly instead.
+    const ctx = new FakeContext();
+    const main = new FakePage(ctx, 'main');
+    ctx.pages_.push(main);
+
+    const results = await executeCaseInBrowser(
+      'case-close-missing',
+      [
+        { order: 1, tabRef: 'sid-8|tab#0', compiled: [{ kind: 'closeTab', tabRef: 'sid-8|tab#1' }] },
+        { order: 2, tabRef: 'sid-8|tab#0', compiled: CLICK('#after') },
+      ],
+      { reportId: 'ut-close-tab-missing' },
+      {} as Browser,
+      ctx as unknown as BrowserContext,
+    );
+
+    expect(results[0]!.status).toBe('failed');
+    expect(results[0]!.failureReason).toBe('TabMissing');
+    // The main page must survive: closing it would be the destructive mis-route this guards against.
+    expect(main.closed).toBe(false);
+  });
+
+  it('closeTab 的目标标签页已被关闭 → 视为已达成,不重复关闭也不误报失败', async () => {
+    const ctx = new FakeContext();
+    const main = new FakePage(ctx, 'main');
+    ctx.pages_.push(main);
+    let popup: FakePage | undefined;
+    main.onClick = (sel) => { if (sel === '#open') popup = ctx.openPopup('popup'); };
+
+    const results = await executeCaseInBrowser(
+      'case-close-twice',
+      [
+        { order: 1, tabRef: 'sid-10|tab#0', compiled: CLICK('#open') },
+        { order: 2, tabRef: 'sid-10|tab#1', compiled: [{ kind: 'closeTab', tabRef: 'sid-10|tab#1' }] },
+        { order: 3, tabRef: 'sid-10|tab#1', compiled: [{ kind: 'closeTab', tabRef: 'sid-10|tab#1' }] },
+      ],
+      { reportId: 'ut-close-tab-twice' },
+      {} as Browser,
+      ctx as unknown as BrowserContext,
+    );
+
+    expect(results.map((r) => r.status)).toEqual(['passed', 'passed', 'passed']);
+    expect(popup!.closed).toBe(true);
+    expect(main.closed).toBe(false);
+    // The second close is a no-op: the recorded intent ("that tab is gone") already holds.
+    expect(results[2]!.warning).toContain('已关闭');
+  });
+
+  it('switchTab 的目标没有路由信息 → 沿用旧行为但不把猜测写进 tabMap', async () => {
+    // A legacy ref (no session tab index) has no routing information. The old code took the last page and wrote it
+    // into tabMap, laundering an unverified guess into confirmed routing — every later step then "resolved" to a
+    // page nobody ever checked.
+    const ctx = new FakeContext();
+    const main = new FakePage(ctx, 'main');
+    ctx.pages_.push(main);
+    const execCtx: ExecContext = { reportId: 'ut-switchtab-unrouted' };
+
+    const results = await executeCaseInBrowser(
+      'case-switchtab-unrouted',
+      [{ order: 1, compiled: [{ kind: 'switchTab', tabRef: 'legacy-ref' }] }],
+      execCtx,
+      {} as Browser,
+      ctx as unknown as BrowserContext,
+    );
+
+    expect(results[0]!.status).toBe('passed');
+    // The fallback stays, but it is no longer silent.
+    expect(results[0]!.warning).toContain('tab-unverified');
+    // …and the guess is not laundered into the routing table.
+    expect(execCtx.tabMap?.get('legacy-ref')).toBeUndefined();
   });
 
   it('报告按步骤自己的 tabRef 记 tabIndex（不再一律记 0）', async () => {

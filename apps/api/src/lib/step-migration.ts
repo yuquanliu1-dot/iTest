@@ -1,4 +1,4 @@
-import type { StepAction } from '@itest/shared';
+import { LOCATOR_ACTION_KINDS, type StepAction } from '@itest/shared';
 
 /** Old DSL → new DSL in-place upgrade, idempotent. Already-migrated structures return as-is; unknown kinds return as-is. */
 export function migrateAction(raw: unknown): unknown {
@@ -20,9 +20,10 @@ export function migrateAction(raw: unknown): unknown {
     return action;
   }
 
-  // All kinds carrying a locator get intentLocator=undefined added (keeps field positions consistent)
-  const locatorKinds = new Set(['click', 'fill', 'hover', 'waitFor', 'check', 'select', 'press']);
-  if (locatorKinds.has(String(kind))) {
+  // All kinds carrying a locator get intentLocator=undefined added (keeps field positions consistent). The set is
+  // derived from the shared DSL union (LOCATOR_ACTION_KINDS) instead of a hand-maintained copy, so a kind added to
+  // the union can no longer be normalized on the new-step path but skipped on the migration path.
+  if (LOCATOR_ACTION_KINDS.has(String(kind))) {
     if (!('intentLocator' in action)) action.intentLocator = undefined;
     return action;
   }
