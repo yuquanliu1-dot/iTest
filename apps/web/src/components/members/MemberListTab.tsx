@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { api, type OrgMemberRow } from '../../api/client';
 import Badge from './Badge';
+import LoadError from '../LoadError';
 
 interface Props {
   orgId: string;
@@ -18,6 +19,9 @@ export default function MemberListTab({ orgId, includeSubtree, q, page, pageSize
   const { t } = useTranslation();
   const [items, setItems] = useState<OrgMemberRow[]>([]);
   const [loading, setLoading] = useState(true);
+  // A failed request must not look like an empty member list: keep the failure visible and retryable.
+  const [failed, setFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
     let stale = false;
@@ -26,15 +30,19 @@ export default function MemberListTab({ orgId, includeSubtree, q, page, pageSize
       .then((res) => {
         if (stale) return;
         setItems(res.items);
+        setFailed(false);
         onTotal(res.total);
       })
-      .catch(() => { if (!stale) { setItems([]); onTotal(0); } })
+      .catch(() => { if (!stale) { setItems([]); setFailed(true); } })
       .finally(() => { if (!stale) setLoading(false); });
     return () => { stale = true; };
-  }, [orgId, includeSubtree, q, page, pageSize, onTotal, reloadToken]);
+  }, [orgId, includeSubtree, q, page, pageSize, onTotal, reloadToken, attempt]);
 
   if (loading && items.length === 0) {
     return <div style={{ textAlign: 'center', padding: 40, color: 'var(--muted-foreground)', fontSize: 13 }}>{t('common:loading')}</div>;
+  }
+  if (failed) {
+    return <LoadError onRetry={() => setAttempt((a) => a + 1)} />;
   }
   if (items.length === 0) {
     return <div style={{ textAlign: 'center', padding: 40, color: 'var(--muted-foreground)', fontSize: 13 }}>{t('members:noMembers')}</div>;

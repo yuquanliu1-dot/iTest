@@ -16,6 +16,7 @@ import Button from './ui/Button';
 import { Sheet, SheetClose, SheetContent, SheetTitle } from './ui/shadcn/sheet';
 import IconButton from './ui/IconButton';
 import { cn } from '../lib/cn';
+import LoadError from './LoadError';
 
 interface Props {
   initial: StepClip;
@@ -157,6 +158,9 @@ function DrawerForm({ clip, kind, delayMs, onDelayMs, availableVars, datasetVars
   // upload (migrated from Modal)
   const [fileId, setFileId] = useState<string | undefined>(action.fileId as string | undefined);
   const [attachments, setAttachments] = useState<Array<{ id: string; originalName: string; size: number; mime: string | null; sha256: string; createdAt: string }>>([]);
+  // Attachment list load failure must not read as "this case has no uploaded files".
+  const [attachmentsFailed, setAttachmentsFailed] = useState(false);
+  const [attachmentsAttempt, setAttachmentsAttempt] = useState(0);
 
   // assertText / assertJson
   const [equalsText, setEqualsText] = useState(
@@ -297,9 +301,11 @@ function DrawerForm({ clip, kind, delayMs, onDelayMs, availableVars, datasetVars
   useEffect(() => {
     if (kind !== 'upload' || !caseId) return;
     let cancelled = false;
-    api.attachments.list(caseId).then((rows) => { if (!cancelled) setAttachments(rows); }).catch(() => {});
+    api.attachments.list(caseId)
+      .then((rows) => { if (!cancelled) { setAttachments(rows); setAttachmentsFailed(false); } })
+      .catch(() => { if (!cancelled) setAttachmentsFailed(true); });
     return () => { cancelled = true; };
-  }, [kind, caseId]);
+  }, [kind, caseId, attachmentsAttempt]);
 
   /** Builds the current form state into an action (including unsaved edits); returns null on assertJson parse failure. Shared by type switching and saving. */
   const buildAction = (): Record<string, unknown> | null => {
@@ -921,14 +927,17 @@ function DrawerForm({ clip, kind, delayMs, onDelayMs, availableVars, datasetVars
                   const r = await api.attachments.upload(caseId, f);
                   setFileId(r.id);
                   setFieldErrors((cur) => { const rest = { ...cur }; delete rest['action.fileId']; return rest; });
-                  api.attachments.list(caseId).then(setAttachments).catch(() => {});
+                  api.attachments.list(caseId)
+                    .then((rows) => { setAttachments(rows); setAttachmentsFailed(false); })
+                    .catch(() => setAttachmentsFailed(true));
                 } catch (err) {
                   setFieldErrors((cur) => ({ ...cur, 'action.fileId': (err as Error).message }));
                 }
               }}
             />
             <FieldError msg={fieldErrors['action.fileId']} />
-            {attachments.length > 0 && (
+            {attachmentsFailed && <LoadError onRetry={() => setAttachmentsAttempt((a) => a + 1)} />}
+            {!attachmentsFailed && attachments.length > 0 && (
               <>
                 <span className="text-[11px]" style={{ color: 'var(--muted-foreground)' }}>{t('cases:orPickUploaded')}</span>
                 <ul style={{ maxHeight: 160, overflowY: 'auto', border: '1px solid var(--border)', borderRadius: 6, padding: 0, margin: 0, listStyle: 'none' }}>

@@ -12,6 +12,7 @@
   "connected": "Connected",
   "testConnectionFailed": "Connection failed",
   "loadFailed": "Failed to load",
+  "retry": "Retry",
   "skipToContent": "Skip to main content",
   "userMenu": "User menu",
   "switchOrg": "Switch organization",

@@ -12,6 +12,7 @@
   "connected": "连接成功",
   "testConnectionFailed": "连接失败",
   "loadFailed": "加载失败",
+  "retry": "重试",
   "skipToContent": "跳到主内容",
   "userMenu": "用户菜单",
   "switchOrg": "切换组织",

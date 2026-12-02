@@ -97,11 +97,14 @@ export default function SpaceWorkspace({ versionId, initialMessage, onError, onW
     // Thread id stored in the store: StagePanel subscribes to the same state to fetch the staged list; spaceEventsStore is used for SSE stage event upserts
     store.setCurrentThreadId(activeThreadId);
     // Hydrate persisted artifacts: download cards survive across sessions/refreshes after persistence. SSE artifact events are only pushed while running;
-    // static threads rely on this to restore download cards. Fetch failure doesn't block the conversation (this round's SSE events can still produce cards live).
+    // static threads rely on this to restore download cards. A failed list must not look like "no deliverables": the failure is recorded and rendered with a retry.
     if (activeThreadId) {
       api.listArtifacts(activeThreadId)
-        .then((items) => useSpaceEventsStore.getState().hydrateArtifacts(activeThreadId, items))
-        .catch(() => { /* list unavailable, degrade to empty, no error toast */ });
+        .then((items) => {
+          useSpaceEventsStore.getState().hydrateArtifacts(activeThreadId, items);
+          useSpaceEventsStore.getState().setArtifactsError(activeThreadId, false);
+        })
+        .catch(() => { useSpaceEventsStore.getState().setArtifactsError(activeThreadId, true); });
     }
   }, [activeThreadId]);
   useEffect(() => () => useSpaceEventsStore.getState().setCurrentThreadId(''), []);

@@ -7,6 +7,7 @@ import { useProjectStore } from '../../stores/project';
 import { useAuthStore } from '../../stores/auth';
 import { isManagerOfOrgPath } from '../../utils/orgTree';
 import ChangeProductLineModal from './ChangeProductLineModal';
+import LoadError from '../LoadError';
 
 interface Props { projectId: string; onBack: () => void }
 
@@ -17,8 +18,14 @@ export default function ProjectDetailPanel({ projectId, onBack }: Props) {
   const toast = useUIStore((s) => s.showToast);
   const organizations = useAuthStore((s) => s.organizations);
   const [project, setProject] = useState<Project | null>(null);
+  // Detail load failure: the panel would otherwise render an empty header with no way back.
+  const [projectFailed, setProjectFailed] = useState(false);
+  const [projectAttempt, setProjectAttempt] = useState(0);
   const [assigned, setAssigned] = useState<AssignedUser[]>([]);
   const [total, setTotal] = useState(0);
+  // Assignment list load failure must not read as "nobody is assigned".
+  const [assignedFailed, setAssignedFailed] = useState(false);
+  const [assignedAttempt, setAssignedAttempt] = useState(0);
   const [page, setPage] = useState(1);
 
   const [changing, setChanging] = useState(false);
@@ -37,19 +44,19 @@ export default function ProjectDetailPanel({ projectId, onBack }: Props) {
     let stale = false;
     setAssigned([]); setTotal(0);
     api.projects.assignments(projectId, { page, limit: PAGE_SIZE })
-      .then((res) => { if (!stale) { setAssigned(res.items); setTotal(res.total); } })
-      .catch(() => { if (!stale) { setAssigned([]); setTotal(0); } });
+      .then((res) => { if (!stale) { setAssigned(res.items); setTotal(res.total); setAssignedFailed(false); } })
+      .catch(() => { if (!stale) { setAssigned([]); setTotal(0); setAssignedFailed(true); } });
     return () => { stale = true; };
-  }, [projectId, page]);
+  }, [projectId, page, assignedAttempt]);
 
   useEffect(() => {
     let stale = false;
     setProject(null);
     api.projects.get(projectId)
-      .then((p) => { if (!stale) setProject(p); })
-      .catch(() => { if (!stale) setProject(null); });
+      .then((p) => { if (!stale) { setProject(p); setProjectFailed(false); } })
+      .catch(() => { if (!stale) { setProject(null); setProjectFailed(true); } });
     return () => { stale = true; };
-  }, [projectId]);
+  }, [projectId, projectAttempt]);
 
   useEffect(() => {
     if (!adding) return;
@@ -139,6 +146,10 @@ export default function ProjectDetailPanel({ projectId, onBack }: Props) {
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
+        {projectFailed ? (
+          <LoadError onRetry={() => setProjectAttempt((a) => a + 1)} />
+        ) : (
+          <>
         <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-md)', marginBottom: 12, padding: 12 }}>
           <div className="flex items-center gap-2">
             <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--foreground)' }}>{project?.name ?? ''}</span>
@@ -168,7 +179,9 @@ export default function ProjectDetailPanel({ projectId, onBack }: Props) {
           </div>
 
           <div style={{ padding: '4px 8px' }}>
-            {assigned.length === 0 ? (
+            {assignedFailed ? (
+              <LoadError onRetry={() => setAssignedAttempt((a) => a + 1)} />
+            ) : assigned.length === 0 ? (
               <div style={{ padding: 20, textAlign: 'center', fontSize: 12, color: 'var(--muted-foreground)' }}>{t('members:noAssignedUsers')}</div>
             ) : assigned.map((a) => (
               <div key={a.userId} className="flex items-center gap-2" style={{ padding: '6px 4px', fontSize: 13 }}>
@@ -190,6 +203,8 @@ export default function ProjectDetailPanel({ projectId, onBack }: Props) {
             </div>
           )}
         </div>
+          </>
+        )}
       </div>
 
       {adding && (

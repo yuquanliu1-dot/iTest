@@ -21,6 +21,7 @@ import { usePiRuntimeExtras, usePiThreadState } from '@assistant-ui/react-pi';
 import ConfirmCard from './ConfirmCard';
 import FeedbackActions from './FeedbackActions';
 import Icon, { type IconName } from '../../components/Icon';
+import LoadError from '../../components/LoadError';
 import Markdown from '../../components/ui/Markdown';
 import { useSpaceEventsStore, type ArtifactItem } from './spaceEventsStore';
 import { toolMeta } from './toolMeta';
@@ -385,6 +386,18 @@ function ArtifactCards({ threadId }: { threadId: string }) {
   const { t } = useTranslation();
   const toast = useUIStore((s) => s.showToast);
   const items = useSpaceEventsStore((s) => s.artifactsByThread.get(threadId)) ?? [];
+  const failed = useSpaceEventsStore((s) => s.artifactsErrorByThread.get(threadId)) ?? false;
+  // The artifact list is unavailable (not empty): show the failure with a retry instead of hiding the deliverables.
+  const retryLoad = async () => {
+    try {
+      const list = await api.listArtifacts(threadId);
+      useSpaceEventsStore.getState().hydrateArtifacts(threadId, list);
+      useSpaceEventsStore.getState().setArtifactsError(threadId, false);
+    } catch {
+      // Stay failed; the error block keeps the retry action.
+    }
+  };
+  if (failed) return <LoadError onRetry={() => void retryLoad()} />;
   if (items.length === 0) return null;
   const download = async (item: ArtifactItem) => {
     try {

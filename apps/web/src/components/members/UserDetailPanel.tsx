@@ -6,6 +6,7 @@ import { api, type UserOrgMembership, type UserDetail, type UserProjectSummary }
 import { useAuthStore } from '../../stores/auth';
 import { isManagerOfOrgPath } from '../../utils/orgTree';
 import ResetPasswordModal from './ResetPasswordModal';
+import LoadError from '../LoadError';
 
 interface Props { userId: string; onBack: () => void }
 
@@ -15,8 +16,14 @@ export default function UserDetailPanel({ userId, onBack }: Props) {
   const currentUserId = useAuthStore((s) => s.user?.id);
   const myOrganizations = useAuthStore((s) => s.organizations);
   const [detail, setDetail] = useState<UserDetail | null>(null);
+  // Detail load failure: without this the panel stays on "loading" forever, reading like a hang instead of an error.
+  const [detailFailed, setDetailFailed] = useState(false);
+  const [detailAttempt, setDetailAttempt] = useState(0);
   const [projects, setProjects] = useState<UserProjectSummary[]>([]);
   const [projectTotal, setProjectTotal] = useState(0);
+  // Project list load failure must not read as "this user has no projects".
+  const [projectsFailed, setProjectsFailed] = useState(false);
+  const [projectsAttempt, setProjectsAttempt] = useState(0);
   const [pendingRemove, setPendingRemove] = useState<UserOrgMembership | null>(null);
   const [deleteAccountOpen, setDeleteAccountOpen] = useState(false);
   const [editOpen, setEditOpen] = useState(false);
@@ -27,18 +34,21 @@ export default function UserDetailPanel({ userId, onBack }: Props) {
   useEffect(() => {
     let stale = false;
     setDetail(null);
-    api.users.get(userId).then((d) => { if (!stale) setDetail(d); }).catch(() => { if (!stale) setDetail(null); });
+    api.users.get(userId).then((d) => { if (!stale) { setDetail(d); setDetailFailed(false); } }).catch(() => { if (!stale) { setDetail(null); setDetailFailed(true); } });
     return () => { stale = true; };
-  }, [userId]);
+  }, [userId, detailAttempt]);
 
   useEffect(() => {
     let stale = false;
     api.users.getProjects(userId, { page: projectPage, limit: projectPageSize })
-      .then((res) => { if (!stale) { setProjects(res.items); setProjectTotal(res.total); } })
-      .catch(() => { if (!stale) { setProjects([]); setProjectTotal(0); } });
+      .then((res) => { if (!stale) { setProjects(res.items); setProjectTotal(res.total); setProjectsFailed(false); } })
+      .catch(() => { if (!stale) { setProjects([]); setProjectTotal(0); setProjectsFailed(true); } });
     return () => { stale = true; };
-  }, [userId, projectPage]);
+  }, [userId, projectPage, projectsAttempt]);
 
+  if (detailFailed) {
+    return <LoadError onRetry={() => setDetailAttempt((a) => a + 1)} />;
+  }
   if (!detail) {
     return <div style={{ textAlign: 'center', padding: 40, color: 'var(--muted-foreground)', fontSize: 13 }}>{t('common:loading')}</div>;
   }
@@ -164,7 +174,9 @@ export default function UserDetailPanel({ userId, onBack }: Props) {
 
         <Card title={t('members:accessibleProjects', { count: projectTotal })}>
           <div style={{ maxHeight: 220, overflowY: 'auto' }}>
-            {projects.length === 0 ? (
+            {projectsFailed ? (
+              <LoadError onRetry={() => setProjectsAttempt((a) => a + 1)} />
+            ) : projects.length === 0 ? (
               <div style={{ padding: 20, textAlign: 'center', fontSize: 12, color: 'var(--muted-foreground)' }}>{t('members:noProjects')}</div>
             ) : projects.map((p) => (
               <div key={p.id} className="flex items-center gap-2" style={{ padding: '6px 4px', fontSize: 13 }}>

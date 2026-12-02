@@ -8,6 +8,7 @@ import { isManagerOfOrgPath } from '../../utils/orgTree';
 import MoveProductLineModal from './MoveProductLineModal';
 import ChangeProductLineModal from './ChangeProductLineModal';
 import ProductLineFormModal from './ProductLineFormModal';
+import LoadError from '../LoadError';
 
 interface Props {
   productLineId: string;
@@ -33,8 +34,15 @@ export default function ProductLineDetailPanel({ productLineId, onBack, onOpenPr
   const toast = useUIStore((s) => s.showToast);
   const organizations = useAuthStore((s) => s.organizations);
   const [line, setLine] = useState<ProductLine | null>(null);
+  // Load failures must stay visible: a failed request must not read as "this line has nothing".
+  const [lineFailed, setLineFailed] = useState(false);
   const [lineProjects, setLineProjects] = useState<LineProject[]>([]);
+  const [lineProjectsFailed, setLineProjectsFailed] = useState(false);
   const [allProjects, setAllProjects] = useState<ProjectWithCount[]>([]);
+  const [allProjectsFailed, setAllProjectsFailed] = useState(false);
+  // Management metadata (visible lines / managed orgs): a failure here silently hides the admin actions.
+  const [metaFailed, setMetaFailed] = useState(false);
+  const [attempt, setAttempt] = useState(0);
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [busy, setBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
@@ -59,31 +67,31 @@ export default function ProductLineDetailPanel({ productLineId, onBack, onOpenPr
   const loadLine = () => {
     const id = currentIdRef.current;
     api.productLines.get(id)
-      .then((d) => { if (currentIdRef.current === id) setLine(d); })
-      .catch(() => { if (currentIdRef.current === id) setLine(null); });
+      .then((d) => { if (currentIdRef.current === id) { setLine(d); setLineFailed(false); } })
+      .catch(() => { if (currentIdRef.current === id) { setLine(null); setLineFailed(true); } });
     api.productLines.projects(id)
-      .then((ps) => { if (currentIdRef.current === id) setLineProjects(ps); })
-      .catch(() => { if (currentIdRef.current === id) setLineProjects([]); });
+      .then((ps) => { if (currentIdRef.current === id) { setLineProjects(ps); setLineProjectsFailed(false); } })
+      .catch(() => { if (currentIdRef.current === id) { setLineProjects([]); setLineProjectsFailed(true); } });
   };
 
   useEffect(() => {
     setPicked(new Set());
     loadLine();
-  }, [productLineId]);
+  }, [productLineId, attempt]);
 
   useEffect(() => {
     let stale = false;
     api.projects.list()
-      .then((ps) => { if (!stale) setAllProjects(ps); })
-      .catch(() => { if (!stale) setAllProjects([]); });
+      .then((ps) => { if (!stale) { setAllProjects(ps); setAllProjectsFailed(false); } })
+      .catch(() => { if (!stale) { setAllProjects([]); setAllProjectsFailed(true); } });
     return () => { stale = true; };
-  }, []);
+  }, [attempt]);
 
   useEffect(() => {
     let stale = false;
     api.productLines.list()
-      .then((ls) => { if (!stale) setVisibleLines(ls); })
-      .catch(() => { if (!stale) setVisibleLines([]); });
+      .then((ls) => { if (!stale) { setVisibleLines(ls); setMetaFailed(false); } })
+      .catch(() => { if (!stale) { setVisibleLines([]); setMetaFailed(true); } });
     api.orgs.managedSubtree()
       .then((orgs) => {
         if (stale) return;
@@ -94,9 +102,10 @@ export default function ProductLineDetailPanel({ productLineId, onBack, onOpenPr
         if (stale) return;
         setOrgPaths(new Map());
         setManagedOrgs([]);
+        setMetaFailed(true);
       });
     return () => { stale = true; };
-  }, []);
+  }, [attempt]);
 
   const canManageLine = !!line && isManagerOfOrgPath(organizations, orgPaths.get(line.organizationId));
   const moveOrgChoices = managedOrgs.filter((o) => isManagerOfOrgPath(organizations, o.path));
@@ -178,6 +187,8 @@ export default function ProductLineDetailPanel({ productLineId, onBack, onOpenPr
       </div>
 
       <div style={{ flex: 1, overflowY: 'auto', padding: 16 }}>
+        {lineFailed && <LoadError onRetry={() => setAttempt((a) => a + 1)} />}
+        {metaFailed && <LoadError onRetry={() => setAttempt((a) => a + 1)} />}
         <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-md)', marginBottom: 12, padding: 12 }}>
           <div className="flex items-center gap-2">
             <span style={{ fontSize: 15, fontWeight: 600, color: 'var(--foreground)' }}>{line?.name ?? ''}</span>
@@ -193,7 +204,9 @@ export default function ProductLineDetailPanel({ productLineId, onBack, onOpenPr
             <span style={{ fontSize: 12, fontWeight: 600, color: 'var(--muted-foreground)', flex: 1 }}>{t('members:lineProjectsTitle', { count: lineProjects.length })}</span>
           </div>
           <div style={{ padding: '4px 8px' }}>
-            {lineProjects.length === 0 ? (
+            {lineProjectsFailed ? (
+              <LoadError onRetry={() => setAttempt((a) => a + 1)} />
+            ) : lineProjects.length === 0 ? (
               <div style={{ padding: 20, textAlign: 'center', fontSize: 12, color: 'var(--muted-foreground)' }}>{t('members:noLineProjects')}</div>
             ) : lineProjects.map((p) => (
               <div key={p.id} className="flex items-center gap-2" style={{ padding: '6px 4px', fontSize: 13 }}>
@@ -217,6 +230,7 @@ export default function ProductLineDetailPanel({ productLineId, onBack, onOpenPr
           </div>
         </div>
 
+        {allProjectsFailed && <LoadError onRetry={() => setAttempt((a) => a + 1)} />}
         {attachable.length > 0 && canManageLine && (
           <div style={{ border: '1px solid var(--border)', borderRadius: 'var(--radius-md)', overflow: 'hidden' }}>
             <div className="flex items-center gap-2" style={{ padding: '6px 10px', background: 'var(--background)' }}>

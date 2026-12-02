@@ -93,6 +93,9 @@ interface SpaceEventsState {
   /** threadId → AI-produced file list (driven by artifact events; cap 20 per thread, newer evicts oldest).
    *  Not cleared on agent_start — deliverables are results, not in-flight progress. */
   artifactsByThread: Map<string, ArtifactItem[]>;
+  /** threadId → the artifact list request failed. Distinct from an empty list: the deliverables exist but
+   *  could not be loaded, so the UI must show the failure (with retry) instead of showing nothing. */
+  artifactsErrorByThread: Map<string, boolean>;
   /** Pi client subscription dispatch entry: only accepts space custom events, ignores pi contract events. */
   ingest: (e: Record<string, unknown>) => void;
   setCurrentThreadId: (threadId: string) => void;
@@ -105,6 +108,8 @@ interface SpaceEventsState {
   removeStagedLocal: (threadId: string, kind: Exclude<StageKind, 'group'>, localIds: string[]) => void;
   /** Hydrates persisted artifacts after switching threads (merges REST list with SSE events, dedup by token). */
   hydrateArtifacts: (threadId: string, items: Array<{ token: string; name: string; size: number; count: number | null; createdAt: string }>) => void;
+  /** Records / clears the artifact list failure for a thread. */
+  setArtifactsError: (threadId: string, failed: boolean) => void;
   reset: () => void;
 }
 
@@ -135,6 +140,7 @@ export const useSpaceEventsStore = create<SpaceEventsState>((set, get) => ({
   stagedByThread: new Map(),
   stagedSelection: new Map(),
   artifactsByThread: new Map(),
+  artifactsErrorByThread: new Map(),
   ingest: (e) => {
     // Reconnect replay dedup: after the snapshot the server re-sends buffered in-session events by original seq, which may
     // overlap live events already processed — seq <= the thread's max seen seq = processed, drop; first sight advances the baseline.
@@ -336,9 +342,15 @@ export const useSpaceEventsStore = create<SpaceEventsState>((set, get) => ({
     next.set(threadId, merged.slice(-20));
     return { artifactsByThread: next };
   }),
+  setArtifactsError: (threadId, failed) => set((s) => {
+    const next = new Map(s.artifactsErrorByThread);
+    if (failed) next.set(threadId, true);
+    else next.delete(threadId);
+    return { artifactsErrorByThread: next };
+  }),
   reset: () => set({
     confirms: [], stageHistory: [], announce: null, browserLive: null, loginProgress: null,
     stagedByThread: new Map(), stagedSelection: new Map(), lastSeqByThread: new Map(),
-    artifactsByThread: new Map(),
+    artifactsByThread: new Map(), artifactsErrorByThread: new Map(),
   }),
 }));
