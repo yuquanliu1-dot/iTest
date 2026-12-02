@@ -11,8 +11,18 @@ export function membershipsKey(userId: string): string {
   return `memberships:${userId}`;
 }
 
-export function tokenVersionKey(userId: string): string {
-  return `auth:tokenVersion:${userId}`;
+/**
+ * The token version cache key carries the token's own version.
+ * A version bump (logout / password change / admin reset) must never be served from the entry written before the bump:
+ * the new session's token would be compared against the stale value and be rejected right after login.
+ */
+export function tokenVersionKey(userId: string, tokenVersion: number): string {
+  return `auth:tokenVersion:${userId}:tv${tokenVersion}`;
+}
+
+/** Wildcard form: clears every cached version of one user (called right after a version bump). */
+export function tokenVersionPattern(userId: string): string {
+  return `auth:tokenVersion:${userId}:*`;
 }
 
 export function orgPathKey(orgId: string): string {

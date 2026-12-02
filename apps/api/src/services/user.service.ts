@@ -21,7 +21,7 @@ import {
 } from '../db/schema.js';
 import { isPathInSubtree } from './org-path.js';
 import { subtreeOrgIds } from './orgTree.js';
-import { generateRandomPassword, hashPassword } from './auth.service.js';
+import { generateRandomPassword, hashPassword, invalidateTokenVersionCache } from './auth.service.js';
 import type { AuthUser } from './auth.service.js';
 
 export interface Paged<T> {
@@ -266,6 +266,7 @@ export const userService = {
       .where(eq(users.id, userId));
     await db.delete(organizationMembers).where(eq(organizationMembers.userId, userId));
     await db.delete(projectAssignments).where(eq(projectAssignments.userId, userId));
+    await invalidateTokenVersionCache(userId);
   },
 
   async updateUser(
@@ -313,6 +314,9 @@ export const userService = {
         updatedAt: new Date(),
       })
       .where(eq(users.id, userId));
+    // The version bump above kills the user's current session; drop the cached token versions so the forced-change
+    // flow's fresh cookie is accepted right away (otherwise the session is judged invalid until the cache entry expires).
+    await invalidateTokenVersionCache(userId);
     return temporaryPassword;
   },
 

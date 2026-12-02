@@ -234,6 +234,39 @@ describe('PATCH /api/auth/me/password 自助改密', () => {
   });
 });
 
+describe('tokenVersion 缓存（redis 开启时）', () => {
+  // 回归：tokenVersion 的缓存键必须带上 token 自身的版本。
+  // 旧实现把「当前 tokenVersion」按 userId 缓存 30s，登出/改密把版本 +1 之后，缓存里还是旧值，
+  // 于是刚发出的新会话被判为无效（/me 401 → 前端弹回登录页 → 要登好几次），旧会话反而还能继续用。
+  // 注意：测试环境默认没有 redis（缓存整体降级为直读 DB），所以必须注入 fake redis 才能复现。
+  it('登出后新发的 cookie 立即可用，旧 cookie 立即失效', async () => {
+    const { __setClientForTests, __resetClientForTests } = await import('../src/lib/cache.js');
+    const { makeFakeRedis } = await import('./helpers/fakeRedis.js');
+    __setClientForTests(makeFakeRedis() as never);
+    try {
+      const first = await request(app).post('/api/auth/login').send({ username: 'manager1', password: SEED_USER_PASSWORD });
+      const firstCookie = cookieFrom(first);
+      // 这次 /me 把当前 tokenVersion 写进缓存（TTL 30s）
+      expect((await request(app).get('/api/auth/me').set('Cookie', firstCookie)).status).toBe(200);
+
+      // 登出：tokenVersion+1
+      const out = await request(app).post('/api/auth/logout').set('Cookie', firstCookie);
+      expect(out.status).toBe(200);
+
+      // 新会话立即可用：新 cookie 带的是新 tokenVersion，不能被旧缓存判为无效
+      // （这一条是用户可见的症状：刚登录就被判未登录 → 前端弹回登录页 → 要登好几次）
+      const second = await request(app).post('/api/auth/login').send({ username: 'manager1', password: SEED_USER_PASSWORD });
+      const secondCookie = cookieFrom(second);
+      expect((await request(app).get('/api/auth/me').set('Cookie', secondCookie)).status).toBe(200);
+
+      // 旧会话立即失效（吊销不再等缓存过期）
+      expect((await request(app).get('/api/auth/me').set('Cookie', firstCookie)).status).toBe(401);
+    } finally {
+      __resetClientForTests();
+    }
+  });
+});
+
 describe('tokenVersion 服务端吊销', () => {
   it('直接铸的 token 在 DB tokenVersion 不匹配时被拒', async () => {
     // Bump manager1's tokenVersion by hand, simulating a logout from another device

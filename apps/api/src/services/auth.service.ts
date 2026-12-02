@@ -5,8 +5,8 @@ import { db } from '../db/client.js';
 import { users } from '../db/schema.js';
 import { membershipsOf } from './orgTree.js';
 import { isPathInSubtree } from './org-path.js';
-import { wrap } from '../lib/cache.js';
-import { meKey } from '../lib/cache-keys.js';
+import { cache, wrap } from '../lib/cache.js';
+import { meKey, tokenVersionPattern } from '../lib/cache-keys.js';
 import { HttpError } from '../middleware/errorHandler.js';
 
 const JWT_SECRET: string = process.env.AUTH_JWT_SECRET ?? ((): string => {
@@ -308,6 +308,7 @@ export async function changePassword(userId: string, newPassword: string, opts: 
     // must not hit the lock again in the forced-change auto-login right after
     .set({ passwordHash, passwordUpdatedAt: new Date(), mustChangePassword: false, tokenVersion: user.tokenVersion + 1, failedLoginAttempts: 0, lockedUntil: null, updatedAt: new Date() })
     .where(eq(users.id, userId));
+  await invalidateTokenVersionCache(userId);
 }
 
 /** Logout → tokenVersion+1, instantly invalidating all of the user's existing JWTs (single-point logout kicks every device; safer for an internal tool). */
@@ -315,6 +316,16 @@ export async function logout(userId: string): Promise<void> {
   const user = await findById(userId);
   if (!user) return; // silently succeeds when the user doesn't exist
   await db.update(users).set({ tokenVersion: user.tokenVersion + 1, updatedAt: new Date() }).where(eq(users.id, userId));
+  await invalidateTokenVersionCache(userId);
+}
+
+/**
+ * Clears the cached token versions of one user right after a version bump.
+ * The cache is shared redis, so this covers every api replica at once — the old session is rejected immediately instead of
+ * lingering until the 30s cache entry expires.
+ */
+export async function invalidateTokenVersionCache(userId: string): Promise<void> {
+  await cache.delPattern(tokenVersionPattern(userId));
 }
 
 /** Finds a user by username (used by member management to add members); returns null when missing. */

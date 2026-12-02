@@ -54,10 +54,10 @@ export async function requireAuth(req: Request, _res: Response, next: NextFuncti
     const token = extractAuthToken(req);
     const payload = token ? verifySessionToken(token) : null;
     if (!payload) throw new HttpError(401, 'unauthorized', '未登录或会话已过期');
-    // tokenVersion short cache (30s): after logout/password change bumps +1, the entry point where the old JWT fails
-    // verification never reaches the cache key, but legitimate JWTs issued within 30s still hit the database read
-    // here to reduce SQL.
-    const currentVersion = await wrap(tokenVersionKey(payload.userId), 30_000, async () => {
+    // tokenVersion short cache (30s). The key carries the token's own version, so an entry written before a version bump
+    // (logout / password change / admin reset) can never be served to the newer token — the new session passes right away.
+    // The bump itself clears the user's cached versions (invalidateTokenVersionCache), which is what revokes the old token.
+    const currentVersion = await wrap(tokenVersionKey(payload.userId, payload.tokenVersion), 30_000, async () => {
       const rows = await db.select({ tokenVersion: users.tokenVersion }).from(users).where(eq(users.id, payload.userId)).limit(1);
       return rows[0]?.tokenVersion ?? null;
     });
