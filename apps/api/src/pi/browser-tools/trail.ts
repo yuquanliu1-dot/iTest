@@ -43,6 +43,10 @@ export function trailStepOf(toolName: string, args: unknown): ExplorationStep | 
       return { type: 'scroll', target: `${str('direction') === '-' ? 'down' : str('direction')} ${num('amount', 120)}`, ok: true };
     case 'back':
       return { type: 'back', target: '-', ok: true };
+    case 'switch_tab': {
+      const idx = typeof o.index === 'number' && Number.isFinite(o.index) ? Math.round(o.index) : null;
+      return { type: 'switch_tab', target: idx !== null ? `#${idx}` : '-', ok: true };
+    }
     case 'wait': {
       const ms = typeof o.ms === 'number' && Number.isFinite(o.ms) ? Math.round(o.ms) : null;
       return { type: 'wait', target: ms !== null ? String(ms) : str('selector'), ...(ms !== null ? { ms } : {}), ok: true };

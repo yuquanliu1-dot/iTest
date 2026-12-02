@@ -1,0 +1,134 @@
+/**
+ * Custom clickable elements (the "非原生控件" gap).
+ *
+ * Why this exists (prod228 2026-12-01, SOC 大屏「通报总数」卡片): the number that opens the detail page is a
+ * `<div class="val">0</div>` — a Vue @click target with `cursor:pointer`, no role, no tabindex. The element list
+ * only enumerates native controls (button/input/textarea/select/a[href]/[role=…]/[tabindex]), so such an element
+ * was **absent from the list altogether**: the model could not address it, and the only thing it could do was guess
+ * a positional selector. The click then worked, but the page did not change (the new tab was invisible to it), and
+ * the session reported a false-positive defect.
+ *
+ * How the target is addressed: Playwright's AI aria snapshot marks pointer elements with `cursor=pointer` and
+ * assigns them an exact ref (`[ref=e4]`). `aria-ref=e4` hits that one element and nothing else — the CSS
+ * alternative does not: `div.val` matches every card on the screen, and the usual disambiguators
+ * (`:has-text("0")`, `:nth-of-type(k)`) are either ambiguous or exactly the positional selectors the platform
+ * rejects. So the ref is the handle; the text/box are for the model to tell the cards apart.
+ *
+ * Universality: nothing here is specific to cards or numbers. Any element the SUT makes clickable without a
+ * native control (div/span/svg/icon wrappers, table cells, chart slices) lands in the same bucket, and the
+ * platform decides membership by the computed `cursor:pointer` the page itself declares — not by a fixed tag list.
+ */
+import type { Page } from 'playwright-core';
+
+/** Cap on the reported custom clickables (a dense dashboard would otherwise flood the model). */
+export const POINTER_MAX = 8;
+
+/** One custom clickable element, addressed by its AI-snapshot ref. */
+export interface PointerEntry {
+  /** Actionable target: `aria-ref=eN` (only the most recent observe's refs resolve). */
+  ref: string;
+  tag: string;
+  /** Visible text (capped) — the model's only way to tell two look-alike cards apart. */
+  text?: string;
+  /** Viewport-normalized box (aligned with the screenshot), main frame only. */
+  box?: [number, number, number, number];
+}
+
+/**
+ * The AI snapshot's pointer markers → refs.
+ *
+ * Format (Playwright AI mode, verified on prod228): `- generic [ref=e4] [cursor=pointer]: "0"`. The marker may
+ * sit before or after the ref depending on the element's accessible name, so both are located independently on
+ * the line. Frame-scoped refs (`f1e32`) are skipped: they live in an iframe, whose coordinates are frame-relative
+ * and whose element list the platform does not enumerate either.
+ */
+export function extractPointerRefs(snapshot: string): string[] {
+  const refs: string[] = [];
+  const seen = new Set<string>();
+  for (const line of snapshot.split('\n')) {
+    if (!line.includes('cursor=pointer')) continue;
+    const m = /\[ref=([^\]]+)\]/.exec(line);
+    if (!m) continue;
+    const ref = m[1]!;
+    if (ref.startsWith('f') || seen.has(ref)) continue;
+    seen.add(ref);
+    refs.push(ref);
+  }
+  return refs;
+}
+
+/** In-page read of one resolved element (anonymous arrow on purpose: a named function would break under tsx's keepNames injection). */
+function readPointerInfo() {
+  return (el: Element) => {
+    const he = el as HTMLElement;
+    const r = he.getBoundingClientRect();
+    const vw = window.innerWidth || 1;
+    const vh = window.innerHeight || 1;
+    const tag = he.tagName.toLowerCase();
+    const role = (he.getAttribute('role') || '').toLowerCase();
+    // "Already in the element list" = the native-control query in elementDump.ts would have picked it up.
+    const native =
+      tag === 'button' ||
+      tag === 'input' ||
+      tag === 'textarea' ||
+      tag === 'select' ||
+      (tag === 'a' && he.hasAttribute('href')) ||
+      role === 'button' ||
+      role === 'link' ||
+      role === 'textbox' ||
+      role === 'combobox' ||
+      he.hasAttribute('tabindex');
+    return {
+      tag,
+      native,
+      text: (he.innerText || he.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40),
+      visible: r.width >= 2 && r.height >= 2 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw,
+      box: [
+        Math.round(Math.min(1000, Math.max(0, (r.left / vw) * 1000))),
+        Math.round(Math.min(1000, Math.max(0, (r.top / vh) * 1000))),
+        Math.round(Math.min(1000, Math.max(0, (r.right / vw) * 1000))),
+        Math.round(Math.min(1000, Math.max(0, (r.bottom / vh) * 1000))),
+      ],
+    };
+  };
+}
+
+/**
+ * Resolve the snapshot's pointer refs into entries the model can act on.
+ *
+ * Resolution is one roundtrip per ref (the aria-ref map lives in the driver, so the locator resolves without a
+ * page call; the read is the roundtrip). Refs that no longer resolve (stale snapshot) or that the native element
+ * list already covers are dropped — the list stays a *supplement*, never a duplicate of the element list.
+ */
+export async function collectPointerElements(page: Page, snapshot: string): Promise<PointerEntry[]> {
+  const refs = extractPointerRefs(snapshot).slice(0, POINTER_MAX);
+  if (refs.length === 0) return [];
+  const resolved = await Promise.all(
+    refs.map(async (ref): Promise<PointerEntry | null> => {
+      try {
+        const info = await page.locator(`aria-ref=${ref}`).first().evaluate(readPointerInfo());
+        if (!info || info.native || !info.visible) return null;
+        return {
+          ref,
+          tag: info.tag,
+          ...(info.text ? { text: info.text } : {}),
+          box: info.box as [number, number, number, number],
+        } satisfies PointerEntry;
+      } catch {
+        return null;
+      }
+    }),
+  );
+  return resolved.filter((e): e is PointerEntry => e !== null);
+}
+
+/** Pointer entries → model text (the supplement to the element list). */
+export function renderPointerElements(entries: PointerEntry[]): string {
+  if (entries.length === 0) return '';
+  const lines = entries.map((e) => {
+    const box = e.box ? ` box=[${e.box.join(',')}]` : '';
+    const text = e.text ? ` 「${e.text}」` : '';
+    return `- ${e.ref} ${e.tag}${text}${box}`;
+  });
+  return `可点击但非原生控件（元素清单里没有的卡片/数字/图标等，用 ref 直接作 target）：\n${lines.join('\n')}`;
+}

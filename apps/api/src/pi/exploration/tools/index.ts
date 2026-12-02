@@ -6,8 +6,8 @@
  * text, has no image channel, no label.
  * Tools receive dependencies via factories, so page stubs are easy to swap in tests.
  *
- * Assembly list (15 resident): navigate/observe/screenshot/read_text/click/fill/press/select/
- * scroll/back/wait/evaluate/report_finding/note_excluded/finish + conditionally mounted
+ * Assembly list (16 resident): navigate/observe/screenshot/read_text/click/fill/press/select/
+ * scroll/back/switch_tab/wait/evaluate/report_finding/note_excluded/finish + conditionally mounted
  * sql_probe (with databases) / repo_read (with a version repo on disk — scope resolved or
  * ensured) / inject_fault (with the fault-injection authorization bit).
  */
@@ -29,6 +29,7 @@ import {
   createSelectTool,
   createWaitTool,
 } from '../../browser-tools/browser.js';
+import { createSwitchTabTool } from '../../browser-tools/switchTab.js';
 import { createEvaluateTool } from './evaluate.js';
 import { createFinishTool, createNoteExcludedTool, createReportFindingTool } from './finding.js';
 import { createRepoReadTool, createSqlProbeTool, type SqlProbeEnv } from './forensics.js';
@@ -68,6 +69,7 @@ export function createExplorationTools(deps: ExplorationDeps): ToolDefinition[] 
     createSelectTool(deps),
     createScrollTool(deps),
     createBackTool(deps),
+    createSwitchTabTool(deps),
     createWaitTool(deps),
     createEvaluateTool(deps),
     createReportFindingTool(deps),

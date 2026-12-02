@@ -47,7 +47,13 @@ export function destructiveActionReason(targetText: string): string | null {
  *  XPath / :nth-child / :nth-of-type / bare-tag position chains drift under tiny layout changes; reject up front at runtime
  *  (the enforcement of the prompt ban; :has-text is additionally substring-matching and ambiguity-prone). Applies only to the model action channel —
  *  platform-produced selectors (SYNTH_SELECTOR_SRC, the solidify replay/report chain) don't pass through here and are unaffected.
- *  Extracted from aiTask.ts: the pi tool chain's model selector channel (screenshot/click/fill) uses this same definition. */
+ *  Extracted from aiTask.ts: the pi tool chain's model selector channel (screenshot/click/fill) uses this same definition.
+ *
+ *  Playwright's positional chaining (`>> nth=N`, `>> nth-match()`) is the same defect in Playwright's own syntax:
+ *  the position of an element among its matches is a property of the *current* DOM, so the selector silently
+ *  points at a different element as soon as one card is added or removed. prod228 2026-12-01: the model worked
+ *  around a missing pointer element with `.val >> nth=2` — a selector that reads like "the third number" but
+ *  binds to whatever happens to be third. */
 const BRITTLE_SELECTOR_PATTERNS: Array<{ re: RegExp; why: string }> = [
   { re: /^\//, why: 'XPath 绝对路径' },
   { re: /\/\//, why: 'XPath（//）' },
@@ -55,6 +61,8 @@ const BRITTLE_SELECTOR_PATTERNS: Array<{ re: RegExp; why: string }> = [
   { re: /:nth-of-type\s*\(/i, why: ':nth-of-type() 位置选择' },
   { re: />\s*(?:div|span|li|ul|ol|td|tr|th)\s*[\s>+~[{,]/i, why: '裸标签位置链' },
   { re: /:has-text\s*\(/i, why: ':has-text()' },
+  { re: /(?:^|[\s>])nth\s*=/i, why: 'nth= 位置选择（Playwright 位置链）' },
+  { re: /:nth-match\s*\(/i, why: ':nth-match() 位置选择' },
 ];
 
 /** Brittle-selector check: returns the reason on hit; null = pass through. */

@@ -1219,7 +1219,19 @@ export const explorationSessions = pgTable('exploration_sessions', {
    * this stores the complete action sequence of the whole session (audit view: what SQL ran, what was clicked, whether it succeeded).
    */
   actionsTrail: jsonb('actions_trail').$type<
-    Array<{ type: string; target: string; ok: boolean; detail?: string; value?: string; ms?: number; key?: string }>
+    Array<{
+      type: string;
+      target: string;
+      ok: boolean;
+      detail?: string;
+      value?: string;
+      ms?: number;
+      key?: string;
+      label?: string;
+      /** Mechanical effect of the action (opened_tab / navigated / none) — the platform's own record. */
+      effect?: 'opened_tab' | 'navigated' | 'none';
+      outcome?: string;
+    }>
   >(),
   /** Runtime environment snapshot id. Bare uuid without FK: deleting an environment must not cascade into historical exploration records (audit convention). */
   envId: uuid('env_id'),
@@ -1247,7 +1259,19 @@ export const explorationFindings = pgTable('exploration_findings', {
   /** Platform-recorded actual action trail (onAction accumulates since the previous finding) — the ground truth of the action sequence.
    *  value/ms/key are the raw fields needed for the mechanical mapping of the promoted case (fill input value / wait ms / press key name). */
   actionsTrail: jsonb('actions_trail').$type<
-    Array<{ type: string; target: string; ok: boolean; detail?: string; value?: string; ms?: number; key?: string }>
+    Array<{
+      type: string;
+      target: string;
+      ok: boolean;
+      detail?: string;
+      value?: string;
+      ms?: number;
+      key?: string;
+      label?: string;
+      /** Mechanical effect of the action (opened_tab / navigated / none) — the platform's own record. */
+      effect?: 'opened_tab' | 'navigated' | 'none';
+      outcome?: string;
+    }>
   >(),
   /** web path /screenshots/<sessionId>/finding-<order>.png, served by express.static('/screenshots'). */
   screenshotPath: text('screenshot_path'),
@@ -1295,6 +1319,11 @@ export const explorationFindings = pgTable('exploration_findings', {
     evidence: string[];
     confidence: 'high' | 'medium' | 'low';
     reproducedAt: string;
+    /** The candidate's core conclusion is "this operation produced no observable response" (the model's own claim). */
+    noResponse?: boolean;
+    /** The action the claim rests on (session ordinal) + what the platform recorded it did — kept so a human can
+     *  audit the citation without rerunning the session. */
+    evidenceAction?: { index: number; type: string; target: string; effect?: string; outcome?: string };
   }>(),
   /** pending → confirmed | dismissed; confirmed → promoted (writes promotedCaseId). */
   status: varchar('status', { length: 16 }).notNull().default('pending'),

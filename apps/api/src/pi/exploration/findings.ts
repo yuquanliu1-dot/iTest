@@ -44,6 +44,17 @@ export interface FindingVerification {
   actual: string;
   evidence: string[];
   confidence: 'high' | 'medium' | 'low';
+  /** The candidate's core conclusion is "this operation produced no observable response" (the model's own claim). */
+  noResponse?: boolean;
+  /** The action the claim rests on (session ordinal) and what the platform recorded it did — the cited
+   *  action's snapshot, kept so a human can audit the citation without rerunning the session. */
+  evidenceAction?: {
+    index: number;
+    type: string;
+    target: string;
+    effect?: string;
+    outcome?: string;
+  };
 }
 
 export interface FindingStore {
@@ -54,7 +65,9 @@ export interface FindingStore {
 
 export function createFindingStore(args: {
   sessionId: string;
-  page: Page;
+  /** The page the decision frame is taken on — the tab channel's active page (a finding may be filed while
+   *  the model is on a tab other than the one it started on). */
+  getPage(): Page;
   /** Action-trail fragment since the last finding (held by the runner; the store signals a reset after a finding is persisted). */
   getTrailSince(): ExplorationStep[];
   resetTrailSince(): void;
@@ -89,16 +102,17 @@ export function createFindingStore(args: {
       }
       const f = accepted[0]!;
       const order = savedCount + 1;
+      const page = args.getPage();
       // Decision frame: settle first, then capture — this frame must be the picture at the moment the model judged (the whole point of A1).
       try {
-        await waitForPageSettled(args.page, { timeoutMs: 2500 });
+        await waitForPageSettled(page, { timeoutMs: 2500 });
       } catch {
         /* settle best-effort: screenshot even on failure */
       }
       let buf: Buffer | null = null;
       let frameWritten = false;
       try {
-        buf = await args.page.screenshot({ timeout: 15_000, type: 'png' });
+        buf = await page.screenshot({ timeout: 15_000, type: 'png' });
         // The directory must be created manually: legacy went through page.screenshot({path}), where Playwright creates
         // the directory along the way; after the pi chain switched to buffer + fs.writeFile that step was missing → ENOENT,
         // decision frames never hit disk (proven on prod228: the DB recorded a path, the file did not exist, the frontend
@@ -123,10 +137,10 @@ export function createFindingStore(args: {
           reproSteps: f.reproSteps.length > 0 ? f.reproSteps : trailToSteps(trailSince),
           actionsTrail: [...trailSince],
           screenshotPath,
-          pageUrl: args.page.url(),
+          pageUrl: page.url(),
           evidenceFrame: {
-            url: args.page.url(),
-            viewport: args.page.viewportSize() ?? null,
+            url: page.url(),
+            viewport: page.viewportSize() ?? null,
             capturedAt: new Date().toISOString(),
             trailIndex: args.sessionStepsLength(),
             ...(screenshotPath ? { screenshotPath } : {}),
@@ -140,6 +154,8 @@ export function createFindingStore(args: {
                   evidence: verification.evidence,
                   confidence: verification.confidence,
                   reproducedAt: new Date().toISOString(),
+                  ...(verification.noResponse !== undefined ? { noResponse: verification.noResponse } : {}),
+                  ...(verification.evidenceAction ? { evidenceAction: verification.evidenceAction } : {}),
                 },
               }
             : {}),

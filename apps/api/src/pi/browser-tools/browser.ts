@@ -23,13 +23,64 @@ import { defineTool } from '@earendil-works/pi-coding-agent';
 import { Type } from '@earendil-works/pi-ai';
 import { isOpenDropdownFilter } from '../../execute/dropdownFilter.js';
 import { brittleSelectorReason, destructiveActionReason, scopeViolationReason } from '../../execute/gates.js';
-import { toolErr, toolOk } from './result.js';
+import { toolErr, toolOk, type ActionEffect } from './result.js';
 import type { ToolDeps } from './observe.js';
 
 /** Brief settle after an action (same params as legacy settleAfterAction): let navigation/re-render land before the next action. */
 async function settleAfterAction(page: ToolDeps['page']): Promise<void> {
   await page.waitForLoadState('networkidle', { timeout: 1500 }).catch(() => undefined);
   await page.waitForTimeout(150);
+}
+
+/** Outcome of one action: its mechanical effect + the note about tabs it opened. */
+interface ActionOutcome {
+  effect: ActionEffect;
+  /** Model-facing note (empty when nothing tab-related happened). */
+  note: string;
+}
+
+/**
+ * Runs one action and records what it actually did (the platform's ground truth).
+ *
+ * Why this exists (prod228 2026-12-01): the SUT opened a new tab on click while the current page stayed
+ * byte-identical — the model read the unchanged page as "the click did nothing" and reported a false-positive
+ * defect. The platform sees the new page in the context, so the platform says so: the action's effect is
+ * 'opened_tab' and the model is told to switch to the new tab instead of concluding "no response".
+ *
+ * 'none' means only "no tab, no navigation" — not proof that nothing happened (a toast or an in-place
+ * re-render is invisible to this check).
+ */
+async function runAction(deps: ToolDeps, fn: () => Promise<void>): Promise<ActionOutcome> {
+  const w = beginAction(deps);
+  await fn();
+  return endAction(deps, w);
+}
+
+/** The measurement window of one action (when it started, how many tabs existed, the URL before it). */
+interface ActionWindow {
+  t0: number;
+  baseline: number;
+  beforeUrl: string;
+}
+
+/** Opens an action's measurement window (before the interaction). */
+function beginAction(deps: ToolDeps): ActionWindow {
+  return { t0: Date.now(), baseline: deps.tabs?.openedCount() ?? 0, beforeUrl: deps.page.url() };
+}
+
+/** Closes the window: what the action actually did (tab opened / navigation / nothing platform-observable). */
+async function endAction(deps: ToolDeps, w: ActionWindow): Promise<ActionOutcome> {
+  await deps.tabs?.waitForOpened(250, w.baseline);
+  const t1 = Date.now();
+  const opened = deps.tabs?.takeOpenedBetween(w.t0, t1) ?? [];
+  if (opened.length > 0) {
+    const listed = opened.map((p) => `#${deps.tabs!.indexOf(p)} ${p.url()}`);
+    return {
+      effect: 'opened_tab',
+      note: `（本次操作新开了 ${opened.length} 个标签页：${listed.join('、')}——用 switch_tab 切过去查看，不要据此判定「点了没反应」）`,
+    };
+  }
+  return { effect: deps.page.url() !== w.beforeUrl ? 'navigated' : 'none', note: '' };
 }
 
 /** Brittle-selector unified rejection text (click/fill/screenshot/read_text share the same wording). */
@@ -202,12 +253,17 @@ export function createNavigateTool(deps: ToolDeps) {
         );
       }
       try {
-        await deps.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
-        // Aligned with legacy init-goto: wait for SPA hydrate; a 5s fallback so long-lived-connection pages do not block.
-        await deps.page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined);
+        const { effect, note } = await runAction(deps, async () => {
+          await deps.page.goto(url, { waitUntil: 'domcontentloaded', timeout: 20_000 });
+          // Aligned with legacy init-goto: wait for SPA hydrate; a 5s fallback so long-lived-connection pages do not block.
+          await deps.page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined);
+        });
         return toolOk(
           `已打开 ${deps.page.url()}`,
-          `navigate ${url}: ok（当前 URL：${deps.page.url()}）。下一步调用 observe 获取页面截图与元素清单。`,
+          `navigate ${url}: ok（当前 URL：${deps.page.url()}）${note}。下一步调用 observe 获取页面截图与元素清单。`,
+          undefined,
+          undefined,
+          effect,
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -263,13 +319,16 @@ export function createClickTool(deps: ToolDeps) {
         );
       }
       try {
-        await deps.page.locator(target).first().click({ timeout: 5000, force: true });
-        await settleAfterAction(deps.page);
+        const { effect, note } = await runAction(deps, async () => {
+          await deps.page.locator(target).first().click({ timeout: 5000, force: true });
+          await settleAfterAction(deps.page);
+        });
         return toolOk(
           `已点击，当前页面 ${deps.page.url()}`,
-          `click ${target}: ok（当前 URL：${deps.page.url()}）。先 observe 确认页面变化。`,
+          `click ${target}: ok（当前 URL：${deps.page.url()}）${note}。先 observe 确认页面变化。`,
           label,
           validatedRoleLocator,
+          effect,
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -320,6 +379,7 @@ export function createFillTool(deps: ToolDeps) {
       const validatedRoleLocator = meta.validatedRoleLocator;
       try {
         const loc = deps.page.locator(target).first();
+        const win = beginAction(deps);
         await loc.fill('', { timeout: 5000 });
         await loc.pressSequentially(realValue, { delay: 20 });
         // Read back BEFORE blur: this is the authoritative "did typing land" signal. Components that clear on focus
@@ -360,11 +420,13 @@ export function createFillTool(deps: ToolDeps) {
         }
         await settleAfterAction(deps.page);
         const note = blurCleared ? '（该控件失焦会清空，已重新聚焦填入并保持焦点）' : '';
+        const { effect, note: effectNote } = await endAction(deps, win);
         return toolOk(
           substituted ? '已填入（占位符已替换）' : '已填入',
-          `fill ${target}: ok（已填入${substituted ? '（占位符已替换）' : ''}）${note}。`,
+          `fill ${target}: ok（已填入${substituted ? '（占位符已替换）' : ''}）${note}${effectNote}。`,
           label,
           validatedRoleLocator,
+          effect,
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -390,11 +452,16 @@ export function createPressTool(deps: ToolDeps) {
     execute: async (_toolCallId, params) => {
       const key = params.key.trim().slice(0, 30);
       try {
-        await deps.page.keyboard.press(key as never);
-        await settleAfterAction(deps.page);
+        const { effect, note } = await runAction(deps, async () => {
+          await deps.page.keyboard.press(key as never);
+          await settleAfterAction(deps.page);
+        });
         return toolOk(
           `已按键 ${key}，当前页面 ${deps.page.url()}`,
-          `press ${key}: ok（当前 URL：${deps.page.url()}）。Enter/Escape 常触发提交或关弹窗，先 observe。`,
+          `press ${key}: ok（当前 URL：${deps.page.url()}）${note}。Enter/Escape 常触发提交或关弹窗，先 observe。`,
+          undefined,
+          undefined,
+          effect,
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -436,16 +503,20 @@ export function createSelectTool(deps: ToolDeps) {
           );
         }
         // Try selecting by value first; on failure fall back to visible text (what the model gives is usually UI copy).
+        const win = beginAction(deps);
         try {
           await loc.selectOption(value, { timeout: 3000 });
         } catch {
           await loc.selectOption({ label: value }, { timeout: 3000 });
         }
         await settleAfterAction(deps.page);
+        const { effect, note } = await endAction(deps, win);
         return toolOk(
           `已选「${value.slice(0, 40)}」`,
-          `select ${target}: ok（已选「${value.slice(0, 60)}」）。先 observe 确认联动结果。`,
+          `select ${target}: ok（已选「${value.slice(0, 60)}」）${note}。先 observe 确认联动结果。`,
           label,
+          undefined,
+          effect,
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
@@ -495,11 +566,16 @@ export function createBackTool(deps: ToolDeps) {
     executionMode: 'sequential',
     execute: async () => {
       try {
-        await deps.page.goBack({ timeout: 10_000 }).catch(() => undefined);
-        await settleAfterAction(deps.page);
+        const { effect, note } = await runAction(deps, async () => {
+          await deps.page.goBack({ timeout: 10_000 }).catch(() => undefined);
+          await settleAfterAction(deps.page);
+        });
         return toolOk(
           `已后退，当前页面 ${deps.page.url()}`,
-          `back: ok（当前 URL：${deps.page.url()}）。先 observe 重新获取页面状态。`,
+          `back: ok（当前 URL：${deps.page.url()}）${note}。先 observe 重新获取页面状态。`,
+          undefined,
+          undefined,
+          effect,
         );
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);

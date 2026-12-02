@@ -90,6 +90,8 @@ vi.mock('playwright-core', () => ({
               off: () => undefined,
             }),
             storageState: async () => ({}),
+            // The tab channel listens to the context's 'page' event (a SUT-opened tab must reach the model).
+            on: () => undefined,
             // Context capabilities used by the fault-injection controller (D2) (apply/restore go through these).
             setOffline: async () => undefined,
             route: async () => undefined,
@@ -357,6 +359,7 @@ describe('探索 runner pi 链路', () => {
       'select',
       'scroll',
       'back',
+      'switch_tab',
       'wait',
       'evaluate',
       'report_finding',

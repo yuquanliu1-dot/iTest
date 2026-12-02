@@ -17,7 +17,9 @@ import { dumpElements, type ElementInfo } from '../../execute/elementDump.js';
 import { waitForPageSettled } from '../../execute/pageSettle.js';
 import { captureLiveRegionMessages } from '../../execute/liveRegion.js';
 import { brittleSelectorReason } from '../../execute/gates.js';
-import { toolErr, toolOk, toolOkImage } from './result.js';
+import { toolErr, toolOk, toolOkImage, type ActionLedgerEntry } from './result.js';
+import { collectPointerElements, renderPointerElements } from './pointerElements.js';
+import type { TabChannel } from './tabs.js';
 import { logger } from '../../logger.js';
 
 /** Tool-set dependencies (injected by the runner at assembly; the factory shape makes page swappable in tests). */
@@ -41,6 +43,11 @@ export interface ToolDeps {
   errorSignals?: () => { text: string; count: number };
   /** Coverage ledger digest (fed back by observe: covered paths/interactions — do not repeat). */
   coverageSummary?: () => string;
+  /** Tab channel (the browser context's tab list as a first-class channel); absent = no tab channel in this session. */
+  tabs?: TabChannel;
+  /** Session action ledger (ordinal → recorded effect); the model cites an ordinal when it reports a
+   *  "the operation had no response" conclusion, and the platform checks that citation against the record. */
+  actions?: () => ActionLedgerEntry[];
 }
 
 /** Element list → model text (same semantics as legacy aiTask's userMessage: box aligned with the screenshot). */
@@ -56,6 +63,30 @@ const A11Y_TREE_MAX_CHARS = 6000;
 function renderA11yTree(tree: string): string {
   const body = tree.length > A11Y_TREE_MAX_CHARS ? tree.slice(0, A11Y_TREE_MAX_CHARS) + '\n…（语义树超长已截断）' : tree;
   return `页面语义树（[ref=eN] 可直接作操作目标：click/fill/select/wait 的 target 传 aria-ref=eN；仅最近一次 observe 的 ref 有效，导航后需重新 observe）：\n${body || '（不可用）'}`;
+}
+
+/** Tab list → model text (the channel's state; the current tab is flagged). */
+function renderTabs(tabs: TabChannel | undefined): string {
+  if (!tabs) return '';
+  const list = tabs.list();
+  if (list.length <= 1) return '';
+  const lines = list.map((t) => `- #${t.index}${t.current ? '（当前）' : ''} ${t.url}${t.opened ? '（本次会话新开）' : ''}`);
+  return `标签页（switch_tab 的 index 用这里的编号，0 起）：\n${lines.join('\n')}`;
+}
+
+/** Action ledger → model text: the ordinal-addressed record of what each action actually did.
+ *  The effect column is the platform's mechanical truth (a click that opened a tab shows up here) — it is what
+ *  stops "the page did not change" from being read as "the click did nothing". */
+function renderActionLedger(entries: ActionLedgerEntry[] | undefined): string {
+  if (!entries || entries.length === 0) return '';
+  const recent = entries.slice(-8);
+  const lines = recent.map((a) => {
+    const effect =
+      a.effect === 'opened_tab' ? '新开了标签页' : a.effect === 'navigated' ? '页面跳转' : a.effect === 'none' ? '无可观察变化' : '未记录效果';
+    const target = a.label ? `${a.label}（${a.target}）` : a.target;
+    return `- #${a.index} ${a.type} ${target} → ${effect}`;
+  });
+  return `最近动作（编号=动作序号；结论是「该操作没有任何响应」时，report_finding 要引用这个编号）：\n${lines.join('\n')}`;
 }
 
 /** observe: wait for render settle → viewport screenshot + element list (image + text dual content). */
@@ -88,22 +119,39 @@ export function createObserveTool(deps: ToolDeps) {
       } catch (e) {
         logger.warn({ err: e }, 'exploration observe ariaSnapshot failed');
       }
+      // Custom clickables (cursor:pointer elements that are not native controls): resolved from the same
+      // snapshot's ref map, so the model gets an exact handle instead of guessing a positional selector.
+      let pointerText = '';
+      try {
+        pointerText = renderPointerElements(await collectPointerElements(deps.page, a11yTree));
+      } catch (e) {
+        logger.warn({ err: e }, 'exploration observe pointer elements failed');
+      }
       // Feed-back blocks: coverage ledger (covered paths not repeated) + error-signal delta (console/pageerror/HTTP 4xx-5xx).
       // Error signals go first — "the page errored" outranks "what the page looks like".
       const signals = deps.errorSignals?.() ?? { text: '', count: 0 };
       const blocks = [signals.text, deps.coverageSummary?.() ?? ''].filter(Boolean);
       const sections = [...blocks, `当前 URL：${deps.page.url()}`, `视口：${vp.width}x${vp.height}`, renderElements(elements)];
+      if (pointerText) sections.push(pointerText);
       if (a11yTree) {
         sections.push(renderA11yTree(a11yTree));
       }
+      const tabsText = renderTabs(deps.tabs);
+      if (tabsText) sections.push(tabsText);
+      const ledgerText = renderActionLedger(deps.actions?.());
+      if (ledgerText) sections.push(ledgerText);
       const text = sections.join('\n');
       // Result summary (trail body): what this step "saw" — URL, viewport, interactive element count, new error-signal count this round.
+      const tabCount = deps.tabs?.list().length ?? 1;
       const summary = [
         `URL ${deps.page.url()}`,
         `视口 ${vp.width}x${vp.height}`,
         `可交互元素 ${elements.length} 个`,
+        tabCount > 1 ? `标签页 ${tabCount} 个` : '',
         signals.count > 0 ? `新错误信号 ${signals.count} 条` : '无新错误信号',
-      ].join('｜');
+      ]
+        .filter(Boolean)
+        .join('｜');
       if (!deps.vision) {
         return toolOk(
           `${summary}（无视觉通道，纯元素清单）`,

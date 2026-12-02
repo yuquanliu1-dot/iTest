@@ -1,0 +1,131 @@
+/**
+ * pi exploration custom clickables (fix 2) unit tests: the element list must reach the clickable
+ * elements that are not native controls.
+ *
+ * Why (prod228 2026-12-01, SOC 大屏「通报总数」): the number that opens the detail page is a
+ * `<div class="val">0</div>` — a Vue @click target with cursor:pointer, no role, no tabindex. The element
+ * list only enumerates native controls, so the element was **absent from the list altogether** and the
+ * model's only option was to guess a positional selector.
+ *
+ * Coverage:
+ *  - extractPointerRefs: the AI snapshot's pointer markers → refs (frame refs skipped, deduped);
+ *  - collectPointerElements: native controls / invisible elements / unresolvable refs are dropped —
+ *    the pointer list is a supplement to the element list, never a duplicate;
+ *  - renderPointerElements: ref + tag + text + box reach the model as an addressable target;
+ *  - observe: the supplement section is present in the observe feedback.
+ */
+import { describe, it, expect } from 'vitest';
+import type { Page } from 'playwright-core';
+
+/** In-page read result (the shape collectPointerElements asks the page for). */
+interface PointerInfo {
+  tag: string;
+  native: boolean;
+  text: string;
+  visible: boolean;
+  box: number[];
+}
+
+/** Fake page: locator('aria-ref=eN') resolves per ref; unknown refs throw (stale snapshot). */
+function makePage(infoByRef: Record<string, PointerInfo>) {
+  const page = {
+    url: () => 'http://sut.example.com/dash',
+    viewportSize: () => ({ width: 1280, height: 800 }),
+    waitForLoadState: async () => undefined,
+    waitForTimeout: async () => undefined,
+    evaluate: async () => [],
+    ariaSnapshot: async () => '',
+    screenshot: async () => {
+      throw new Error('本用例不截图');
+    },
+    on: () => undefined,
+    off: () => undefined,
+    locator: (sel: string) => {
+      const ref = sel.startsWith('aria-ref=') ? sel.slice('aria-ref='.length) : '';
+      const loc = {
+        evaluate: async () => {
+          const info = infoByRef[ref];
+          if (!info) throw new Error(`locator resolved to 0 elements: ${sel}`);
+          return info;
+        },
+        click: async () => undefined,
+        fill: async () => undefined,
+        focus: async () => undefined,
+        pressSequentially: async () => undefined,
+        inputValue: async () => '',
+        waitFor: async () => undefined,
+        selectOption: async () => undefined,
+        innerText: async () => '',
+      };
+      return { ...loc, first: () => loc };
+    },
+  };
+  return page as unknown as Page;
+}
+
+describe('pi 探索自定义可点元素', () => {
+  it('extractPointerRefs：从 AI 语义树里取 cursor=pointer 元素的 ref（跳过 frame ref、去重）', async () => {
+    const { extractPointerRefs } = await import('../src/pi/browser-tools/pointerElements.js');
+    const snapshot = [
+      '- banner',
+      '  - button "保存" [ref=e7]',
+      '- main',
+      '  - generic [ref=e4] [cursor=pointer]: "0"',
+      '  - generic [ref=e4] [cursor=pointer]: "0"',
+      '  - generic [ref=f1e32] [cursor=pointer]: "弹窗里的按钮"',
+      '  - generic [ref=e6]: plain text',
+    ].join('\n');
+    expect(extractPointerRefs(snapshot)).toEqual(['e4']);
+  }, 20000);
+
+  it('collectPointerElements：只留非原生、可见、能解析的 ref（原生控件归元素清单管）', async () => {
+    const { collectPointerElements } = await import('../src/pi/browser-tools/pointerElements.js');
+    const page = makePage({
+      e4: { tag: 'div', native: false, text: '0', visible: true, box: [100, 200, 300, 400] },
+      e5: { tag: 'button', native: true, text: '保存', visible: true, box: [1, 2, 3, 4] },
+      e6: { tag: 'div', native: false, text: '隐藏', visible: false, box: [1, 2, 3, 4] },
+    });
+    const snapshot = [
+      '- generic [ref=e4] [cursor=pointer]: "0"',
+      '- button "保存" [ref=e5] [cursor=pointer]',
+      '- generic [ref=e6] [cursor=pointer]: "隐藏"',
+      '- generic [ref=e9] [cursor=pointer]: "已失效"',
+    ].join('\n');
+
+    const entries = await collectPointerElements(page, snapshot);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ ref: 'e4', tag: 'div', text: '0' });
+    expect(entries[0]!.box).toEqual([100, 200, 300, 400]);
+  }, 20000);
+
+  it('renderPointerElements：ref + 标签 + 文本 + 坐标框（空清单 → 空串）', async () => {
+    const { renderPointerElements } = await import('../src/pi/browser-tools/pointerElements.js');
+    expect(renderPointerElements([])).toBe('');
+    const text = renderPointerElements([{ ref: 'e4', tag: 'div', text: '0', box: [10, 20, 30, 40] }]);
+    expect(text).toContain('可点击但非原生控件');
+    expect(text).toContain('e4');
+    expect(text).toContain('0');
+    expect(text).toContain('box=[10,20,30,40]');
+  }, 20000);
+
+  it('observe 反馈：自定义可点元素单列一段（模型拿 ref 直接作 target）', async () => {
+    const { createObserveTool } = await import('../src/pi/browser-tools/observe.js');
+    const page = makePage({
+      e4: { tag: 'div', native: false, text: '0', visible: true, box: [100, 200, 300, 400] },
+    });
+    // The snapshot carries the pointer marker; the fake page returns it for the observe call.
+    (page as unknown as { ariaSnapshot: () => Promise<string> }).ariaSnapshot = async () =>
+      '- generic [ref=e4] [cursor=pointer]: "0"';
+    const observe = createObserveTool({
+      page,
+      vision: false,
+      scopeOrigins: ['http://sut.example.com'],
+    });
+
+    const r = await observe.execute('o1', {});
+    expect(r.isError).toBeFalsy();
+    const text = JSON.stringify(r.content);
+    expect(text).toContain('可点击但非原生控件');
+    expect(text).toContain('e4');
+  }, 20000);
+});

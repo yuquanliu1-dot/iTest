@@ -187,6 +187,23 @@ describe('pi 探索工具层', () => {
     expect(fake.calls.typed).toHaveLength(0);
   }, 20000);
 
+  it('脆弱 selector 闸：Playwright 位置链（>> nth=N / :nth-match()）同样拒收', async () => {
+    // prod228 2026-12-01: the model worked around a missing pointer element with `.val >> nth=2` — a selector
+    // that reads like "the third number" but binds to whatever happens to be third.
+    const { createClickTool, createFillTool } = await import('../src/pi/browser-tools/browser.js');
+    const fake = makeFakePage();
+    const click = createClickTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+    const fill = createFillTool({ page: fake.page, vision: true, scopeOrigins: ['http://sut.example.com'] });
+
+    const r1 = await click.execute('c1', { target: '.val >> nth=2' });
+    expect(r1.isError).toBe(true);
+    expect(JSON.stringify(r1.content)).toContain('脆弱 selector');
+    const r2 = await fill.execute('f1', { target: 'li:has-text("x") >> nth-match(2)' });
+    expect(r2.isError).toBe(true);
+    expect(fake.calls.clicks).toHaveLength(0);
+    expect(fake.calls.typed).toHaveLength(0);
+  }, 20000);
+
   it('fill 凭据占位符：替换后写入真实值；回读不一致只报长度（不回显凭据）', async () => {
     const { createFillTool } = await import('../src/pi/browser-tools/browser.js');
     const fake = makeFakePage({ inputValue: 'wy' });
@@ -363,7 +380,7 @@ describe('pi 探索工具层', () => {
     ];
     const store = findingsMod.createFindingStore({
       sessionId,
-      page: fake.page,
+      getPage: () => fake.page,
       getTrailSince: () => trail,
       resetTrailSince: () => {
         trail = [];
@@ -501,7 +518,7 @@ describe('pi 探索工具层', () => {
     const fake = makeFakePage();
     const store = findingsMod.createFindingStore({
       sessionId,
-      page: fake.page,
+      getPage: () => fake.page,
       getTrailSince: () => [],
       resetTrailSince: () => undefined,
       sessionStepsLength: () => 3,
@@ -817,5 +834,188 @@ describe('observe 语义树 + aria-ref 直点', () => {
     const text = JSON.stringify(r.content);
     expect(text).toContain('aria-ref=e99');
     expect(text).toContain('先 observe');
+  }, 20000);
+});
+
+describe('report_finding 证据闸（fix 4）', () => {
+  /** The session action ledger the model cites (ordinal → what the action actually did). */
+  const ledger = [
+    { index: 0, type: 'click', target: '.val', effect: 'opened_tab' as const, ok: true },
+    { index: 1, type: 'click', target: '#save', effect: 'none' as const, ok: true },
+  ];
+
+  it('「无响应」结论不给出证据动作编号 → 拒收（无法机械核对）', async () => {
+    const { createReportFindingTool } = await import('../src/pi/exploration/tools/finding.js');
+    const fake = makeFakePage();
+    const report = vi.fn(async () => ({ ok: true, order: 1, message: 'ok' }));
+    const tool = createReportFindingTool({
+      page: fake.page,
+      vision: true,
+      scopeOrigins: ['http://sut.example.com'],
+      findings: { report, savedCount: 0, modelReported: 0 },
+      noteExcluded: vi.fn(() => 1),
+      onFinish: () => undefined,
+      actions: () => ledger,
+    });
+
+    const r = await tool.execute('c1', {
+      title: '通报总数卡片点击无响应',
+      description: '点击后页面没有任何变化',
+      verification: {
+        reproduced: true,
+        category: 'code',
+        expected: '打开通报明细页',
+        actual: '点击后页面无变化',
+        confidence: 'high',
+        noResponse: true,
+      },
+    } as never);
+    expect(r.isError).toBe(true);
+    expect(JSON.stringify(r)).toContain('evidenceActionIndex');
+    expect(report).not.toHaveBeenCalled();
+  }, 20000);
+
+  it('「无响应」结论引用的动作实际开出了标签页 → 拒收（与平台记录矛盾）', async () => {
+    // prod228 2026-12-01: the SUT opened a new tab on click while the current page stayed byte-identical;
+    // the model read the unchanged page as "the click did nothing" and filed a false-positive defect.
+    const { createReportFindingTool } = await import('../src/pi/exploration/tools/finding.js');
+    const fake = makeFakePage();
+    const report = vi.fn(async () => ({ ok: true, order: 1, message: 'ok' }));
+    const tool = createReportFindingTool({
+      page: fake.page,
+      vision: true,
+      scopeOrigins: ['http://sut.example.com'],
+      findings: { report, savedCount: 0, modelReported: 0 },
+      noteExcluded: vi.fn(() => 1),
+      onFinish: () => undefined,
+      actions: () => ledger,
+    });
+
+    const r = await tool.execute('c2', {
+      title: '通报总数卡片点击无响应',
+      description: '点击后页面没有任何变化',
+      verification: {
+        reproduced: true,
+        category: 'code',
+        expected: '打开通报明细页',
+        actual: '点击后页面无变化',
+        evidence: ['当前页面元素数量不变'],
+        confidence: 'high',
+        noResponse: true,
+        evidenceActionIndex: 0,
+      },
+    } as never);
+    expect(r.isError).toBe(true);
+    const text = JSON.stringify(r);
+    expect(text).toContain('与平台的动作记录矛盾');
+    expect(text).toContain('switch_tab');
+    expect(report).not.toHaveBeenCalled();
+  }, 20000);
+
+  it('引用的动作编号不存在 → 拒收（编号必须来自 observe 的最近动作清单）', async () => {
+    const { createReportFindingTool } = await import('../src/pi/exploration/tools/finding.js');
+    const fake = makeFakePage();
+    const report = vi.fn(async () => ({ ok: true, order: 1, message: 'ok' }));
+    const tool = createReportFindingTool({
+      page: fake.page,
+      vision: true,
+      scopeOrigins: ['http://sut.example.com'],
+      findings: { report, savedCount: 0, modelReported: 0 },
+      noteExcluded: vi.fn(() => 1),
+      onFinish: () => undefined,
+      actions: () => ledger,
+    });
+
+    const r = await tool.execute('c3', {
+      title: '保存按钮无响应',
+      description: '点击保存后无反应',
+      verification: {
+        reproduced: true,
+        category: 'code',
+        expected: '保存成功',
+        actual: '点击后无任何变化',
+        confidence: 'medium',
+        noResponse: true,
+        evidenceActionIndex: 99,
+      },
+    } as never);
+    expect(r.isError).toBe(true);
+    expect(JSON.stringify(r)).toContain('99');
+    expect(report).not.toHaveBeenCalled();
+  }, 20000);
+
+  it('「无响应」结论与记录一致（效果=none）→ 落库，并留证被引用的动作', async () => {
+    const { createReportFindingTool } = await import('../src/pi/exploration/tools/finding.js');
+    const sessionId = await insertSession();
+    const fake = makeFakePage();
+    const store = findingsMod.createFindingStore({
+      sessionId,
+      getPage: () => fake.page,
+      getTrailSince: () => [],
+      resetTrailSince: () => undefined,
+      sessionStepsLength: () => 2,
+      onPersist: async () => undefined,
+    });
+    const tool = createReportFindingTool({
+      page: fake.page,
+      vision: true,
+      scopeOrigins: ['http://sut.example.com'],
+      findings: store,
+      noteExcluded: vi.fn(() => 1),
+      onFinish: () => undefined,
+      actions: () => ledger,
+    });
+
+    const r = await tool.execute('c4', {
+      title: '保存按钮无响应',
+      description: '点击保存后页面无任何变化，也没有新标签页',
+      verification: {
+        reproduced: true,
+        category: 'code',
+        expected: '保存成功并有提示',
+        actual: '点击后无任何变化',
+        evidence: ['重新点击两次均无变化'],
+        confidence: 'medium',
+        noResponse: true,
+        evidenceActionIndex: 1,
+      },
+    } as never);
+    expect(r.isError).toBeFalsy();
+
+    const row = await pool.query(`SELECT verification FROM exploration_findings WHERE session_id=$1`, [sessionId]);
+    expect(row.rows).toHaveLength(1);
+    const v = row.rows[0]!.verification as Record<string, unknown>;
+    expect(v.noResponse).toBe(true);
+    expect(v.evidenceAction).toMatchObject({ index: 1, type: 'click', target: '#save', effect: 'none' });
+  }, 30000);
+
+  it('非「无响应」结论（noResponse=false）→ 落库，不需要动作编号', async () => {
+    const { createReportFindingTool } = await import('../src/pi/exploration/tools/finding.js');
+    const fake = makeFakePage();
+    const report = vi.fn(async () => ({ ok: true, order: 1, message: 'ok' }));
+    const tool = createReportFindingTool({
+      page: fake.page,
+      vision: true,
+      scopeOrigins: ['http://sut.example.com'],
+      findings: { report, savedCount: 0, modelReported: 0 },
+      noteExcluded: vi.fn(() => 1),
+      onFinish: () => undefined,
+      actions: () => ledger,
+    });
+
+    const r = await tool.execute('c5', {
+      title: '列表接口返回 500',
+      description: '预期列表正常渲染；实际接口 500，列表空白',
+      verification: {
+        reproduced: true,
+        category: 'environment',
+        expected: '列表加载成功',
+        actual: '接口 500，列表空白',
+        confidence: 'high',
+        noResponse: false,
+      },
+    } as never);
+    expect(r.isError).toBeFalsy();
+    expect(report).toHaveBeenCalledTimes(1);
   }, 20000);
 });

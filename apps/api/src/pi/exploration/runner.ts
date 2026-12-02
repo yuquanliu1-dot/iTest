@@ -45,6 +45,8 @@ import { composeExplorationPrompt, createExplorationSession } from './session.js
 import { createFindingStore, type FindingStore } from './findings.js';
 import { createCoverageTracker, coverageDigest } from './coverage.js';
 import { createErrorSignalCollector } from './observation.js';
+import { TabChannel } from '../browser-tools/tabs.js';
+import type { ActionLedgerEntry } from '../browser-tools/result.js';
 import { fallbackFailureReason, readToolSummary } from './trail.js';
 
 /** Interaction action kinds counted by the coverage ledger (observation/verdict actions are not interactions — the ledger answers "where did it act"). */
@@ -115,6 +117,19 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
   const sessionSteps: ExplorationStep[] = [];
   /** Trail fragment since the last finding (cleared when a finding persists successfully; goes into finding.actions_trail). */
   let trailSince: ExplorationStep[] = [];
+  /** Session action ledger (ordinal-addressed): what each action actually did.
+   *  The model cites an ordinal when it reports a "the operation had no response" conclusion; the platform checks
+   *  that citation against the recorded effect (the finding-evidence gate). */
+  const actionLedger = (): ActionLedgerEntry[] =>
+    sessionSteps.map((s, i) => ({
+      index: i,
+      type: s.type,
+      target: s.target,
+      ...(s.label ? { label: s.label } : {}),
+      ...(s.effect ? { effect: s.effect } : {}),
+      ...(s.outcome ? { outcome: s.outcome } : {}),
+      ok: s.ok,
+    }));
   /** Exclusion ledger (same as legacy: stores exclusions, not beliefs; dedup + cap). */
   const excludedLedger: Array<{ claim: string; evidence: string }> = [];
   const pendingTrail = new Map<string, ExplorationStep>();
@@ -279,10 +294,23 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
       const collector = createErrorSignalCollector(page);
       errorSignals = collector;
 
+      // —— Tab channel: the browser context's tab list becomes a first-class channel ——
+      //   The SUT may open a tab behind the model's back (window.open / target=_blank); without a channel the model
+      //   reads the unchanged page as "the click did nothing" and reports a false-positive defect (prod228 2026-12-01).
+      //   The channel owns the active page: every tool acts on tabs.current(), and a switch moves the live view too.
+      const tabs = new TabChannel(context, page, {
+        onSwitch: (p) => {
+          live?.setPage(p);
+        },
+        // A tab that opens in the background joins the error-signal collection right away — its console errors
+        // are evidence even before the model switches to it.
+        onOpen: (p) => collector.attach(p),
+      });
+
       // —— A1 evidence frame: finding persistence (decision-frame screenshot + trail fragment since the last finding) ——
       const store = createFindingStore({
         sessionId,
-        page,
+        getPage: () => tabs.current(),
         getTrailSince: () => trailSince,
         resetTrailSince: () => {
           trailSince = [];
@@ -310,20 +338,26 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
           })
         : undefined;
 
-      const tools = createExplorationTools({
-        page,
+      // Tool dependencies: `page` is a getter — the tab channel is the single source of truth for the active page,
+      // so a tab switch redirects the whole tool set (click/fill/observe all follow) without re-assembling anything.
+      const deps = {
+        get page() {
+          return tabs.current();
+        },
         vision,
         scopeOrigins,
+        tabs,
         ...(valueSub ? { valueSub } : {}),
-        onFatal: (err) => {
+        onFatal: (err: Error) => {
           fatalErr = err;
           piSession.abort();
         },
         allowDestructive: sessionRow.allowDestructive === true,
         errorSignals: () => collector.drainRendered(),
         coverageSummary: () => coverage.render(),
+        actions: () => actionLedger(),
         findings: store,
-        noteExcluded: (items) => {
+        noteExcluded: (items: Array<{ claim: string; evidence?: string }>) => {
           let accepted = 0;
           for (const item of items ?? []) {
             const claim = typeof item?.claim === 'string' ? item.claim.trim() : '';
@@ -335,7 +369,7 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
           if (accepted > 0) void persistSessionState();
           return accepted;
         },
-        onFinish: (summary, goalUpdates) => {
+        onFinish: (summary: string, goalUpdates?: Array<{ id: string; done: boolean }>) => {
           finishSummary = summary;
           // The model-reported sub-goal completion → ledger (the final-state snapshot is persisted along with it).
           if (goalUpdates && goalUpdates.length > 0) {
@@ -347,7 +381,8 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
         ...(dbRefs.length > 0 ? { sql: { env: envCtx, dbRefs } } : {}),
         ...(repoChannel ? { repo: { channel: repoChannel, hasDiff: !!(codeScope?.fromSha && codeScope?.toSha) } } : {}),
         ...(sessionRow.allowFaultInjection === true ? { fault } : {}),
-      });
+      };
+      const tools = createExplorationTools(deps);
       const piSession = await createExplorationSession({
         cwd: versionWorkspaceDir(sessionRow.versionId),
         tools,
@@ -417,6 +452,10 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
             // time) — promotion compiles the step mechanically only when this marker is present; otherwise NL.
             const vrl = (ev.result as { details?: { validatedRoleLocator?: unknown } } | undefined)?.details?.validatedRoleLocator;
             if (typeof vrl === 'string' && vrl.trim()) step.validatedRoleLocator = vrl.trim().slice(0, 100);
+            // Mechanical effect of the action (opened_tab / navigated / none) — the platform's own record of what
+            // the action did. It is what makes "the click did nothing" checkable instead of a matter of opinion.
+            const effect = (ev.result as { details?: { effect?: unknown } } | undefined)?.details?.effect;
+            if (effect === 'opened_tab' || effect === 'navigated' || effect === 'none') step.effect = effect;
             // The verbatim result of sql/repo forensics goes into the trail detail (used by trailToSteps' expected).
             // Only the part after the first line is taken: the first line is a header like "sql_probe（库）：N 行", already covered by outcome.
             if (ev.toolName === 'sql_probe' || ev.toolName === 'repo_read') {
@@ -429,7 +468,7 @@ export async function runExplorationSessionPi(input: { sessionId: string; idleTi
             }
             sessionSteps.push(step);
             trailSince.push(step);
-            coverage.recordUrl(page);
+            coverage.recordUrl(tabs.current());
             if (INTERACTION_KINDS.has(step.type)) coverage.recordInteraction(step.type);
             scheduleTrailPersist();
           }

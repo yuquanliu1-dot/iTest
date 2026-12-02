@@ -30,12 +30,15 @@ export interface ErrorSignalCollector {
   drainRendered(): { text: string; count: number };
   /** Full (within-cap) archive snapshot. */
   all(): ErrorSignal[];
+  /** Attach to another page (a tab opened mid-session joins the collection). */
+  attach(page: Page): void;
   close(): void;
 }
 
 export function createErrorSignalCollector(page: Page): ErrorSignalCollector {
   const items: ErrorSignal[] = [];
   let drained = 0;
+  const attached = new Set<Page>();
   const textOf = (s: string): string => s.replace(/\s+/g, ' ').trim().slice(0, SIGNAL_TEXT_MAX);
 
   const onConsole = (msg: { type(): string; text(): string }): void => {
@@ -57,9 +60,14 @@ export function createErrorSignalCollector(page: Page): ErrorSignalCollector {
       url: res.url().slice(0, 300),
     });
   };
-  page.on('console', onConsole);
-  page.on('pageerror', onPageError);
-  page.on('response', onResponse);
+  const attach = (p: Page): void => {
+    if (attached.has(p)) return;
+    attached.add(p);
+    p.on('console', onConsole);
+    p.on('pageerror', onPageError);
+    p.on('response', onResponse);
+  };
+  attach(page);
 
   return {
     drainRendered(): { text: string; count: number } {
@@ -76,10 +84,14 @@ export function createErrorSignalCollector(page: Page): ErrorSignalCollector {
     all(): ErrorSignal[] {
       return [...items];
     },
+    attach,
     close(): void {
-      page.off('console', onConsole);
-      page.off('pageerror', onPageError);
-      page.off('response', onResponse);
+      for (const p of attached) {
+        p.off('console', onConsole);
+        p.off('pageerror', onPageError);
+        p.off('response', onResponse);
+      }
+      attached.clear();
     },
   };
 }

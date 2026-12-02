@@ -189,6 +189,11 @@ export interface ExplorationStep {
   validatedRoleLocator?: string;
   /** Result summary of a sql step (row count + first row); absent for other actions. */
   detail?: string;
+  /** Mechanical effect of the action (the platform's own record, not the model's self-report):
+   *  opened_tab = a new tab appeared in the browser context during the action; navigated = the page URL changed;
+   *  none = neither platform-observable effect happened — NOT proof that nothing happened (a toast or an in-place
+   *  re-render is invisible here). It exists so "the click did nothing" is checkable instead of a matter of opinion. */
+  effect?: 'opened_tab' | 'navigated' | 'none';
   /** This step's result summary (plain language: what was seen / what changed / why it failed) —
    *  the body of the 「会话过程」 list. Produced by the tool layer (details.summary), persisted by the runner;
    *  without it, observe/screenshot/in-page-script steps show only target="-" on the detail page and the user sees no value. */
