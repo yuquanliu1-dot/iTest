@@ -27,6 +27,7 @@ import { LOCATOR_PROBE_ROUNDS, LOCATOR_PROBE_INTERVAL_MS } from './locator-probe
 import { waitForStable, ElementNotStable, waitForDomQuiet } from './stability.js';
 import { classify } from './failureClassifier.js';
 import { preflight } from './preflight.js';
+import type { LoginDetectionConfig } from './loginDetection.js';
 import { domClick, domFill, domCheck, domSelect } from './domFallback.js';
 import { isOpenDropdownFilter } from './dropdownFilter.js';
 import { resolveLlmClient } from '../agent/llmSettings.js';
@@ -148,6 +149,9 @@ export interface ExecContext {
   shouldAbort?: () => boolean | Promise<boolean>;
   /** Plan-level variable table (one table per plan run). Present only inside a plan run; it lets a var-missing failure say "the plan variable was never produced" instead of guessing. */
   planScope?: PlanVarScope;
+  /** Login-detection configuration handed to preflight (plan group with login preparation): successSelector /
+   *  unauthorizedKeywords, and "this execution's login state matters" for summary tagging. */
+  loginDetection?: LoginDetectionConfig;
 }
 
 /** Case-level window strategy (maximize/current/custom); width/height carried when custom. */
@@ -1552,7 +1556,10 @@ async function runStepsInContext(
   // skipNavigate=init already landed: preflight's second goto equals a full-page reload with no settle wait, throwing a slow SPA back
   // into its startup phase (prod228 02c812ea blank-first-step root cause) — already on the page, so only check, never navigate again.
   try {
-    const report = await preflight(page, { url: targetUrl ?? null, title: '' }, { skipNavigate: initLanded });
+    const report = await preflight(page, { url: targetUrl ?? null, title: '' }, {
+      skipNavigate: initLanded,
+      ...(ctx.loginDetection ? { loginDetection: ctx.loginDetection } : {}),
+    });
     // initNav rides the preflight report out (runCase persists the preflight jsonb and turns a miss into the summary's
     // InitNavRedirected tag); executeCaseReal/InBrowser signatures stay unchanged.
     onPreflight?.(initNav ? { ...report, initNav } : report);

@@ -11,6 +11,7 @@ const mockState = vi.hoisted(() => ({
   closeCount: 0,
   // Probe page main-response status (null = no response object / 200); body text (null = keep the 'val' default)
   gotoStatus: null as number | null,
+  gotoThrow: false,
   bodyText: null as string | null,
   // Singleton browser/context — every chromium.launch() gets the same object, so close-call counts are easy to assert
   browser: undefined as unknown as Browser,
@@ -37,9 +38,10 @@ vi.mock('playwright-core', () => {
     selectOption: vi.fn().mockResolvedValue(undefined),
   });
   const makePage = (): Page => ({
-    goto: vi.fn().mockImplementation(async () =>
-      mockState.gotoStatus != null ? { status: () => mockState.gotoStatus } : undefined,
-    ),
+    goto: vi.fn().mockImplementation(async () => {
+      if (mockState.gotoThrow) throw new Error('net down');
+      return mockState.gotoStatus != null ? { status: () => mockState.gotoStatus } : undefined;
+    }),
     locator: vi.fn().mockImplementation(() => makeLocator()),
     getByText: vi.fn().mockImplementation(() => makeLocator()),
     getByRole: vi.fn().mockImplementation(() => makeLocator()),
@@ -145,6 +147,7 @@ beforeEach(() => {
   mockState.newContextOpts.length = 0;
   mockState.locatorCount = 1;
   mockState.gotoStatus = null;
+  mockState.gotoThrow = false;
   mockState.bodyText = null;
   // reset mock spy call counts (keep mock references; the mock functions themselves are stable)
   (mockState.browser as unknown as { close: ReturnType<typeof vi.fn> }).close.mockClear();
@@ -353,14 +356,32 @@ describe('loginPrepare — 探测错误页不再判已登录', () => {
     expect(runner).toHaveBeenCalledTimes(1);
   });
 
-  it('回归守卫：正常 body 无登录信号 → 仍 skipped（no login signals），不执行登录用例', async () => {
+  it('无登录信号 → unknown → 执行登录用例（"没有证据"不再被当成"已登录"）', async () => {
     mockState.gotoStatus = null;
     mockState.locatorCount = 0;
     mockState.bodyText = 'Welcome to portal home';
     const runner = vi.fn(async () => ({ passed: true }));
     const result = await loginPrepare(cfg, { loginCaseRunner: runner });
+    expect(result.status).toBe('passed');
+    expect(result.reason).toBe('login case executed');
+    expect(runner).toHaveBeenCalledTimes(1);
+  });
+
+  it('配置了 successSelector 且命中 → 判已登录，跳过登录用例', async () => {
+    mockState.locatorCount = 1; // every locator probe counts > 0, incl. the success selector
+    const runner = vi.fn(async () => ({ passed: true }));
+    const result = await loginPrepare({ ...cfg, successSelector: '#user-menu' }, { loginCaseRunner: runner });
     expect(result.status).toBe('skipped');
-    expect(result.reason).toBe('no login signals');
+    expect(result.reason).toBe('selector hit');
     expect(runner).not.toHaveBeenCalled();
+  });
+
+  it('探测页导航失败（登录态未知）→ 仍执行登录用例，由登录用例自己的报告说明失败原因', async () => {
+    mockState.gotoThrow = true;
+    const runner = vi.fn(async () => ({ passed: true }));
+    const result = await loginPrepare(cfg, { loginCaseRunner: runner });
+    expect(result.status).toBe('passed');
+    expect(result.reason).toMatch(/login state unknown/);
+    expect(runner).toHaveBeenCalledTimes(1);
   });
 });

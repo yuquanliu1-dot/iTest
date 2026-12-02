@@ -48,9 +48,9 @@ describe('classify - existing classification smoke', () => {
     expect(classify(err).reason).toBe('AssertionMismatch');
   });
 
-  it('classifies NotLoggedIn when equals contains 未登录', () => {
+  it('does not infer NotLoggedIn from the expected value wording (login state comes from page observation)', () => {
     const err = new Error('assertText failed');
-    expect(classify(err, { action: { kind: 'assertText', equals: '请先登录' } }).reason).toBe('NotLoggedIn');
+    expect(classify(err, { action: { kind: 'assertText', equals: '请先登录' } }).reason).toBe('AssertionMismatch');
   });
 
   it('classifies SlowLoad when durationMs > 15000', () => {

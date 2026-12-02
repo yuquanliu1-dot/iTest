@@ -30,6 +30,17 @@ vi.mock('playwright-core', () => {
   const getByText = vi.fn().mockReturnValue(makeLocator());
   const locatorFn = vi.fn().mockReturnValue(makeLocator());
 
+  // Preflight probes the page for login state before the steps run (password-input count, body text). Those probes must
+  // not consume the per-step locators queued via __locator.mockReturnValueOnce — the mock queue is call-ordered, not
+  // argument-aware, so one probe would shift every queued locator onto the previous resolution. Route the two probe
+  // selectors to benign stubs here; every other selector still goes through the shared __locator spy.
+  const probeLocator = (selector: string) => {
+    if (selector === 'input[type="password"]') return { count: vi.fn().mockResolvedValue(0), first: vi.fn().mockReturnThis() };
+    if (selector === 'body') return { innerText: vi.fn().mockResolvedValue(''), first: vi.fn().mockReturnThis() };
+    return undefined;
+  };
+  const pageLocator = vi.fn((selector: string) => probeLocator(selector) ?? locatorFn(selector));
+
   // url() follows the most recent goto target (real-browser behavior; it also lets the init-goto landed check decide "arrived" without triggering a retry)
   let lastGotoUrl: string | undefined;
   const page = {
@@ -37,7 +48,7 @@ vi.mock('playwright-core', () => {
       lastGotoUrl = targetUrl;
       return Promise.resolve(undefined);
     }),
-    locator: locatorFn,
+    locator: pageLocator,
     getByRole,
     getByText,
     screenshot: vi.fn().mockResolvedValue(undefined),
@@ -85,6 +96,14 @@ const mocked = await import('playwright-core') as unknown as {
 
 // the singleton mock page's nav state is reset per test (real execution starts each newPage from about:blank)
 beforeEach(() => mocked.__resetNav());
+
+/** The locator instance page.locator() returned for a given selector. page.locator also records preflight's login
+ *  probes (password input / body text), so results are looked up by selector instead of by call index. */
+function locatorFor(selector: string) {
+  const spy = mocked.__page.locator as ReturnType<typeof vi.fn>;
+  const idx = spy.mock.calls.findIndex((c) => c[0] === selector);
+  return spy.mock.results[idx]!.value as Record<string, ReturnType<typeof vi.fn>>;
+}
 
 describe('executeCaseReal — dispatch via mocked chromium', () => {
   it('navigate action forwards url + waitUntil to page.goto', async () => {
@@ -249,7 +268,7 @@ describe('executeCaseReal — dispatch via mocked chromium', () => {
       [{ order: 1, compiled: [{ kind: 'check', locator: [{ strategy: 'css', value: '#cb' }], checked: true }] }],
       { reportId: 'r-check' },
     );
-    const loc = (mocked.__page.locator as ReturnType<typeof vi.fn>).mock.results[0]!.value;
+    const loc = locatorFor('#cb');
     expect(loc.check).toHaveBeenCalled();
     expect(loc.uncheck).not.toHaveBeenCalled();
     expect(loc.isChecked).toHaveBeenCalled();
@@ -261,7 +280,7 @@ describe('executeCaseReal — dispatch via mocked chromium', () => {
       [{ order: 1, compiled: [{ kind: 'select', locator: [{ strategy: 'css', value: 'select' }], value: 'cn' }] }],
       { reportId: 'r-select' },
     );
-    const loc = (mocked.__page.locator as ReturnType<typeof vi.fn>).mock.results[0]!.value;
+    const loc = locatorFor('select');
     expect(loc.selectOption).toHaveBeenCalledWith('cn', expect.objectContaining({ timeout: 5000 }));
   });
 
@@ -402,7 +421,7 @@ describe('executeCaseReal — dispatch via mocked chromium', () => {
       { reportId: 'r-extract' },
     );
     expect(results.every((r) => r.status === 'passed')).toBe(true);
-    const loc = (mocked.__page.locator as ReturnType<typeof vi.fn>).mock.results[1]!.value;
+    const loc = locatorFor('#f');
     expect(loc.pressSequentially).toHaveBeenCalledWith('input-val', expect.anything());
   });
 

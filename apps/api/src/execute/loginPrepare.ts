@@ -4,15 +4,10 @@ import { db } from '../db/client.js';
 import { testCases } from '../db/schema.js';
 import { resolveCaseUrl } from '../lib/resolve-url.js';
 import { logger } from '../logger.js';
+import { detectLoginState } from './loginDetection.js';
 import type { LoginCtx } from './envContext.js';
 
-const DEFAULT_KEYWORDS = ['请先登录', '未登录', '未授权', '登录后'];
-
 const URL_LOGIN_HINTS = /(?:^|\/)(login|signin|sign-in|auth|unauthorized)(?:\/|$|\?)/i;
-
-// Common error-page signatures: on a hit, this must not be judged as "logged in" (exclusion-style probing is inherently false-positive-prone on error pages;
-// prod228 record: a Whitelabel 404 was treated as no login signals → the login case was silently skipped).
-const ERROR_PAGE_SIGNATURE = /whitelabel error page|http status \d{3}|\b404 not found\b|\b502 bad gateway\b|\b503 service unavailable\b/i;
 
 export interface LoginPrepareConfig {
   enabled: boolean;
@@ -29,11 +24,6 @@ export interface LoginPrepareResult {
   reason?: string;
   storageState?: unknown;
   detectionReportId?: string;
-}
-
-function buildKeywords(c: LoginPrepareConfig): string[] {
-  const base = c.unauthorizedKeywords && c.unauthorizedKeywords.length > 0 ? c.unauthorizedKeywords : DEFAULT_KEYWORDS;
-  return base;
 }
 
 async function resolveDetectionUrl(c: LoginPrepareConfig): Promise<string | null> {
@@ -64,37 +54,6 @@ async function openDetectionPage(
     await page.close().catch(() => undefined);
     return null;
   }
-}
-
-interface DetectionOutcome {
-  alreadyLoggedIn: boolean;
-  reason: string;
-}
-
-async function detectLoginState(page: Page, c: LoginPrepareConfig, status?: number | null): Promise<DetectionOutcome> {
-  if (c.successSelector) {
-    const found = await page.locator(c.successSelector).first().count().catch(() => 0);
-    if (found > 0) return { alreadyLoggedIn: true, reason: 'selector hit' };
-  }
-  // The detection page itself returning an error response (4xx/5xx) proves no usable session: treat as not logged in and go through the login case/autoLogin.
-  if (status != null && status >= 400) {
-    return { alreadyLoggedIn: false, reason: `detection page error (HTTP ${status})` };
-  }
-  const url = page.url();
-  if (!URL_LOGIN_HINTS.test(url)) {
-    const hasPassword = await page.locator('input[type="password"]').count().catch(() => 0);
-    if (hasPassword === 0) {
-      const body = (await page.locator('body').innerText().catch(() => '')).slice(0, 4000);
-      if (ERROR_PAGE_SIGNATURE.test(body)) {
-        return { alreadyLoggedIn: false, reason: 'detection page error (error-page signature)' };
-      }
-      const keywords = buildKeywords(c);
-      const hit = keywords.find((k) => body.includes(k));
-      if (!hit) return { alreadyLoggedIn: true, reason: 'no login signals' };
-      return { alreadyLoggedIn: false, reason: `keyword hit: ${hit}` };
-    }
-  }
-  return { alreadyLoggedIn: false, reason: URL_LOGIN_HINTS.test(url) ? 'url login hint' : 'password input present' };
 }
 
 /**
@@ -157,9 +116,15 @@ async function autoFillLogin(
     }
     await page.waitForLoadState('networkidle', { timeout: 8000 }).catch(() => undefined);
 
-    const redetect = await detectLoginState(page, cfg);
-    if (!redetect.alreadyLoggedIn) {
-      return { status: 'failed', reason: 'auto login: still on login page after submit' };
+    const redetect = await detectLoginState(page, {
+      successSelector: cfg.successSelector,
+      unauthorizedKeywords: cfg.unauthorizedKeywords,
+    });
+    // Only an explicit logged-out verdict fails the attempt: after a submit the page may show no login signals at all,
+    // and 'unknown' there cannot prove the login failed — the storageState is exported either way and the business
+    // cases' own preflight will surface a still-anonymous session.
+    if (redetect.state === 'notLoggedIn') {
+      return { status: 'failed', reason: `auto login: still not logged in after submit (${redetect.reason})` };
     }
     const ss = await ctx.storageState();
     return { status: 'passed', reason: 'auto login', storageState: ss };
@@ -209,13 +174,28 @@ export async function loginPrepare(
   try {
     const ctx = await browser.newContext({ ignoreHTTPSErrors: true });
     const opened = await openDetectionPage(ctx, url);
-    if (!opened) return { status: 'failed', reason: 'detection page navigation failed' };
+    // Navigation failure is not evidence of a session either: with a login case configured, run it (it navigates on
+    // its own and its own report says why it failed); auto-fill has nothing to work on without the page.
+    if (!opened) {
+      if (!cfg.caseId) return { status: 'failed', reason: 'detection page navigation failed' };
+      logger.warn({ url }, 'login detection page navigation failed; running the login case (login state unknown)');
+      const loginRun = await opts.loginCaseRunner(cfg.caseId, ctx, browser);
+      if (!loginRun.passed) return { status: 'failed', reason: 'login case failed' };
+      takeOwnership = loginRun.takeOwnership === true;
+      return { status: 'passed', reason: 'login case executed (login state unknown: detection page unreachable)', storageState: loginRun.storageState };
+    }
     const page = opened.page;
     // Detection/auto-login page enters the live feed (on the loginCaseRunner path, runCase's newPage takes over switching shortly after)
     opts.liveView?.setPage(page);
 
-    const detect = await detectLoginState(page, cfg, opened.status);
-    if (detect.alreadyLoggedIn) {
+    const detect = await detectLoginState(
+      page,
+      { successSelector: cfg.successSelector, unauthorizedKeywords: cfg.unauthorizedKeywords },
+      { httpStatus: opened.status },
+    );
+    // Only a positive verdict skips the login: 'no login signals' is unknown, not "logged in" (skipping on it poured
+    // an anonymous session into the business cases — prod228 bd6a1cf0).
+    if (detect.state === 'loggedIn') {
       await page.close().catch(() => undefined);
       const ss = await ctx.storageState();
       return { status: 'skipped', reason: detect.reason, storageState: ss };

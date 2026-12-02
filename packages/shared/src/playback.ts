@@ -73,7 +73,16 @@ export interface HitLocator {
 export interface PreflightReport {
   urlReachable: boolean;
   urlNote?: string;
+  /** Compat boolean kept from the exclusion-style probe: false only on an explicit logged-out verdict. */
   loggedIn: boolean;
+  /** Tri-state login detection (apps/api execute/loginDetection.ts). 'unknown' means no login signals were found —
+   *  absence of evidence, not evidence of a session. Reports persisted before this field lack it; treat absence as legacy. */
+  loginState?: 'loggedIn' | 'notLoggedIn' | 'unknown';
+  /** Why the detector reached its state (selector hit / keyword hit / no login signals / probe failure). */
+  loginNote?: string;
+  /** True when the caller supplied login-detection configuration (a plan group with login preparation). Only then does
+   *  an 'unknown' state surface as a summary tag, instead of tagging every ordinary case. */
+  loginConfigured?: boolean;
   sourceOrigin?: string;
   currentOrigin?: string;
   originMismatch?: boolean;

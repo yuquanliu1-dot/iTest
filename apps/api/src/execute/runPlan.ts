@@ -475,6 +475,16 @@ export async function runPlanAsync(input: RunPlanInput): Promise<void> {
                 shouldAbort: () => isCancelRequested(planRunId),
                 onReportCreated: makeReportLinker(ins[0]!.id),
                 planScope,
+                // Business cases run after login preparation: give preflight the group's success selector / unauthorized
+                // keywords so the report's login tag reflects observed state instead of guesswork.
+                ...(group.loginPrepareEnabled
+                  ? {
+                    loginDetection: {
+                      successSelector: group.loginSuccessSelector,
+                      unauthorizedKeywords: group.loginUnauthorizedKeywords as string[] | null,
+                    },
+                  }
+                  : {}),
               });
               await db
                 .update(planRunCases)

@@ -28,9 +28,9 @@ describe('failureClassifier', () => {
   it('default → Unknown', () => {
     expect(classify(new Error('whatever')).reason).toBe('Unknown');
   });
-  it('assertText failed + defaultKeywords → NotLoggedIn', () => {
+  it('assertText failed + 期望值含登录字样 → 仍是 AssertionMismatch（登录态只由页面观测判定，不由期望文案反推）', () => {
     const ctx = { action: { kind: 'assertText', equals: '请先登录' } };
-    expect(classify(new Error('assertText failed: expected "ok"'), ctx).reason).toBe('NotLoggedIn');
+    expect(classify(new Error('assertText failed: expected "ok"'), ctx).reason).toBe('AssertionMismatch');
   });
   it('fill + duplicate key message → FixedValueConflict', () => {
     const ctx = { action: { kind: 'fill', value: 'x' } };

@@ -1,8 +1,6 @@
 import type { FailureReason } from '@itest/shared';
 import type { StepAction } from '@itest/shared';
 
-const DEFAULT_KEYWORDS = ['请先登录', '未登录', '未授权', '登录后'];
-
 export interface ClassifiedFailure {
   reason: FailureReason;
   humanMessage: string;
@@ -83,12 +81,9 @@ export function classify(err: unknown, ctx: ClassifyCtx = {}): ClassifiedFailure
   }
   if (msg.includes('tab-missing')) return { reason: 'TabMissing', humanMessage: HUMAN.TabMissing };
   if (msg.includes('assertText failed') || msg.includes('assertJson')) {
-    if (ctx.action && 'equals' in (ctx.action as { equals?: string }) && typeof (ctx.action as { equals?: string }).equals === 'string') {
-      const equals = (ctx.action as { equals: string }).equals;
-      if (DEFAULT_KEYWORDS.some((k) => equals.includes(k))) {
-        return { reason: 'NotLoggedIn', humanMessage: HUMAN.NotLoggedIn };
-      }
-    }
+    // Login state is decided by observing the page (loginDetection/preflight), never inferred from the expected
+    // value's wording: an assertion that merely *expects* copy containing 「登录」 does not prove the session expired,
+    // and guessing from it mislabeled real assertion failures as NotLoggedIn.
     return { reason: 'AssertionMismatch', humanMessage: HUMAN.AssertionMismatch };
   }
   if (msg.includes('attachment-missing')) return { reason: 'AttachmentMissing', humanMessage: HUMAN.AttachmentMissing };
@@ -142,4 +137,4 @@ export function classify(err: unknown, ctx: ClassifyCtx = {}): ClassifiedFailure
   return { reason: 'Unknown', humanMessage: HUMAN.Unknown };
 }
 
-export const __test = { HUMAN, DEFAULT_KEYWORDS };
+export const __test = { HUMAN };

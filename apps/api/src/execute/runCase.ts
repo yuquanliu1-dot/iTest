@@ -101,6 +101,9 @@ export async function runCase(
     shouldAbort?: () => boolean | Promise<boolean>;
     /** Plan-level variable table (one table per plan run): the values captured by earlier cases are read as initial variables; absent in single-case execution. */
     planScope?: PlanVarScope;
+    /** Login-detection config for preflight (plan group with login preparation); absent = detect with defaults and
+     *  never tag an 'unknown' outcome. */
+    loginDetection?: { successSelector?: string | null; unauthorizedKeywords?: string[] | null };
   },
 ): Promise<{ reportId: string; status: string; reportIds?: string[]; producedVars?: Record<string, string> }> {
   const caseRow = (await db.select().from(testCases).where(eq(testCases.id, caseId)))[0];
@@ -237,6 +240,7 @@ async function runCaseOnceInner(
     planProjectId?: string | null;
     shouldAbort?: () => boolean | Promise<boolean>;
     planScope?: PlanVarScope;
+    loginDetection?: { successSelector?: string | null; unauthorizedKeywords?: string[] | null };
   } | undefined,
   projectId: string | undefined,
   steps: (typeof testSteps.$inferSelect)[],
@@ -437,6 +441,7 @@ async function runCaseOnceInner(
       ...(aiFallback.locatorFailed ? { aiFallback } : {}),
       ...(opts?.shouldAbort ? { shouldAbort: opts.shouldAbort } : {}),
       ...(opts?.planScope ? { planScope: opts.planScope } : {}),
+      ...(opts?.loginDetection ? { loginDetection: opts.loginDetection } : {}),
     };
     // Mobile cases: go straight through MobileEngine; web cases: the login-preparation chain (ownedBrowser) goes through executeCaseInBrowser reusing the ctx,
     // the rest go through WebEngine.execute → executeCaseReal (preserving the storageState/incognito injection semantics).
@@ -657,7 +662,13 @@ export function buildSummary(steps: ExecStepResult[], preflight: PreflightReport
   if (!preflight) return `${base}${verdictTag}`;
   const tags: string[] = [];
   if (!preflight.urlReachable) tags.push('URLUnreachable');
-  if (!preflight.loggedIn) tags.push('NotLoggedIn');
+  // Login tags come from the tri-state detector: only an explicit logged-out verdict says NotLoggedIn; 'unknown' is
+  // reported as such, and only when the execution actually cares (a plan group with login preparation) — tagging every
+  // ordinary case whose page has no login markers would drown the real signal.
+  if (preflight.loginState === 'notLoggedIn') tags.push('NotLoggedIn');
+  else if (preflight.loginState === 'unknown' && preflight.loginConfigured) tags.push('LoginStateUnknown');
+  // Legacy reports (persisted before loginState existed) keep their old tag rule.
+  else if (preflight.loginState === undefined && !preflight.loggedIn) tags.push('NotLoggedIn');
   if (preflight.originMismatch) tags.push('OriginMismatch');
   // Entrance-miss attribution (prod228 4a39c9b9: deep link bounced by the SUT's route guard — steps then fail on the wrong page;
   // the tag separates "entrance never reached" from "steps are wrong"). Rendered on the report page via data.summary.

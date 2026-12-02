@@ -67,4 +67,29 @@ describe('buildSummary — 入口未落地归因标记', () => {
     const { buildSummary } = await import('../src/execute/runCase.js');
     expect(buildSummary([passedStep], undefined)).toBe('1 steps, 1 passed, 0 failed');
   });
+
+  it('登录态三值：notLoggedIn → NotLoggedIn；unknown + 已配置登录检测 → LoginStateUnknown', async () => {
+    const { buildSummary } = await import('../src/execute/runCase.js');
+    const notLoggedIn: PreflightReport = { urlReachable: true, loggedIn: false, loginState: 'notLoggedIn', durationMs: 1 };
+    expect(buildSummary([passedStep], notLoggedIn)).toContain('NotLoggedIn');
+    const unknownConfigured: PreflightReport = {
+      urlReachable: true, loggedIn: true, loginState: 'unknown', loginConfigured: true, durationMs: 1,
+    };
+    const s = buildSummary([passedStep], unknownConfigured);
+    expect(s).toContain('LoginStateUnknown');
+    expect(s).not.toContain('NotLoggedIn');
+  });
+
+  it('unknown 但该执行未配置登录检测（单用例/无登录准备的组）→ 不打标签，避免淹没真实信号', async () => {
+    const { buildSummary } = await import('../src/execute/runCase.js');
+    const unknownBare: PreflightReport = { urlReachable: true, loggedIn: true, loginState: 'unknown', durationMs: 1 };
+    expect(buildSummary([passedStep], unknownBare)).not.toContain('LoginStateUnknown');
+    expect(buildSummary([passedStep], unknownBare)).not.toContain('NotLoggedIn');
+  });
+
+  it('历史报告（无 loginState 字段）沿用旧规则：loggedIn=false → NotLoggedIn', async () => {
+    const { buildSummary } = await import('../src/execute/runCase.js');
+    const legacy: PreflightReport = { urlReachable: true, loggedIn: false, durationMs: 1 };
+    expect(buildSummary([passedStep], legacy)).toContain('NotLoggedIn');
+  });
 });
