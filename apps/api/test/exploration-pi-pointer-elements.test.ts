@@ -21,7 +21,7 @@ import type { Page } from 'playwright-core';
 interface PointerInfo {
   tag: string;
   native: boolean;
-  text: string;
+  label: string;
   visible: boolean;
   box: number[];
 }
@@ -81,9 +81,9 @@ describe('pi 探索自定义可点元素', () => {
   it('collectPointerElements：只留非原生、可见、能解析的 ref（原生控件归元素清单管）', async () => {
     const { collectPointerElements } = await import('../src/pi/browser-tools/pointerElements.js');
     const page = makePage({
-      e4: { tag: 'div', native: false, text: '0', visible: true, box: [100, 200, 300, 400] },
-      e5: { tag: 'button', native: true, text: '保存', visible: true, box: [1, 2, 3, 4] },
-      e6: { tag: 'div', native: false, text: '隐藏', visible: false, box: [1, 2, 3, 4] },
+      e4: { tag: 'div', native: false, label: '0', visible: true, box: [100, 200, 300, 400] },
+      e5: { tag: 'button', native: true, label: '保存', visible: true, box: [1, 2, 3, 4] },
+      e6: { tag: 'div', native: false, label: '隐藏', visible: false, box: [1, 2, 3, 4] },
     });
     const snapshot = [
       '- generic [ref=e4] [cursor=pointer]: "0"',
@@ -96,6 +96,28 @@ describe('pi 探索自定义可点元素', () => {
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ ref: 'e4', tag: 'div', text: '0' });
     expect(entries[0]!.box).toEqual([100, 200, 300, 400]);
+  }, 20000);
+
+  it('排序先于截断：开头的匿名装饰节点不占满名额，带名元素优先进入清单', async () => {
+    // prod228 2026-12-02 态势感知大屏: the first 8 pointer refs in snapshot order were anonymous full-height
+    // layout strips; the clickable event cards came later and never reached the model.
+    const { collectPointerElements } = await import('../src/pi/browser-tools/pointerElements.js');
+    const infoByRef: Record<string, PointerInfo> = {};
+    const lines: string[] = [];
+    for (let i = 1; i <= 10; i += 1) {
+      infoByRef[`e${i}`] = { tag: 'div', native: false, label: '', visible: true, box: [0, 0, 10, 10] };
+      lines.push(`- generic [ref=e${i}] [cursor=pointer]:`);
+    }
+    infoByRef.e11 = { tag: 'div', native: false, label: '远程控制->恶意域名', visible: true, box: [10, 20, 30, 40] };
+    infoByRef.e12 = { tag: 'div', native: false, label: '通报总数', visible: true, box: [50, 60, 70, 80] };
+    lines.push('- generic [ref=e11] [cursor=pointer]:', '- generic [ref=e12] [cursor=pointer]:');
+
+    const entries = await collectPointerElements(makePage(infoByRef), lines.join('\n'));
+    expect(entries).toHaveLength(8);
+    expect(entries.slice(0, 2).map((e) => e.ref)).toEqual(['e11', 'e12']);
+    expect(entries[0]!.text).toBe('远程控制->恶意域名');
+    // The remaining slots still go to the anonymous candidates (usable via box against the screenshot).
+    expect(entries.slice(2).every((e) => e.text === undefined)).toBe(true);
   }, 20000);
 
   it('renderPointerElements：ref + 标签 + 文本 + 坐标框（空清单 → 空串）', async () => {
@@ -111,7 +133,7 @@ describe('pi 探索自定义可点元素', () => {
   it('observe 反馈：自定义可点元素单列一段（模型拿 ref 直接作 target）', async () => {
     const { createObserveTool } = await import('../src/pi/browser-tools/observe.js');
     const page = makePage({
-      e4: { tag: 'div', native: false, text: '0', visible: true, box: [100, 200, 300, 400] },
+      e4: { tag: 'div', native: false, label: '0', visible: true, box: [100, 200, 300, 400] },
     });
     // The snapshot carries the pointer marker; the fake page returns it for the observe call.
     (page as unknown as { ariaSnapshot: () => Promise<string> }).ariaSnapshot = async () =>

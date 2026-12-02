@@ -17,18 +17,30 @@
  * Universality: nothing here is specific to cards or numbers. Any element the SUT makes clickable without a
  * native control (div/span/svg/icon wrappers, table cells, chart slices) lands in the same bucket, and the
  * platform decides membership by the computed `cursor:pointer` the page itself declares — not by a fixed tag list.
+ *
+ * Selection (prod228 2026-12-02, SOC 态势感知 big screen): taking the first N pointer refs in snapshot order
+ * starves the list on pages whose pointer nodes start with structural wrappers — the first 8 refs there were
+ * anonymous full-height layout strips, while the 20 clickable event cards sat at positions 9-30 and never
+ * reached the model. Without a handle the model guessed a CSS class, hit moving/off-screen matches and burned
+ * turns on viewport errors. So: resolve a wider candidate pool, then rank named elements (text/aria-label) ahead
+ * of anonymous ones before the cap — an anonymous node is still usable via its box against the screenshot, but
+ * a named one is always more actionable.
  */
 import type { Page } from 'playwright-core';
 
 /** Cap on the reported custom clickables (a dense dashboard would otherwise flood the model). */
 export const POINTER_MAX = 8;
 
+/** How many snapshot pointer refs one observe may resolve. Each ref costs one page roundtrip, so the pool is
+ *  bounded; pages with more pointer nodes than this still get the first POINTER_SCAN_MAX by snapshot order. */
+export const POINTER_SCAN_MAX = 40;
+
 /** One custom clickable element, addressed by its AI-snapshot ref. */
 export interface PointerEntry {
   /** Actionable target: `aria-ref=eN` (only the most recent observe's refs resolve). */
   ref: string;
   tag: string;
-  /** Visible text (capped) — the model's only way to tell two look-alike cards apart. */
+  /** Visible text or aria-label (capped) — the model's only way to tell two look-alike cards apart. */
   text?: string;
   /** Viewport-normalized box (aligned with the screenshot), main frame only. */
   box?: [number, number, number, number];
@@ -81,7 +93,9 @@ function readPointerInfo() {
     return {
       tag,
       native,
-      text: (he.innerText || he.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40),
+      label: ((he.innerText || he.textContent || '').replace(/\s+/g, ' ').trim() ||
+        (he.getAttribute('aria-label') ?? '').replace(/\s+/g, ' ').trim()
+      ).slice(0, 40),
       visible: r.width >= 2 && r.height >= 2 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw,
       box: [
         Math.round(Math.min(1000, Math.max(0, (r.left / vw) * 1000))),
@@ -99,9 +113,12 @@ function readPointerInfo() {
  * Resolution is one roundtrip per ref (the aria-ref map lives in the driver, so the locator resolves without a
  * page call; the read is the roundtrip). Refs that no longer resolve (stale snapshot) or that the native element
  * list already covers are dropped — the list stays a *supplement*, never a duplicate of the element list.
+ *
+ * The cap is applied *after* resolution and ranking, not to the raw snapshot order: whatever a page puts first
+ * (layout wrappers, decoration) must not consume the whole budget before the named, actionable elements are seen.
  */
 export async function collectPointerElements(page: Page, snapshot: string): Promise<PointerEntry[]> {
-  const refs = extractPointerRefs(snapshot).slice(0, POINTER_MAX);
+  const refs = extractPointerRefs(snapshot).slice(0, POINTER_SCAN_MAX);
   if (refs.length === 0) return [];
   const resolved = await Promise.all(
     refs.map(async (ref): Promise<PointerEntry | null> => {
@@ -111,7 +128,7 @@ export async function collectPointerElements(page: Page, snapshot: string): Prom
         return {
           ref,
           tag: info.tag,
-          ...(info.text ? { text: info.text } : {}),
+          ...(info.label ? { text: info.label } : {}),
           box: info.box as [number, number, number, number],
         } satisfies PointerEntry;
       } catch {
@@ -119,7 +136,10 @@ export async function collectPointerElements(page: Page, snapshot: string): Prom
       }
     }),
   );
-  return resolved.filter((e): e is PointerEntry => e !== null);
+  const candidates = resolved.filter((e): e is PointerEntry => e !== null);
+  const named = candidates.filter((e) => e.text);
+  const anonymous = candidates.filter((e) => !e.text);
+  return [...named, ...anonymous].slice(0, POINTER_MAX);
 }
 
 /** Pointer entries → model text (the supplement to the element list). */
